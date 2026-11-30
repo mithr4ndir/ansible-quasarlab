@@ -1,0 +1,14 @@
+---
+# Measure the local LLM host. Operator-run, not on a timer: it stops
+# llama-server for the duration of the run (minutes on the cpu backend).
+#
+#   ansible-playbook playbooks/llm-bench.yml
+#   ansible-playbook playbooks/llm-bench.yml -e llm_bench_gen_tokens=256
+- name: Benchmark the local LLM host
+  hosts: llm
+  become: true
+  tasks:
+    - name: Run llama-bench
+      ansible.builtin.import_role:
+        name: llm
+        tasks_from: bench.yml

@@ -1,7 +1,11 @@
 # {{ ansible_managed }}
 [Unit]
-Description=llama.cpp server ({{ llm_server_model }})
+Description=llama.cpp server ({{ llm_server_model }}, {{ llm_backend }})
+{% if llm_backend == 'cuda' %}
 After=network-online.target nvidia-persistenced.service
+{% else %}
+After=network-online.target
+{% endif %}
 Wants=network-online.target
 RequiresMountsFor={{ llm_models_dir }}
 
@@ -9,24 +13,35 @@ RequiresMountsFor={{ llm_models_dir }}
 Type=simple
 User={{ llm_user }}
 Group={{ llm_user }}
+{% if llm_backend == 'cuda' %}
 # The '+' runs this one step as root. CUDA creates /dev/nvidia-uvm on first use
 # through the setuid nvidia-modprobe, which NoNewPrivileges below would block.
 ExecStartPre=+/usr/bin/nvidia-modprobe -u -c=0
+{% endif %}
 ExecStart={{ llm_llamacpp_prefix }}/bin/llama-server \
     --model {{ llm_models_dir }}/{{ llm_server_model }} \
     --host 0.0.0.0 \
     --port {{ llm_server_port }} \
     --ctx-size {{ llm_server_ctx }} \
+{% if llm_backend == 'cuda' %}
     --n-gpu-layers {{ llm_server_gpu_layers }} \
+{% else %}
+    --n-gpu-layers 0 \
+    --threads {{ llm_server_threads }} \
+    --numa {{ llm_server_numa }} \
+{% endif %}
+{% for arg in llm_server_extra_args %}
+    {{ arg }} \
+{% endfor %}
     --metrics
 # Type=simple counts the unit as started the moment the process forks, long
-# before the weights are in VRAM. This post-start probe holds the start job
+# before the weights are loaded. This post-start probe holds the start job
 # open until /health answers, so TimeoutStartSec really bounds the model load
 # and a load that hangs fails the unit instead of sitting there "active".
-ExecStartPost=/usr/bin/timeout 280 /bin/sh -c 'until /usr/bin/curl -sf http://127.0.0.1:{{ llm_server_port }}/health >/dev/null; do sleep 2; done'
+ExecStartPost=/usr/bin/timeout {{ llm_server_start_timeout_secs - 20 }} /bin/sh -c 'until /usr/bin/curl -sf http://127.0.0.1:{{ llm_server_port }}/health >/dev/null; do sleep 2; done'
 Restart=on-failure
 RestartSec=10
-TimeoutStartSec=300
+TimeoutStartSec={{ llm_server_start_timeout_secs }}
 
 NoNewPrivileges=true
 ProtectSystem=strict
