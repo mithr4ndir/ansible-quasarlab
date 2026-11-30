@@ -1,0 +1,47 @@
+---
+# On-demand llama-bench of the configured model on the configured backend.
+# Entered through playbooks/llm-bench.yml, never from the role's main.yml: a
+# benchmark is a measurement an operator asks for, not convergence.
+#
+# The server is stopped for the run so the two do not fight over memory
+# bandwidth and page cache, and restarted afterwards whatever the outcome.
+- name: Stop llama-server for the benchmark
+  ansible.builtin.systemd_service:
+    name: llama-server
+    state: stopped
+
+- name: Run llama-bench
+  block:
+    - name: Build the llama-bench command line
+      ansible.builtin.set_fact:
+        llm_bench_argv: >-
+          {{ [llm_llamacpp_prefix ~ '/bin/llama-bench',
+              '-m', llm_models_dir ~ '/' ~ llm_server_model,
+              '-p', llm_bench_prompt_tokens | string,
+              '-n', llm_bench_gen_tokens | string,
+              '-o', 'md']
+             + (['-ngl', llm_server_gpu_layers | string] if llm_backend == 'cuda'
+                else ['-ngl', '0', '-t', llm_server_threads | string, '--numa', llm_server_numa]) }}
+
+    # No module runs a benchmark binary. One invocation, output captured, no
+    # state left behind, so there is nothing for check mode to do and nothing
+    # to call changed.
+    - name: Run llama-bench ({{ llm_backend }}, pp{{ llm_bench_prompt_tokens }} tg{{ llm_bench_gen_tokens }})
+      ansible.builtin.command:
+        argv: "{{ llm_bench_argv }}"
+      become: true
+      become_user: "{{ llm_user }}"
+      async: "{{ llm_bench_timeout_secs }}"
+      poll: 30
+      register: llm_bench
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Benchmark result
+      ansible.builtin.debug:
+        msg: "{{ llm_bench.stdout_lines | default(['(check mode: not run)']) }}"
+  always:
+    - name: Start llama-server again
+      ansible.builtin.systemd_service:
+        name: llama-server
+        state: started

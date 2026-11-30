@@ -19,10 +19,19 @@
       - build-essential
       - cmake
       - git
-      - g++-12
       - libcurl4-openssl-dev
+      # OpenMP is how ggml runs its CPU thread pool; without the runtime it
+      # builds single-threaded and the cpu backend is unusable.
+      - libgomp1
+    state: present
+
+- name: Install the CUDA toolchain
+  ansible.builtin.apt:
+    name:
+      - g++-12
       - nvidia-cuda-toolkit
     state: present
+  when: llm_backend == 'cuda'
 
 - name: Create the source directory
   ansible.builtin.file:
@@ -64,9 +73,19 @@
       {{ llm_build_stamp.content is not defined
          or (llm_build_stamp.content | b64decode | trim) != llm_llamacpp_commit }}
 
+# Backend-specific CMake flags. The cpu build keeps GGML_NATIVE (the default),
+# so the binary targets the CPU it was built on: AVX2 on pve's Haswell Xeons.
+# A build made on one host and copied to another may not run; it is not.
+- name: Choose the build flags
+  ansible.builtin.set_fact:
+    llm_cmake_backend_flags: >-
+      {{ '-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=' ~ llm_cuda_architectures
+         ~ ' -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12'
+         if llm_backend == 'cuda' else '-DGGML_CUDA=OFF' }}
+
 # No module builds CMake projects. Static libs so the installed binaries carry
 # no RPATH dependency on the build tree. 15 to 30 minutes on 8 cores, so async.
-- name: Configure and build llama.cpp with CUDA
+- name: Configure and build llama.cpp ({{ llm_backend }})
   ansible.builtin.command:
     argv:
       - bash
@@ -76,9 +95,7 @@
       - >-
         rm -rf build &&
         cmake -S . -B build
-        -DGGML_CUDA=ON
-        -DCMAKE_CUDA_ARCHITECTURES={{ llm_cuda_architectures }}
-        -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12
+        {{ llm_cmake_backend_flags }}
         -DBUILD_SHARED_LIBS=OFF
         -DLLAMA_BUILD_TESTS=OFF
         -DCMAKE_BUILD_TYPE=Release &&
