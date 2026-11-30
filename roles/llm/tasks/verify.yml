@@ -112,7 +112,7 @@
 - name: Write the build stamp
   ansible.builtin.copy:
     dest: "{{ llm_llamacpp_prefix }}/BUILD_COMMIT"
-    content: "{{ llm_llamacpp_commit }}\n"
+    content: "{{ llm_llamacpp_commit }} {{ llm_backend }}\n"
     owner: root
     group: root
     mode: "0644"
