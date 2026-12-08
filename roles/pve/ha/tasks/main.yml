@@ -1,12 +1,17 @@
 ---
 # QDevice and HA configuration — run on one Proxmox node only
 # QDevice VM runs at 192.168.1.16 (VM inside TrueNAS, running corosync-qnetd)
+# Read the cluster config, not the daemon. This used to ask the running daemon
+# (corosync-qdevice-tool -s), so when an unattended upgrade of corosync-qdevice
+# stopped it on 2026-12-08, every hourly run read the cluster as never set up
+# and ran `pvecm qdevice setup --force`, which re-creates the QDevice from
+# scratch. /etc/pve/corosync.conf is cluster-wide, so every node can read it.
 - name: Check if QDevice is already configured
   ansible.builtin.shell:
-    cmd: corosync-qdevice-tool -s >/dev/null 2>&1 && echo "configured" || echo "not_configured"
+    cmd: grep -qE '^[[:space:]]*model:[[:space:]]*net[[:space:]]*$' {{ ha_corosync_conf | quote }} && echo "configured" || echo "not_configured"
   register: qdevice_status
   changed_when: false
-  when: inventory_hostname == 'pve'
+  check_mode: false
 
 - name: Install corosync-qdevice package on PVE
   ansible.builtin.apt:
@@ -20,6 +25,17 @@
   when:
     - inventory_hostname == 'pve'
     - qdevice_status.stdout == 'not_configured'
+
+# An upgrade of corosync-qdevice stops the daemon and does not start it again
+# (both nodes, 2026-12-08), which silently drops the cluster's tie-break vote.
+# Starting it here means the next such upgrade heals within one hourly run,
+# while corosync keeps getting its security updates unattended.
+- name: Keep corosync-qdevice running on every node
+  ansible.builtin.systemd:
+    name: corosync-qdevice
+    enabled: true
+    state: started
+  when: qdevice_status.stdout == 'configured'
 
 - name: Check existing HA groups
   ansible.builtin.command:
