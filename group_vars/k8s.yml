@@ -35,6 +35,11 @@ k8s_purge_nvidia: true
 # manual: drain the node, upgrade, reboot, uncordon, one node at a time. An
 # unattended kernel upgrade would leave the running kernel and the installed
 # one out of step until a reboot nobody scheduled.
+#
+# linux-virtual and linux-generic are the kernel metapackages. They depend on
+# the blacklisted linux-image-*, so unattended-upgrades already keeps them
+# back. Listing them changes nothing it does, but it lets the held-update
+# metric see them, otherwise SecurityUpdatesPending fires on every k8s node.
 unattended_upgrades_blacklist:
   - kubelet
   - kubeadm
@@ -44,3 +49,5 @@ unattended_upgrades_blacklist:
   - containerd.io
   - linux-image-*
   - linux-headers-*
+  - linux-virtual
+  - linux-generic
