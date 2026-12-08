@@ -90,6 +90,10 @@ EXPECTED_BLACKLIST = [
     "containerd.io",
     "linux-image-*",
     "linux-headers-*",
+    # Kernel metapackages: already kept back via linux-image-*, listed so the
+    # held-security-update metric counts them (SecurityUpdatesPending).
+    "linux-virtual",
+    "linux-generic",
 ]
 
 
