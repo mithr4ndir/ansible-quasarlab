@@ -99,13 +99,23 @@ class SurvivesLokiOutageAtBoot(unittest.TestCase):
         )
 
     def test_systemd_dropin_spaces_out_restarts(self):
-        dropin = next(t for t in tasks() if "vector.service.d" in str(t))
+        dropin = next(t for t in tasks() if "vector.service.d" in str(t.get("ansible.builtin.copy", "")))
         content = dropin["ansible.builtin.copy"]["content"]
         m = re.search(r"RestartSec=(\d+)", content)
         self.assertIsNotNone(m)
         # Package ships StartLimitBurst=5 in StartLimitInterval=10: five
         # restarts must not fit in ten seconds.
         self.assertGreater(int(m.group(1)) * 4, 10)
+
+    def test_dropin_directory_created_first(self):
+        """copy does not create parent dirs; vector.service.d exists on no host."""
+        ts = tasks()
+        copy_at = next(i for i, t in enumerate(ts) if "vector.service.d" in str(t.get("ansible.builtin.copy", "")))
+        dirs = [i for i, t in enumerate(ts)
+                if t.get("ansible.builtin.file", {}).get("path") == "/etc/systemd/system/vector.service.d"
+                and t["ansible.builtin.file"].get("state") == "directory"]
+        self.assertTrue(dirs, "no task creates /etc/systemd/system/vector.service.d")
+        self.assertLess(min(dirs), copy_at)
 
 
 if __name__ == "__main__":

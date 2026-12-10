@@ -99,6 +99,14 @@
 # StartLimitInterval=10. Any start-time failure burns all five tries in under a
 # second and systemd stops for good. 15s apart they never hit the limit, so
 # Vector keeps retrying until whatever it depends on is back.
+- name: Create Vector systemd drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/vector.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Space out Vector restarts so systemd never gives up
   ansible.builtin.copy:
     dest: /etc/systemd/system/vector.service.d/restart.conf
