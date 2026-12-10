@@ -165,6 +165,12 @@ transforms:
 sinks:
   loki:
     type: loki
+    # The packaged unit runs `vector validate` as ExecStartPre, which runs
+    # this healthcheck. When the nightly reboot takes Loki down with the hosts,
+    # validate exits 78 and systemd gives up (2026-12-10, 12 hosts). The sink
+    # buffers and retries on its own, so the healthcheck buys nothing here.
+    healthcheck:
+      enabled: false
     inputs:
       - remap
 {% if 'security' in group_names %}

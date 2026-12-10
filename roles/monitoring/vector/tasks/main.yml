@@ -5,32 +5,39 @@
     state: absent
   when: ansible_local.vector_keyring_valid is not defined
 
-# A minimal cloud image has neither. Without gpg the key task fails outright
-# (seen on uptime-kuma, 2026-09-19); without pipefail a failed download still
-# writes an empty keyring, which is what the cleanup task above exists for.
-- name: Install prerequisites for the Vector repository key
-  ansible.builtin.apt:
-    name:
-      - gnupg
-      - curl
-    state: present
-    update_cache: true
-    cache_valid_time: 3600
+# apt.vector.dev has been signed only by a new key since 2026-12-08, and every
+# host lost `apt update` on 2026-12-10 because none of them trusted it. These
+# tasks must come before anything that refreshes the apt cache, or the role
+# fails on the very error it is here to fix. So: no apt, no gpg, no curl.
+# get_url pins the exact file by sha256 and fails closed if Datadog ever
+# changes it; apt reads an ASCII-armored keyring directly when it ends in .asc.
+- name: Install Vector package signing key (rotated 2026-12-08)
+  ansible.builtin.get_url:
+    url: "{{ vector_repo_key_url }}"
+    dest: /usr/share/keyrings/vector-packages.asc
+    checksum: "sha256:{{ vector_repo_key_sha256 }}"
+    owner: root
+    group: root
+    mode: '0644'
 
-- name: Install Datadog GPG keys for Vector
-  ansible.builtin.shell:
-    cmd: |
-      set -euo pipefail
-      curl -fsSL https://keys.datadoghq.com/DATADOG_APT_KEY_CURRENT.public | gpg --dearmor -o /usr/share/keyrings/datadog-archive-keyring.gpg
-      curl -fsSL https://keys.datadoghq.com/DATADOG_APT_KEY_F14F620E.public | gpg --dearmor -o /usr/share/keyrings/datadog-archive-keyring-f14f620e.gpg
-    executable: /bin/bash
-    creates: /usr/share/keyrings/datadog-archive-keyring.gpg
-
-- name: Add Vector repository
+# apt refuses two entries for one repo with different Signed-By values, so the
+# old line must go before the new one is written.
+- name: Remove Vector repository line that trusts only the old key
   ansible.builtin.apt_repository:
     repo: "deb [signed-by=/usr/share/keyrings/datadog-archive-keyring.gpg] https://apt.vector.dev/ stable vector-0"
     filename: vector
+    state: absent
+    update_cache: false
+
+# Only the new key. The repo is no longer signed by the old Datadog keys, and a
+# signed-by entry naming a keyring that does not exist (a fresh host) makes apt
+# reject the repo outright, so keeping them would only add risk.
+- name: Add Vector repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/usr/share/keyrings/vector-packages.asc] https://apt.vector.dev/ stable vector-0"
+    filename: vector
     state: present
+    update_cache: false
 
 - name: Pin Vector to the tested version
   ansible.builtin.copy:
@@ -60,6 +67,32 @@
     groups: adm
     append: true
   notify: Restart vector
+
+# Packaged unit: Restart=always with no RestartSec, StartLimitBurst=5 in
+# StartLimitInterval=10. Any start-time failure burns all five tries in under a
+# second and systemd stops for good. 15s apart they never hit the limit, so
+# Vector keeps retrying until whatever it depends on is back.
+- name: Create Vector systemd drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/vector.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Space out Vector restarts so systemd never gives up
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/vector.service.d/restart.conf
+    content: |
+      # Managed by Ansible. See roles/monitoring/vector/tasks/main.yml.
+      [Service]
+      RestartSec=15s
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for vector
+    - Restart vector
 
 - name: Configure Vector
   ansible.builtin.template:

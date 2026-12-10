@@ -1,4 +1,5 @@
-"""The Vector role must be able to add its repository key on a minimal image.
+"""The Vector role must be able to add its repository key on a minimal image,
+and on a host whose apt is already broken by an untrusted repo.
 
 On 2026-09-19 vm_baseline failed on a freshly built VM with "gpg: not found",
 because the role called gpg without ensuring it was installed. The same task
@@ -29,29 +30,32 @@ def index_of(tasks: list[dict], needle: str) -> int:
 
 
 class VectorRepoKeyTests(unittest.TestCase):
-    def test_gnupg_is_installed_before_the_key_task(self):
-        tasks = load_tasks()
-        key_at = index_of(tasks, "GPG keys for Vector")
-        installs_gnupg = [
-            i for i, t in enumerate(tasks)
-            if "gnupg" in str(t.get("ansible.builtin.apt", {}).get("name", ""))
-        ]
-        self.assertTrue(installs_gnupg, "no task installs gnupg")
-        self.assertLess(
-            min(installs_gnupg), key_at,
-            "gnupg must be installed BEFORE the task that runs gpg",
-        )
+    """Since the 2026-12-08 key rotation the key is fetched with get_url, so
+    the role needs neither gpg nor curl. What still matters is order: on
+    2026-12-10 every task that refreshed the apt cache failed on the untrusted
+    repo, so the key and repo line must be in place before any of them."""
 
-    def test_key_task_uses_pipefail_under_bash(self):
+    def test_key_and_repo_line_precede_every_apt_cache_refresh(self):
         tasks = load_tasks()
-        key = tasks[index_of(tasks, "GPG keys for Vector")]
-        shell = key.get("ansible.builtin.shell", {})
-        cmd = shell.get("cmd", "")
-        self.assertIn("pipefail", cmd, "curl | gpg without pipefail can write an empty keyring")
-        self.assertEqual(
-            shell.get("executable"), "/bin/bash",
-            "pipefail is a bash builtin; /bin/sh on Debian is dash and ignores it",
-        )
+
+        def refreshes(t: dict) -> bool:
+            if "ansible.builtin.apt" in t:
+                return bool(t["ansible.builtin.apt"].get("update_cache", False))
+            if "ansible.builtin.apt_repository" in t:
+                # apt_repository refreshes by default
+                return bool(t["ansible.builtin.apt_repository"].get("update_cache", True))
+            return False
+
+        refresh_at = [i for i, t in enumerate(tasks) if refreshes(t)]
+        self.assertTrue(refresh_at, "expected at least one apt cache refresh (Install Vector)")
+        key_at = index_of(tasks, "Vector package signing key")
+        repo_at = index_of(tasks, "Add Vector repository")
+        self.assertLess(key_at, min(refresh_at))
+        self.assertLess(repo_at, min(refresh_at))
+
+    def test_key_install_needs_no_package(self):
+        key = load_tasks()[index_of(load_tasks(), "Vector package signing key")]
+        self.assertIn("ansible.builtin.get_url", key)
 
     def test_every_curl_into_gpg_is_guarded(self):
         """Any future curl | gpg in this role needs the same guard."""

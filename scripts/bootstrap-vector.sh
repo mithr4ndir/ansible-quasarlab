@@ -10,8 +10,16 @@ AGGREGATOR_PORT="${VECTOR_AGGREGATOR_PORT:-6000}"
 HOSTNAME="${VECTOR_HOSTNAME:-$(hostname -s)}"
 
 echo "==> Installing Vector..."
-curl -fsSL https://keys.datadoghq.com/DATADOG_APT_KEY_CURRENT.public | gpg --dearmor -o /usr/share/keyrings/datadog-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/datadog-archive-keyring.gpg] https://apt.vector.dev/ stable vector-0" > /etc/apt/sources.list.d/vector.list
+# Repo signing key rotated 2026-12-08. Fingerprint pinned by Datadog's own
+# installer (install.datadoghq.com/vector/setup.sh); refuse anything else.
+VECTOR_KEY_FPR="FBC83025C7F26E39DBCCDCD9ED518768DAA61968"
+keytmp=$(mktemp -d)
+trap 'rm -rf "$keytmp"' EXIT
+curl -fsSL https://install.datadoghq.com/vector/keys/vector-packages.asc -o "$keytmp/key.asc"
+got=$(gpg --show-keys --with-colons "$keytmp/key.asc" | awk -F: '/^fpr/{print $10; exit}')
+[ "$got" = "$VECTOR_KEY_FPR" ] || { echo "Vector key fingerprint mismatch: got '$got'" >&2; exit 1; }
+gpg --dearmor -o /usr/share/keyrings/vector-packages.gpg "$keytmp/key.asc"
+echo "deb [signed-by=/usr/share/keyrings/vector-packages.gpg] https://apt.vector.dev/ stable vector-0" > /etc/apt/sources.list.d/vector.list
 apt-get update -qq
 apt-get install -y -qq vector
 
