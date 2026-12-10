@@ -30,7 +30,7 @@ BOOTSTRAP = REPO / "scripts" / "bootstrap-vector.sh"
 
 # Pinned by Datadog's own installer (install.datadoghq.com/vector/setup.sh).
 NEW_PRIMARY = "FBC83025C7F26E39DBCCDCD9ED518768DAA61968"
-NEW_KEYRING = "/usr/share/keyrings/vector-packages.gpg"
+NEW_KEYRING = "/usr/share/keyrings/vector-packages.asc"
 OLD_KEYRING = "/usr/share/keyrings/datadog-archive-keyring.gpg"
 
 
@@ -48,27 +48,25 @@ def repo_tasks(state: str) -> list[str]:
 
 
 class NewSigningKey(unittest.TestCase):
-    def test_fingerprint_is_pinned_in_defaults(self):
+    def test_key_file_is_pinned_by_checksum(self):
         defaults = yaml.safe_load(DEFAULTS.read_text())
-        self.assertEqual(defaults.get("vector_repo_key_fingerprint"), NEW_PRIMARY)
-
-    def test_key_task_verifies_fingerprint_before_installing(self):
+        self.assertRegex(defaults.get("vector_repo_key_sha256", ""), r"^[0-9a-f]{64}$")
+        self.assertIn(NEW_PRIMARY, DEFAULTS.read_text(), "document which key the checksum pins")
         key = next(t for t in tasks() if NEW_KEYRING in str(t))
-        cmd = key["ansible.builtin.shell"]["cmd"]
-        self.assertIn("pipefail", cmd)
-        self.assertEqual(key["ansible.builtin.shell"]["executable"], "/bin/bash")
-        self.assertIn("vector_repo_key_fingerprint", cmd, "the download must be checked against the pin")
-        # The keyring is only moved into place after the check, so a bad
-        # download never leaves a file that `creates:` would then trust forever.
-        self.assertLess(cmd.index("vector_repo_key_fingerprint"), cmd.index("mv "))
-        self.assertEqual(key["ansible.builtin.shell"].get("creates"), NEW_KEYRING)
+        get_url = key["ansible.builtin.get_url"]
+        self.assertEqual(get_url["dest"], NEW_KEYRING)
+        self.assertEqual(get_url["checksum"], "sha256:{{ vector_repo_key_sha256 }}")
 
-    def test_repo_line_trusts_new_key(self):
+    def test_repo_line_trusts_only_new_key(self):
+        """A signed-by keyring that does not exist (fresh host) makes apt reject the repo."""
         present = repo_tasks("present")
         self.assertEqual(len(present), 1)
         m = re.search(r"signed-by=([^\]\s]+)", present[0])
         self.assertIsNotNone(m)
-        self.assertIn(NEW_KEYRING, m.group(1).split(","))
+        self.assertEqual(m.group(1), NEW_KEYRING)
+
+    def test_no_task_still_installs_the_old_keys(self):
+        self.assertNotIn("keys.datadoghq.com", TASKS.read_text())
 
     def test_old_repo_line_is_removed(self):
         """apt rejects two lines for one repo with different Signed-By values."""
@@ -87,7 +85,7 @@ class NewSigningKey(unittest.TestCase):
     def test_bootstrap_script_uses_new_key(self):
         text = BOOTSTRAP.read_text()
         self.assertIn(NEW_PRIMARY, text)
-        self.assertIn(f"signed-by={NEW_KEYRING}", text)
+        self.assertIn("signed-by=/usr/share/keyrings/vector-packages.gpg", text)
 
 
 class SurvivesLokiOutageAtBoot(unittest.TestCase):
