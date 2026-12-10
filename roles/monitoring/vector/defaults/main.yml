@@ -25,3 +25,11 @@ vector_version: "0.56.0-1"
 # rendered on Proxmox hosts, where it counts the QEMU iSCSI GET_LBA_STATUS
 # lines that the noise filter keeps out of Loki (issue #223).
 vector_metrics_port: 9598
+
+# Datadog rotated the apt.vector.dev signing key on 2026-12-08. Primary key
+# fingerprint as pinned by Datadog's own installer
+# (https://install.datadoghq.com/vector/setup.sh); the repo is signed by its
+# subkey E49714E41E4A57313AACFC333C9F4A9B1ACBAD72. Verified against the live
+# InRelease with gpgv on 2026-12-10.
+vector_repo_key_url: "https://install.datadoghq.com/vector/keys/vector-packages.asc"
+vector_repo_key_fingerprint: "FBC83025C7F26E39DBCCDCD9ED518768DAA61968"

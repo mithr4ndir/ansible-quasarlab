@@ -26,9 +26,43 @@
     executable: /bin/bash
     creates: /usr/share/keyrings/datadog-archive-keyring.gpg
 
-- name: Add Vector repository
+# The repo has been signed by a new key since 2026-12-08. The task above uses
+# `creates:` so it never refreshes, which is why every host lost apt on
+# 2026-12-10. The download is checked against the pinned fingerprint and only
+# moved into place once it matches, so a bad download cannot leave a keyring
+# that `creates:` would then trust forever.
+- name: Install Vector package signing key (rotated 2026-12-08)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      curl -fsSL "{{ vector_repo_key_url }}" -o "$tmp/key.asc"
+      got=$(gpg --show-keys --with-colons "$tmp/key.asc" | awk -F: '/^fpr/{print $10; exit}')
+      if [ "$got" != "{{ vector_repo_key_fingerprint }}" ]; then
+        echo "Vector key fingerprint mismatch: got '$got'" >&2
+        exit 1
+      fi
+      gpg --dearmor -o "$tmp/key.gpg" "$tmp/key.asc"
+      install -m 0644 "$tmp/key.gpg" /usr/share/keyrings/vector-packages.gpg.new
+      mv /usr/share/keyrings/vector-packages.gpg.new /usr/share/keyrings/vector-packages.gpg
+    executable: /bin/bash
+    creates: /usr/share/keyrings/vector-packages.gpg
+
+# apt refuses two entries for one repo with different Signed-By values, so the
+# old line must go before the new one is written.
+- name: Remove Vector repository line that trusts only the old key
   ansible.builtin.apt_repository:
     repo: "deb [signed-by=/usr/share/keyrings/datadog-archive-keyring.gpg] https://apt.vector.dev/ stable vector-0"
+    filename: vector
+    state: absent
+    update_cache: false
+
+# The old Datadog keys stay trusted alongside the new one, which is what
+# Datadog's own migration script does.
+- name: Add Vector repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/usr/share/keyrings/vector-packages.gpg,/usr/share/keyrings/datadog-archive-keyring.gpg] https://apt.vector.dev/ stable vector-0"
     filename: vector
     state: present
 
@@ -60,6 +94,24 @@
     groups: adm
     append: true
   notify: Restart vector
+
+# Packaged unit: Restart=always with no RestartSec, StartLimitBurst=5 in
+# StartLimitInterval=10. Any start-time failure burns all five tries in under a
+# second and systemd stops for good. 15s apart they never hit the limit, so
+# Vector keeps retrying until whatever it depends on is back.
+- name: Space out Vector restarts so systemd never gives up
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/vector.service.d/restart.conf
+    content: |
+      # Managed by Ansible. See roles/monitoring/vector/tasks/main.yml.
+      [Service]
+      RestartSec=15s
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd for vector
+    - Restart vector
 
 - name: Configure Vector
   ansible.builtin.template:

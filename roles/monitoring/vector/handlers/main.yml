@@ -1,4 +1,8 @@
 ---
+- name: Reload systemd for vector
+  ansible.builtin.systemd:
+    daemon_reload: true
+
 - name: Restart vector
   ansible.builtin.systemd:
     name: vector
