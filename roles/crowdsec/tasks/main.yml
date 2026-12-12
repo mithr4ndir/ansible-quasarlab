@@ -141,8 +141,78 @@
     - { key: "api_key", value: "{{ crowdsec_bouncer_api_key }}" }
   notify: Restart crowdsec bouncer
 
+# NPM runs in Docker, so web traffic is DNATed and takes FORWARD, never INPUT.
+# With only INPUT hooked (the package default) bans cover SSH but not the sites.
+# Docker owns DOCKER-USER, so its presence is the check for "this host runs
+# Docker". No module lists a chain, and this only reads.
+- name: Check for the DOCKER-USER chain
+  ansible.builtin.command:
+    cmd: "{{ item }} -w -n -L DOCKER-USER"
+  loop:
+    - iptables
+    - ip6tables
+  register: crowdsec_docker_user_chain
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Uncomments the entry the package ships, or adds it after INPUT.
+# Validate with -T (parse and print), never -t: in 0.0.38 -t initialises the
+# iptables backend and tears it down again, which deletes the live
+# CROWDSEC_CHAIN and leaves the host unprotected until the next restart.
+- name: Hook the bouncer into DOCKER-USER
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^#?\s*-\s+DOCKER-USER\s*$'
+    insertafter: '^\s*-\s+INPUT\s*$'
+    line: '  - DOCKER-USER'
+    validate: /usr/bin/crowdsec-firewall-bouncer -c %s -T
+  when: crowdsec_docker_user_chain.results | selectattr('rc', 'equalto', 0) | list | length > 0
+  notify: Restart crowdsec bouncer
+
+# If the chain is missing at startup the bouncer logs an error and carries on
+# without the rule, so at boot it has to start after Docker.
+- name: Create bouncer unit drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/crowdsec-firewall-bouncer.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Order the bouncer after Docker
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/crowdsec-firewall-bouncer.service.d/10-after-docker.conf
+    content: |
+      # Managed by Ansible (roles/crowdsec)
+      [Unit]
+      After=docker.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart crowdsec bouncer
+
 - name: Enable and start firewall bouncer
   ansible.builtin.systemd:
     name: crowdsec-firewall-bouncer
     enabled: true
     state: started
+
+- name: Apply pending bouncer changes before verifying them
+  ansible.builtin.meta: flush_handlers
+
+# An active unit proves nothing here: it was active while protecting no site.
+- name: Verify bans apply to Docker traffic
+  ansible.builtin.command:
+    cmd: "{{ item.item }} -w -C DOCKER-USER -j CROWDSEC_CHAIN"
+  loop: "{{ crowdsec_docker_user_chain.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - not ansible_check_mode
+    - item.rc == 0
+  register: crowdsec_docker_user_rule
+  until: crowdsec_docker_user_rule.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false

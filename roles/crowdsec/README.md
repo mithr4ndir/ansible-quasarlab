@@ -13,6 +13,8 @@ proxy-host logs and the host's syslog/auth.log. A host-level firewall bouncer
 2. **Collections** — nginx-proxy-manager, http-cve, linux, whitelist-good-actors
 3. **Whitelist** — internal CIDRs (192.168.1.0/24, K8s pod CIDR) are never banned
 4. **Firewall bouncer** — iptables-based bouncer auto-blocks banned IPs on the host
+   (`INPUT`) and in front of its containers (`DOCKER-USER`). NPM is a container,
+   so without `DOCKER-USER` bans never reach web traffic
 
 ## Collections Installed
 - `crowdsecurity/nginx-proxy-manager` — NPM access log parsing + scenarios
@@ -27,7 +29,7 @@ ansible-playbook playbooks/crowdsec.yml
 # Then on the NPM host:
 docker exec crowdsec cscli metrics
 systemctl status crowdsec-firewall-bouncer
-iptables -L -n | grep crowdsec
+iptables -S DOCKER-USER   # expect: -A DOCKER-USER -j CROWDSEC_CHAIN
 ```
 
 ## Safety
