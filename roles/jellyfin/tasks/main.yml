@@ -21,6 +21,15 @@
     filename: jellyfin
     state: present
 
+# Must come before the install: on a rebuilt VM it decides which version lands.
+- name: Pin Jellyfin to the tested version
+  ansible.builtin.template:
+    src: jellyfin-apt-preferences.j2
+    dest: /etc/apt/preferences.d/jellyfin
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Install Jellyfin
   ansible.builtin.apt:
     name:
