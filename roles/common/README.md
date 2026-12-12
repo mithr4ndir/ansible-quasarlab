@@ -5,7 +5,7 @@ role path rather than as `common` itself:
 
 | Sub-role | Applied by | What it does |
 |---|---|---|
-| `common/vm_baseline` | `playbooks/vm_baseline.yml` (`linux:!proxmox:!nas`) | Baseline packages, qemu-guest-agent, chrony, sysctl tuning, capped journald, operator SSH keys |
+| `common/vm_baseline` | `playbooks/vm_baseline.yml` (`linux:!proxmox:!nas`) | Baseline packages, qemu-guest-agent, chrony, sysctl tuning, capped journald, operator SSH keys, stable SSH host keys on cloud-init VMs |
 | `common/apps/kubectl` | `playbooks/cmd_center.yml`, `playbooks/k8s_init.yml` | Installs and holds `kubectl` at the pinned `kube_version` |
 | `common/os/debian` | not currently in any playbook | Debian package, networking and firewall tasks |
 

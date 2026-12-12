@@ -197,3 +197,32 @@
     key: "{{ vm_baseline_authorized_keys | join('\n') }}"
     state: present
     exclusive: "{{ vm_baseline_authorized_keys_exclusive }}"
+
+# --- SSH host keys ---
+# cloud-init's ssh module runs once per instance-id and, by default, deletes
+# every host key and generates new ones. Proxmox derives the instance-id from
+# the generated cloud-init config, so changing that config on an existing VM
+# makes its next start look like a first boot. On 2026-12-12 that replaced the
+# host keys of command-center1 and k8cluster2 when pve2 was rebooted, and every
+# SSH client holding the old keys, the Ansible timers included, refused to
+# connect.
+#
+# Keys that are missing are still generated, so a fresh clone gets its own on
+# first boot, before this role ever reaches it.
+#
+# Not every VM here is a cloud-init VM (musicbot is not), hence the check.
+- name: Check whether this VM uses cloud-init
+  ansible.builtin.stat:
+    path: /etc/cloud/cloud.cfg.d
+  register: vm_baseline_cloud_cfg_d
+
+- name: Stop cloud-init replacing existing SSH host keys
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/99-quasarlab-keep-hostkeys.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (roles/common/vm_baseline)
+      ssh_deletekeys: false
+  when: vm_baseline_cloud_cfg_d.stat.isdir | default(false)
