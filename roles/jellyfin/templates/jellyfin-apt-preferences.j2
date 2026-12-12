@@ -1,0 +1,9 @@
+# Managed by Ansible. Do not edit manually.
+# See roles/jellyfin/defaults/main.yml for why this is pinned.
+Package: jellyfin jellyfin-server jellyfin-web
+Pin: version {{ jellyfin_version_pin }}
+Pin-Priority: 990
+
+Package: jellyfin-ffmpeg*
+Pin: version {{ jellyfin_ffmpeg_version_pin }}
+Pin-Priority: 990

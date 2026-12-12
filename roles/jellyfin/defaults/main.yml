@@ -7,6 +7,21 @@ jellyfin_media_nfs_path: "/mnt/tank/media"
 jellyfin_media_mount: "/mnt/media"
 jellyfin_http_port: 8096
 
+# Version pins, written to /etc/apt/preferences.d/jellyfin.
+#
+# On 2026-12-12 a fleet dist-upgrade moved Jellyfin from 10.11.11 to 12.4.
+# Jellyfin 12 turns legacy authorization off by default, so Jellyseerr 2.7.3
+# got 401 on every library sync. Jellyfin upgrades can also migrate the
+# database with no way back, so they should be a reviewed change to this file,
+# made after checking the clients (Seerr, Homepage, jellyfin-metrics).
+#
+# The globs allow a repackaged build of the same release, nothing newer.
+# jellyfin-ffmpeg carries its major in the package name, so its pin covers
+# every jellyfin-ffmpegN package. A new Jellyfin release that needs a newer
+# ffmpeg requires both values to change together.
+jellyfin_version_pin: "12.4+*"
+jellyfin_ffmpeg_version_pin: "8.1.3-*"
+
 # Reverse proxies Jellyfin should trust for X-Forwarded-For. Without this,
 # every remote viewer is logged as the NPM proxy's own IP, so the session list,
 # the user activity log and anything parsing Jellyfin's logs see one client

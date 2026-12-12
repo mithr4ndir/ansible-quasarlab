@@ -37,6 +37,20 @@ rare load of 1-2 concurrent 4K streams. See
 `jellyfin_library_movies_total`, `jellyfin_library_series_total`,
 `jellyfin_library_episodes_total`
 
+## Upgrading Jellyfin
+`/etc/apt/preferences.d/jellyfin` pins Jellyfin to `jellyfin_version_pin` and its
+ffmpeg to `jellyfin_ffmpeg_version_pin`, so a fleet `dist-upgrade` cannot move
+them. A pinned package is not listed as upgradable, so check for new releases by
+hand. To upgrade:
+
+1. Read the release notes and confirm that Seerr, Homepage and
+   `jellyfin-metrics.sh` work with the new version.
+2. Back up `/var/lib/jellyfin` and `/etc/jellyfin`.
+3. Change both pins in `defaults/main.yml` as needed and merge.
+4. Once the timer has written the new pin, upgrade the packages on the VM while
+   nothing is streaming. The role installs with `state: present`, so it never
+   upgrades them itself.
+
 ## Important Notes
 - **Never copy `migrations.xml`** when upgrading — causes ObjectDisposedException on startup.
 - **Never restart Jellyfin while a stream is active** — the SQLite library DB can corrupt mid-write.
