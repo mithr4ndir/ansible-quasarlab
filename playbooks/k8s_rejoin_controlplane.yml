@@ -86,6 +86,7 @@
         src: /tmp/rejoin-cp.sh
         dest: /tmp/rejoin-cp.sh
         mode: "0755"
+      diff: false  # holds a bootstrap token and the certificate key
 
     - name: Join as control-plane node
       ansible.builtin.command: bash /tmp/rejoin-cp.sh

@@ -64,6 +64,7 @@
     owner: root
     group: root
     mode: '0600'
+  no_log: true  # the diff would print the database password and secret key
   notify: Restart authentik
 
 - name: Template Authentik docker-compose

@@ -80,12 +80,17 @@
   register: bouncers_list
   changed_when: false
 
+# Every task below that returns, reads or writes the bouncer API key is hidden.
+# Its output goes to the run log, from there to Loki, and to ARA. ARA stores the
+# whole result of every task, changed or not, including what a quiet recap never
+# shows: the base64 from slurp and the full file from a --diff run.
 - name: Register firewall bouncer
   ansible.builtin.command:
     cmd: docker exec crowdsec cscli bouncers add firewall-bouncer -o raw
   register: bouncer_key
   when: "'firewall-bouncer' not in bouncers_list.stdout"
   changed_when: true
+  no_log: true
 
 - name: Save bouncer API key
   ansible.builtin.copy:
@@ -95,6 +100,7 @@
     group: root
     mode: '0600'
   when: bouncer_key is changed
+  no_log: true
 
 - name: Check if bouncer key file exists
   ansible.builtin.stat:
@@ -106,11 +112,13 @@
     src: "{{ crowdsec_config_dir }}/.bouncer_key"
   register: existing_bouncer_key
   when: bouncer_key is not changed and bouncer_key_file.stat.exists
+  no_log: true
 
 - name: Set bouncer API key fact
   ansible.builtin.set_fact:
     crowdsec_bouncer_api_key: "{{ bouncer_key.stdout if bouncer_key is changed else (existing_bouncer_key.content | b64decode | trim) }}"
   when: bouncer_key is changed or bouncer_key_file.stat.exists
+  no_log: true
 
 - name: Add CrowdSec GPG key
   ansible.builtin.apt_key:
@@ -131,14 +139,23 @@
   environment:
     DEBIAN_FRONTEND: noninteractive
 
-- name: Configure firewall bouncer
+# diff: false on every edit of this file, not only the key itself. lineinfile
+# returns the whole file as its diff, so editing any line would record the key.
+- name: Configure the firewall bouncer API URL
   ansible.builtin.lineinfile:
     path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
-    regexp: "^{{ item.key }}:"
-    line: "{{ item.key }}: {{ item.value }}"
-  loop:
-    - { key: "api_url", value: "http://127.0.0.1:8080/" }
-    - { key: "api_key", value: "{{ crowdsec_bouncer_api_key }}" }
+    regexp: '^api_url:'
+    line: 'api_url: http://127.0.0.1:8080/'
+  diff: false
+  notify: Restart crowdsec bouncer
+
+- name: Configure the firewall bouncer API key
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^api_key:'
+    line: "api_key: {{ crowdsec_bouncer_api_key }}"
+  diff: false
+  no_log: true
   notify: Restart crowdsec bouncer
 
 # NPM runs in Docker, so web traffic is DNATed and takes FORWARD, never INPUT.
@@ -167,6 +184,7 @@
     insertafter: '^\s*-\s+INPUT\s*$'
     line: '  - DOCKER-USER'
     validate: /usr/bin/crowdsec-firewall-bouncer -c %s -T
+  diff: false
   when: crowdsec_docker_user_chain.results | selectattr('rc', 'equalto', 0) | list | length > 0
   notify: Restart crowdsec bouncer
 
