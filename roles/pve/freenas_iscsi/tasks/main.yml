@@ -40,19 +40,33 @@
     update_cache: true
   when: repo_changed.changed
 
-# The hold below is what actually protects ZFS-over-iSCSI, so it has to be
-# lifted before this role can move the version and re-applied afterwards.
-- name: Unhold freenas-proxmox so this role can set the pinned version
-  ansible.builtin.dpkg_selections:
-    name: freenas-proxmox
-    selection: install
+# Exit 1 means dpkg has never heard of the package, which is a fresh node. The
+# status is part of the output because a removed package keeps its version.
+- name: Read the installed freenas-proxmox version
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - --show
+      - --showformat=${db:Status-Status} ${Version}
+      - freenas-proxmox
+  register: freenas_proxmox_installed
+  changed_when: false
+  failed_when: freenas_proxmox_installed.rc not in [0, 1]
+  check_mode: false
 
+# The package is held (see below), so moving the pin has to override the hold.
+# allow_change_held_packages does that for this one transaction. This used to be
+# an unconditional unhold here and a re-hold below, which reported two changes
+# per node per hour, opened a window every run where a blanket upgrade could
+# replace the plugin, and left the package unheld if the install failed.
 - name: Install freenas-proxmox package
   ansible.builtin.apt:
     name: "freenas-proxmox={{ freenas_proxmox_version }}"
     state: present
     allow_downgrade: true
+    allow_change_held_packages: true
     update_cache: true
+  when: freenas_proxmox_installed.stdout != 'installed ' ~ freenas_proxmox_version
 
 # Codifying a hold that already existed by hand on both nodes and earned its
 # keep on 2026-08-23: a manual `apt upgrade` on pve pulled 64 packages including
