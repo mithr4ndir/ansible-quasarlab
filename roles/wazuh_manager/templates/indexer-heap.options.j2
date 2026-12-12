@@ -1,0 +1,4 @@
+# Managed by Ansible (roles/wazuh_manager). Read after jvm.options, so these
+# override its -Xms1g/-Xmx1g. See wazuh_indexer_heap in defaults/main.yml.
+-Xms{{ wazuh_indexer_heap }}
+-Xmx{{ wazuh_indexer_heap }}

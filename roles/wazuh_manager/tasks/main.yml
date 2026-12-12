@@ -102,6 +102,18 @@
   failed_when: false
   when: security_check.status is not defined or security_check.status == -1
 
+- name: Set Wazuh Indexer heap
+  ansible.builtin.template:
+    src: indexer-heap.options.j2
+    dest: /etc/wazuh-indexer/jvm.options.d/heap.options
+    owner: root
+    group: wazuh-indexer
+    mode: '0640'
+  notify: Restart wazuh-indexer
+
+- name: Apply indexer retention
+  ansible.builtin.include_tasks: retention.yml
+
 - name: Install Wazuh Manager
   ansible.builtin.apt:
     name: wazuh-manager
