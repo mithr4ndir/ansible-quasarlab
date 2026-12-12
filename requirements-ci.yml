@@ -1,0 +1,21 @@
+---
+# Collections for CI, pinned to what command-center1 has installed, so module
+# names and arguments are checked against the versions production runs.
+# requirements.yml holds floors. tests/test_ci_config.py keeps this file at or
+# above them.
+collections:
+  - name: ansible.posix
+    version: "1.5.4"
+  - name: community.docker
+    version: "3.7.0"
+  - name: community.general
+    version: "8.3.0"
+  # Dependency of community.docker, named so it cannot float.
+  - name: community.library_inventory_filtering_v1
+    version: "1.0.0"
+  - name: community.postgresql
+    version: "3.3.0"
+  - name: community.proxmox
+    version: "1.6.0"
+  - name: kubernetes.core
+    version: "2.4.0"
