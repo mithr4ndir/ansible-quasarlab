@@ -1,34 +1,145 @@
 #!/usr/bin/env bash
-# PostgreSQL backup script — managed by Ansible
-set -euo pipefail
+# PostgreSQL backup script, managed by Ansible (roles/postgresql).
+# Runs as the postgres user from cron. See roles/postgresql/README.md.
+#
+# Every run, including one that fails early, ends in write_metrics, so a broken
+# backup is visible as a metric and not only as a line in a log nobody reads.
+set -uo pipefail
+
+# Dumps hold application data and globals hold password hashes.
+umask 077
 
 BACKUP_DIR="{{ postgresql_backup_mount_point }}"
 RETENTION_DAYS={{ postgresql_backup_retention_days }}
+METRICS_FILE="{{ postgresql_backup_metrics_file }}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-HOSTNAME=$(hostname -s)
+HOST_DIR="${BACKUP_DIR}/$(hostname -s)"
 
-# Verify NFS mount is available
+success=0
+dumped=0
+files=0
+size_metrics=""
+
+log() { echo "$(date -Is) $*"; }
+
+write_metrics() {
+    local now last_success tmp
+    now=$(date +%s)
+    if [[ $success -eq 1 ]]; then
+        last_success=$now
+    else
+        # Keep the previous value, so a failing backup ages instead of resetting.
+        last_success=$(awk '$1 == "postgresql_backup_last_success_timestamp_seconds" {print $2}' \
+            "$METRICS_FILE" 2>/dev/null)
+    fi
+
+    # Same directory as the target, so the mv is an atomic rename. The name does
+    # not end in .prom, so node_exporter never reads a half-written file.
+    tmp="${METRICS_FILE}.$$"
+    if ! cat > "$tmp" <<METRICS
+# HELP postgresql_backup_last_success_timestamp_seconds Unix time the last fully successful dump run finished (0 = never).
+# TYPE postgresql_backup_last_success_timestamp_seconds gauge
+postgresql_backup_last_success_timestamp_seconds ${last_success:-0}
+# HELP postgresql_backup_last_run_timestamp_seconds Unix time the last dump run finished, successful or not.
+# TYPE postgresql_backup_last_run_timestamp_seconds gauge
+postgresql_backup_last_run_timestamp_seconds ${now}
+# HELP postgresql_backup_last_run_success Whether the last dump run succeeded for every database (1=success, 0=failure).
+# TYPE postgresql_backup_last_run_success gauge
+postgresql_backup_last_run_success ${success}
+# HELP postgresql_backup_databases_dumped Databases dumped and verified readable in the last run.
+# TYPE postgresql_backup_databases_dumped gauge
+postgresql_backup_databases_dumped ${dumped}
+# HELP postgresql_backup_files Database dump files on the backup target after the last run.
+# TYPE postgresql_backup_files gauge
+postgresql_backup_files ${files}
+# HELP postgresql_backup_dump_size_bytes Size of the dump written by the last run, per database.
+# TYPE postgresql_backup_dump_size_bytes gauge
+${size_metrics}
+METRICS
+    then
+        log "ERROR: cannot write metrics to ${METRICS_FILE}" >&2
+        rm -f "$tmp"
+        return 1
+    fi
+    # node_exporter runs as another user and the umask above would lock it out.
+    chmod 0644 "$tmp" && mv -f "$tmp" "$METRICS_FILE"
+}
+trap write_metrics EXIT
+
+# Without this check a missing mount would fill the root disk with dumps that
+# look like backups.
 if ! mountpoint -q "${BACKUP_DIR}"; then
-    echo "ERROR: Backup directory ${BACKUP_DIR} is not mounted" >&2
+    log "ERROR: backup directory ${BACKUP_DIR} is not mounted" >&2
     exit 1
 fi
 
-# Create host-specific subdirectory
-HOST_DIR="${BACKUP_DIR}/${HOSTNAME}"
-mkdir -p "${HOST_DIR}"
+if ! mkdir -p "${HOST_DIR}"; then
+    log "ERROR: cannot create ${HOST_DIR}" >&2
+    exit 1
+fi
 
-# Dump all databases individually
-{% for db in postgresql_databases %}
-echo "Backing up database: {{ db.name }}"
-pg_dump -Fc --file="${HOST_DIR}/{{ db.name }}_${TIMESTAMP}.dump" {{ db.name }}
-{% endfor %}
+# Ask the server, not a list in this repo: nq_ibb was created outside Ansible
+# and a hard-coded list silently skipped it.
+if ! databases=$(psql -XAtq -d postgres -v ON_ERROR_STOP=1 -c \
+    "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname"); then
+    log "ERROR: cannot list databases" >&2
+    exit 1
+fi
+if [[ -z "$databases" ]]; then
+    log "ERROR: the server reported no databases" >&2
+    exit 1
+fi
 
-# Dump global objects (roles, tablespaces)
-echo "Backing up global objects"
-pg_dumpall --globals-only --file="${HOST_DIR}/globals_${TIMESTAMP}.sql"
+failed=0
+while IFS= read -r db; do
+    # The name becomes a file name, a metric label and a pg_dump argument.
+    if [[ ! "$db" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+        log "ERROR: refusing database with an unsafe name: $(printf '%q' "$db")" >&2
+        failed=1
+        continue
+    fi
+    log "Backing up database: ${db}"
+    final="${HOST_DIR}/${db}_${TIMESTAMP}.dump"
+    # A dump only gets its real name once pg_restore can read it back, so a
+    # truncated file never counts as a backup. -Fc is compressed.
+    if pg_dump -Fc --file="${final}.partial" "$db" </dev/null \
+        && pg_restore --list "${final}.partial" >/dev/null \
+        && mv "${final}.partial" "$final"; then
+        dumped=$((dumped + 1))
+        size_metrics+="postgresql_backup_dump_size_bytes{database=\"${db}\"} $(stat -c %s "$final")"$'\n'
+    else
+        log "ERROR: dump of ${db} failed" >&2
+        rm -f "${final}.partial"
+        failed=1
+    fi
+done <<< "$databases"
+size_metrics=${size_metrics%$'\n'}
 
-# Prune backups older than retention period
-echo "Pruning backups older than ${RETENTION_DAYS} days"
-find "${HOST_DIR}" -type f \( -name '*.dump' -o -name '*.sql' \) -mtime +${RETENTION_DAYS} -delete
+log "Backing up global objects (roles, tablespaces)"
+globals="${HOST_DIR}/globals_${TIMESTAMP}.sql"
+if ! { pg_dumpall --globals-only --file="${globals}.partial" && mv "${globals}.partial" "$globals"; }; then
+    log "ERROR: dump of global objects failed" >&2
+    rm -f "${globals}.partial"
+    failed=1
+fi
 
-echo "Backup completed at $(date)"
+# Prune only after a clean run. Otherwise a backup that keeps failing would
+# delete the last good copies once they pass the retention age.
+if [[ $failed -eq 0 ]]; then
+    log "Pruning backups older than ${RETENTION_DAYS} days"
+    if ! find "${HOST_DIR}" -maxdepth 1 -type f \
+        \( -name '*.dump' -o -name '*.sql' -o -name '*.partial' \) \
+        -mtime "+${RETENTION_DAYS}" -delete; then
+        log "ERROR: pruning failed" >&2
+        failed=1
+    fi
+fi
+
+files=$(find "${HOST_DIR}" -maxdepth 1 -type f -name '*.dump' | wc -l)
+
+if [[ $failed -ne 0 ]]; then
+    log "Backup FAILED, ${dumped} database(s) dumped" >&2
+    exit 1
+fi
+success=1
+log "Backup completed, ${dumped} database(s) dumped, ${files} dump file(s) kept"
