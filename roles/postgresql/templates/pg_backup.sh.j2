@@ -6,6 +6,11 @@
 # backup is visible as a metric and not only as a line in a log nobody reads.
 set -uo pipefail
 
+# find returns to its starting directory when it finishes and fails if it cannot
+# read it, e.g. under `sudo -u postgres` from another user's home. Every path
+# below is absolute.
+cd / || exit 1
+
 # Dumps hold application data and globals hold password hashes.
 umask 077
 

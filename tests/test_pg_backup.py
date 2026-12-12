@@ -78,9 +78,14 @@ class Backup:
             )
         )
 
-    def run(self, databases: str = "grafana\\nnq_ibb\\npostgres\\n", **env: str):
+    def run(
+        self,
+        databases: str = "grafana\\nnq_ibb\\npostgres\\n",
+        prefix: list[str] | None = None,
+        **env: str,
+    ):
         return subprocess.run(
-            ["bash", str(self.script)],
+            [*(prefix or []), "bash", str(self.script)],
             env={"PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_DATABASES": databases, **env},
             capture_output=True,
             text=True,
@@ -209,6 +214,28 @@ def test_failure_never_prunes_the_last_good_copy(backup: Backup):
     expired = backup.old_file("grafana_20200101_020000.dump", 16)
     assert backup.run(STUB_FAIL_DB="grafana").returncode == 1
     assert expired.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any directory")
+def test_run_from_a_directory_the_user_cannot_read(backup: Backup, tmp_path: Path):
+    """`sudo -u postgres pg_backup.sh` from a private home directory.
+
+    find changes back to its starting directory when it finishes and exits 1 if
+    it cannot, which failed the prune after every dump had succeeded (vm119).
+    """
+    expired = backup.old_file("grafana_20200101_020000.dump", 16)
+    private = tmp_path / "private"
+    private.mkdir()
+    try:
+        # Enter first, then drop access: the shell keeps a cwd it cannot reopen.
+        result = backup.run(prefix=["bash", "-c", 'cd "$0" && chmod 000 . && exec "$@"', str(private)])
+    finally:
+        private.chmod(0o700)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert not expired.exists()
+    assert backup.metric("postgresql_backup_last_run_success") == 1
+    assert backup.metric("postgresql_backup_files") == 3
 
 
 @pytest.mark.parametrize("name", ["../escape", "-Fp", 'a"b', "a b"])
