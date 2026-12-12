@@ -1,0 +1,5 @@
+---
+# Opt-in: only hosts that set this true get the drop-in. Set for the proxmox
+# group and musicbot. It stops root logging in over SSH with a password. Root
+# keys keep working, and PasswordAuthentication for other users is not touched.
+sshd_root_key_only: false

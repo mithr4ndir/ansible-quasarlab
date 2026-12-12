@@ -1,0 +1,3 @@
+---
+# Already the effective value here (the OpenSSH default). This pins it.
+sshd_root_key_only: true
