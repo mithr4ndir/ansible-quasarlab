@@ -40,14 +40,28 @@ k8s_purge_nvidia: true
 # the blacklisted linux-image-*, so unattended-upgrades already keeps them
 # back. Listing them changes nothing it does, but it lets the held-update
 # metric see them, otherwise SecurityUpdatesPending fires on every k8s node.
+#
+# containerd is Ubuntu's package, the one these nodes run. The entry used to name
+# containerd.io, Docker's package, which no node has, so unattended-upgrades
+# took containerd on all three nodes within 5 minutes on 2026-10-23.
 unattended_upgrades_blacklist:
   - kubelet
   - kubeadm
   - kubectl
   - kubernetes-cni
   - cri-tools
-  - containerd.io
+  - containerd
   - linux-image-*
   - linux-headers-*
   - linux-virtual
   - linux-generic
+
+# Never let a control-plane node reboot itself. The role default is true at
+# 03:00, and the blacklist above does not prevent it: ordinary packages request
+# reboots too. On 2026-12-09 libc6 and dbus did, all three nodes rebooted at
+# 03:00 on 2026-12-10, and the API had no quorum for about 2 minutes.
+#
+# Staggering the times is not enough: unattended-upgrades neither drains the
+# node nor checks that the previous one is back. Reboot one node at a time,
+# drained. The RebootRequired alert shows when one is pending.
+unattended_upgrades_auto_reboot: false
