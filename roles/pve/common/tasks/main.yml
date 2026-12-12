@@ -67,11 +67,27 @@
     mode: '0600'
   notify: Restart iSCSI
 
+# open-iscsi.service is a login oneshot that systemd skips unless one of these
+# directories is non-empty (ConditionDirectoryNotEmpty in the packaged unit). On
+# a node with no iSCSI targets, such as pve2, it therefore stays inactive, so
+# `state: started` asked for a start that could never succeed and reported
+# changed on every hourly run.
+- name: Check whether open-iscsi has any targets to log in to
+  ansible.builtin.find:
+    paths:
+      - /etc/iscsi/nodes
+      - /sys/class/iscsi_session
+    file_type: any
+    hidden: true
+  register: pve_iscsi_targets
+
+# Always enabled, so a node that gains targets logs in at boot. Only started
+# when the unit's own condition can hold.
 - name: Enable iSCSI and multipath services
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
-    state: started
+    state: "{{ 'started' if item != 'open-iscsi' or pve_iscsi_targets.matched > 0 else omit }}"
   loop: "{{ pve_iscsi_services }}"
 
 # fancontrol ships installed-but-unconfigured (/etc/fancontrol has all
