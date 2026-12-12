@@ -44,6 +44,10 @@
     <ignore>/etc/resolv.conf</ignore>
     <ignore>/etc/pve/.clusterlog</ignore>
     <ignore>/etc/pve/.rrd</ignore>
+    <!-- Proxmox HA rewrites lrm_status (and lrm_status.tmp.PID) every few
+         seconds. It raised ~17k rule 100041 alerts a day (2026-12-12) with no
+         security value; the node's VM configs and user.cfg stay monitored. -->
+    <ignore type="sregex">/lrm_status</ignore>
 
     <skip_nfs>yes</skip_nfs>
     <skip_dev>yes</skip_dev>

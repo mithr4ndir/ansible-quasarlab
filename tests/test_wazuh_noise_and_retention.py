@@ -1,0 +1,144 @@
+"""Wazuh must not drown in automation noise or keep data forever.
+
+On 2026-12-12 the manager took in ~300k alerts a day. ~200k came from Ansible's
+sudo (each sudo raised 5402, 17101/17102 at level 9, and 5502), ~17k from
+Proxmox HA rewriting lrm_status every few seconds (rule 100041, level 10).
+Nothing deleted old data, so the disk reached the 95% flood-stage watermark
+with 554 shards on a 1g heap, the parent circuit breaker tripped, and Filebeat
+could not index anything from 15:22 until the heap was raised by hand.
+
+Behaviour was verified separately against Wazuh 4.14.5 (wazuh-logtest, live
+syscheck) and OpenSearch 2.19.5 (the indexer's base); these tests pin the
+configuration that behaviour depends on.
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+MGR = REPO / "roles" / "wazuh_manager"
+RULES = MGR / "files" / "local_rules.xml"
+AGENT_CONF = REPO / "roles" / "wazuh_agent" / "templates" / "ossec.conf.j2"
+RETENTION = MGR / "tasks" / "retention.yml"
+
+
+def rules() -> dict[str, ET.Element]:
+    # Wazuh rule files hold several root-level groups; wrap them to parse.
+    root = ET.fromstring(f"<root>{RULES.read_text()}</root>")
+    return {r.get("id"): r for r in root.iter("rule")}
+
+
+class RuleFile(unittest.TestCase):
+    def test_rule_ids_are_unique(self):
+        """A duplicate id is accepted silently and one of the two rules is lost."""
+        ids = re.findall(r'<rule id="(\d+)"', RULES.read_text())
+        dupes = sorted({i for i in ids if ids.count(i) > 1})
+        self.assertEqual(dupes, [])
+
+
+class SudoNoise(unittest.TestCase):
+    def test_sudo_session_lines_are_silenced(self):
+        r = rules()
+        for rid, parents in (("100070", "17101,17102"), ("100071", "5502")):
+            with self.subTest(rule=rid):
+                self.assertIn(rid, r)
+                self.assertEqual(r[rid].get("level"), "0")
+                self.assertEqual(r[rid].findtext("if_sid").replace(" ", ""), parents)
+                self.assertEqual(r[rid].findtext("program_name"), "sudo")
+
+    def test_sudo_command_record_and_interactive_logins_untouched(self):
+        """5402/5403 keep who ran what as root; sshd/su must still trip 17101/17102."""
+        for rid, rule in rules().items():
+            if rule.get("level") != "0":
+                continue
+            parents = {p.strip() for p in (rule.findtext("if_sid") or "").split(",")}
+            self.assertFalse(parents & {"5402", "5403"}, f"rule {rid} silences the sudo command record")
+            if parents & {"17101", "17102"}:
+                self.assertEqual(rule.findtext("program_name"), "sudo",
+                                 f"rule {rid} silences off-hours logins beyond sudo")
+
+
+class ProxmoxHaNoise(unittest.TestCase):
+    def test_lrm_status_ignored_but_node_configs_still_monitored(self):
+        text = AGENT_CONF.read_text()
+        syscheck = text[text.index("<syscheck>"): text.index("</syscheck>")]
+        self.assertIn('<ignore type="sregex">/lrm_status</ignore>', syscheck)
+        self.assertIn(">/etc/pve/nodes</directories>", syscheck)
+
+
+class IndexerHeap(unittest.TestCase):
+    def test_heap_raised_and_rendered_symmetrically(self):
+        defaults = yaml.safe_load((MGR / "defaults" / "main.yml").read_text())
+        m = re.fullmatch(r"(\d+)g", defaults["wazuh_indexer_heap"])
+        self.assertIsNotNone(m)
+        self.assertGreaterEqual(int(m.group(1)), 4, "1g tripped the breaker at 554 shards")
+        tmpl = (MGR / "templates" / "indexer-heap.options.j2").read_text()
+        self.assertIn("-Xms{{ wazuh_indexer_heap }}", tmpl)
+        self.assertIn("-Xmx{{ wazuh_indexer_heap }}", tmpl)
+
+    def test_heap_and_retention_wired_into_role(self):
+        tasks = yaml.safe_load((MGR / "tasks" / "main.yml").read_text())
+        names = [t.get("name", "") for t in tasks]
+        heap = next(i for i, t in enumerate(tasks) if "heap.options" in str(t))
+        ret = next(i for i, t in enumerate(tasks)
+                   if t.get("ansible.builtin.include_tasks") == "retention.yml")
+        ready = names.index("Wait for Wazuh Indexer to be ready")
+        self.assertLess(ready, ret, "retention talks to the indexer, so it must be up")
+        self.assertEqual(tasks[heap].get("notify"), "Restart wazuh-indexer")
+
+
+class Retention(unittest.TestCase):
+    def setUp(self):
+        self.text = RETENTION.read_text()
+        self.tasks = yaml.safe_load(self.text)
+
+    def test_retention_days_default(self):
+        defaults = yaml.safe_load((MGR / "defaults" / "main.yml").read_text())
+        self.assertEqual(defaults["wazuh_retention_days"], 90)
+        self.assertIn("wazuh-alerts-4.x-*", defaults["wazuh_ism_index_patterns"])
+
+    def test_indexer_calls_use_client_cert_not_passwords(self):
+        for t in self.tasks:
+            uri = t.get("ansible.builtin.uri")
+            if not uri:
+                continue
+            with self.subTest(task=t["name"]):
+                self.assertIn("127.0.0.1", uri["url"])
+                self.assertEqual(uri["client_cert"], "{{ wazuh_indexer_admin_cert }}")
+                self.assertNotIn("password", uri)
+                self.assertNotIn("user", uri)
+
+    def test_policy_spells_out_retry_so_reruns_are_noops(self):
+        policy = next(t for t in self.tasks if "wazuh_ism_policy" in t.get("ansible.builtin.set_fact", {}))
+        states = policy["ansible.builtin.set_fact"]["wazuh_ism_policy"]["states"]
+        delete = next(s for s in states if s["name"] == "delete")
+        self.assertEqual(delete["actions"][0]["retry"], {"count": 3, "backoff": "exponential", "delay": "1m"})
+        hot = next(s for s in states if s["name"] == "hot")
+        self.assertEqual(hot["transitions"][0]["conditions"]["min_index_age"], "{{ wazuh_retention_days }}d")
+
+    def test_policy_update_is_conditional_and_uses_seq_no(self):
+        write = next(t for t in self.tasks if t["name"] == "Write the retention policy")
+        self.assertEqual(write["when"], "wazuh_ism_needs_write | bool")
+        self.assertIn("if_seq_no", write["ansible.builtin.uri"]["url"])
+
+    def test_log_pruning_only_touches_rotated_wazuh_files(self):
+        service = next(t for t in self.tasks if "wazuh-log-retention.service" in str(t))
+        content = service["ansible.builtin.copy"]["content"]
+        execs = [l for l in content.splitlines() if l.startswith("ExecStart=")]
+        self.assertEqual(len(execs), 2)
+        self.assertNotIn("\\", content, "systemd rewrites backslashes in ExecStart")
+        prune = execs[0]
+        self.assertIn("-name 'ossec-alerts-*' -o -name 'ossec-archive-*'", prune)
+        self.assertIn("-mtime +{{ wazuh_retention_days }}", prune)
+        self.assertIn("-xdev", prune)
+        self.assertTrue(all("/var/ossec/logs/" in e for e in execs))
+
+
+if __name__ == "__main__":
+    unittest.main()
