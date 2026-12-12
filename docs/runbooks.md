@@ -566,9 +566,46 @@ The etcd disks are on node-local lvmthin and do not:
 Capacity is not the blocker: pve had 103G available against pve2's 83G in use
 at the time of writing. Check both before starting.
 
+#### Before rebooting either host: pending cloud-init changes
+
+Run this on the host you are about to reboot. It only reads:
+
+```bash
+for id in $(qm list | awk 'NR>1 {print $1}'); do
+  out=$(qm cloudinit pending "$id" | grep -E '^(new|del) ') && printf 'VM %s:\n%s\n' "$id" "$out"
+done
+```
+
+No output means nothing is pending. Any VM it lists gets a regenerated
+cloud-init drive, and with it a new instance-id, the next time it starts.
+cloud-init then treats that start as a first boot and runs its once-per-instance
+modules again, including a full package upgrade where `ciupgrade: 1` is set.
+
+`pending` only knows about config edits recorded by Proxmox. To check a running
+VM directly, compare the instance-id Proxmox would generate with the one the
+guest last booted with. They should be equal:
+
+```bash
+qm cloudinit dump 105 meta                                      # on the PVE host
+ssh ladino@192.168.1.88 sudo cat /var/lib/cloud/data/instance-id
+```
+
+If something is pending, decide before the reboot whether you want it applied,
+and do that VM on its own first rather than finding out during `startall`.
+
+Why: on 2026-12-12 pve2 was rebooted and command-center1 (105) and k8cluster2
+(109) came back with new instance-ids. cloud-init replaced their SSH host keys,
+so the operator's laptop and the Ansible timers both failed host key
+verification, and it ran a package upgrade on each during boot (72 and 53
+seconds). `vm_baseline` now sets `ssh_deletekeys: false` on cloud-init VMs, which
+keeps the host keys. It does not stop the other once-per-instance modules, so
+this check still matters.
+
 #### Procedure for rebooting pve2
 
 ```bash
+# 0. Check every guest for pending cloud-init changes (section above).
+
 # 1. Confirm quorum is healthy BEFORE touching anything.
 #    Expect "Quorate: Yes" and total votes 3 (2 nodes + QDevice).
 pvecm status
