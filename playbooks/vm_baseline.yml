@@ -8,6 +8,7 @@
 #   - vector: log shipping to Loki
 #   - unattended_upgrades: automatic security patching
 #   - wazuh_agent: SIEM agent + auditd
+#   - k8s/etcd_snapshot: daily encrypted etcd snapshot (control-plane nodes only)
 #
 # Usage: ansible-playbook playbooks/vm_baseline.yml
 #
@@ -29,3 +30,5 @@
     - unattended_upgrades
     - role: wazuh_agent
       when: "'security' not in group_names"
+    - role: k8s/etcd_snapshot
+      when: "'k8s' in group_names"

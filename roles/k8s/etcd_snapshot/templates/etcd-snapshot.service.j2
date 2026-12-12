@@ -1,0 +1,22 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Encrypted etcd snapshot to the NAS
+# Wants, not Requires: if the mount fails the script must still start, so that it
+# reports the failure as a metric.
+Wants=network-online.target {{ etcd_snapshot_mount_unit }}
+After=network-online.target containerd.service {{ etcd_snapshot_mount_unit }}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/etcd-snapshot.sh
+# systemd never re-triggers a timer whose oneshot is still activating.
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle
+StateDirectory={{ etcd_snapshot_work_dir | basename }}
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+# /etc, with the certificates, is read-only to the script.
+ProtectSystem=full
