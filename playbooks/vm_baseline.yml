@@ -23,6 +23,7 @@
     - ../group_vars/vault.yml
   roles:
     - common/vm_baseline
+    - common/sshd
     - monitoring/node_exporter
     - monitoring/vector
     - unattended_upgrades

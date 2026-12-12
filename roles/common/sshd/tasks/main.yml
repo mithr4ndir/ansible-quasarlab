@@ -1,0 +1,34 @@
+---
+# sshd uses the first value it reads, and Debian's sshd_config includes
+# sshd_config.d before its own settings, so this wins over the
+# "PermitRootLogin yes" that the Proxmox installer writes into the main file.
+- name: Require a key for root SSH logins
+  when: sshd_root_key_only | bool
+  block:
+    - name: Install root login drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-root-key-only.conf
+        content: |
+          # Managed by Ansible (roles/common/sshd)
+          PermitRootLogin prohibit-password
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/sbin/sshd -t -f %s
+      notify:
+        - Validate sshd config
+        - Reload sshd
+
+    - name: Apply the sshd change before verifying it
+      ansible.builtin.meta: flush_handlers
+
+    # sshd -T prints the older name for prohibit-password.
+    - name: Verify the effective root login policy
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_effective
+      changed_when: false
+      failed_when: >-
+        sshd_effective.rc != 0 or
+        sshd_effective.stdout_lines | select('match', '^permitrootlogin (without-password|prohibit-password)$')
+        | list | length == 0
+      when: not ansible_check_mode

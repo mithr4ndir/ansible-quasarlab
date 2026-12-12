@@ -1,0 +1,11 @@
+---
+# Handlers run in this order. If the full config does not parse, this one fails
+# and the reload never happens, so the running sshd keeps its old config.
+- name: Validate sshd config
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: Reload sshd
+  ansible.builtin.systemd:
+    name: ssh
+    state: reloaded

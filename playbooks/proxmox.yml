@@ -4,6 +4,7 @@
   become: true
   roles:
     - pve/common
+    - common/sshd
     - pve/freenas_iscsi
     - pve/networking
     - pve/notifications
