@@ -28,7 +28,9 @@
 
 - name: Open the maintenance window
   hosts: localhost
-  connection: local
+  # No connection: local here. A play-level connection keyword also applies to
+  # delegate_to tasks, so 'qm list' delegated to a Proxmox host ran on the
+  # control node (ENOENT: qm). localhost is local through its inventory var.
   gather_facts: false
   become: false
   vars:
