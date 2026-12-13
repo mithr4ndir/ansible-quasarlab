@@ -2,9 +2,14 @@
 - name: Validate configuration
   ansible.builtin.assert:
     that:
+      - llm_backend in ['cpu', 'cuda']
       - llm_server_model in (llm_models | map(attribute='file') | list)
       - llm_llamacpp_commit is match('^[0-9a-f]{40}$')
-    fail_msg: "llm_server_model must be one of llm_models, and the llama.cpp pin must be a full commit sha."
+      - (llm_server_threads | int) > 0
+    fail_msg: >-
+      llm_backend must be cpu or cuda, llm_server_model must be one of
+      llm_models, llm_server_threads must be positive, and the llama.cpp pin
+      must be a full commit sha.
     quiet: true
 
 - name: Firewall
@@ -13,8 +18,11 @@
 - name: Models disk
   ansible.builtin.import_tasks: storage.yml
 
+# import_tasks applies the condition to every task in the file, so on the cpu
+# backend none of the driver work runs and no reboot handler is notified.
 - name: NVIDIA driver
   ansible.builtin.import_tasks: nvidia.yml
+  when: llm_backend == 'cuda'
 
 - name: Build llama.cpp
   ansible.builtin.import_tasks: llamacpp.yml

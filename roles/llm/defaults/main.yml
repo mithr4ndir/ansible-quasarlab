@@ -1,12 +1,22 @@
 ---
-# Local LLM host: llm1, RTX 2080 Ti (TU102, sm_75, 11 GB) passed through from
-# pve2. VM defined in terraform-quasarlab proxmox/llm.
+# Local LLM host: llm1, llama.cpp on CPU, on pve. VM defined in
+# terraform-quasarlab proxmox/llm.
+#
+# Which backend llama.cpp is built for and the service is configured around.
+#   cpu   No GPU in the guest. Weights are mmap'd from the model disk, so a
+#         model larger than RAM still loads and streams its cold pages from
+#         disk on every token. Slow for dense models; workable for MoE, where
+#         only the active experts are read per token.
+#   cuda  The original 2080 Ti passthrough configuration. The card failed
+#         (Xid 62 under any load, 2026-10-16) and is attached to nothing, but
+#         the path stays so a working card is a one-line switch.
+llm_backend: cpu
 
 # NVIDIA driver from the Ubuntu archive, not NVIDIA's apt repo. The no-dkms
 # headless metapackage plus linux-modules-nvidia-*-generic gives prebuilt,
 # signed modules that track the generic kernel, so an unattended kernel upgrade
 # never waits on a DKMS rebuild. The plain nvidia-headless-<ver>-server pulls
-# nvidia-dkms in, which is exactly what this avoids.
+# nvidia-dkms in, which is exactly what this avoids. cuda backend only.
 llm_nvidia_driver_branch: "580"
 
 # GSP firmware off, carried over from the jellyfin era on this same card under
@@ -19,8 +29,9 @@ llm_nvidia_disable_gsp: true
 llm_models_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
 llm_models_dir: /srv/models
 
-# llama.cpp, built from source against Ubuntu's nvidia-cuda-toolkit (12.0). That
-# toolkit only accepts gcc <= 12, hence the explicit host compiler.
+# llama.cpp, built from source. The cuda backend builds against Ubuntu's
+# nvidia-cuda-toolkit (12.0), which only accepts gcc <= 12, hence the explicit
+# host compiler there.
 llm_llamacpp_repo: https://github.com/ggml-org/llama.cpp.git
 llm_llamacpp_tag: b11306 # 2026-09-30
 llm_llamacpp_commit: 4f31296a907d73f3409f720429bcf31111615d77
@@ -32,28 +43,59 @@ llm_build_timeout_secs: 5400
 llm_user: llama
 
 # Pinned to a repo revision and checked by sha256, so a re-uploaded file on the
-# Hub cannot silently change what is served. Qwen3-8B is Apache-2.0, ungated.
+# Hub cannot silently change what is served.
+#
+# gpt-oss-120b (Apache-2.0, ungated): 117B total, 5.1B active per token, in
+# its native MXFP4 packing, one 63 GB file. Chosen for the CPU box because the
+# per-token read is only the active experts, about 3 GB, and the guest has
+# 48 GiB of RAM, so most of the hot experts stay in page cache and the rest
+# streams from the model disk. That is the disk-backed inference experiment.
 llm_hf_base: https://huggingface.co
 llm_models:
-  - repo: Qwen/Qwen3-8B-GGUF
-    revision: 7c41481f57cb95916b40956ab2f0b139b296d974
-    file: Qwen3-8B-Q4_K_M.gguf
-    sha256: d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
-  - repo: Qwen/Qwen3-8B-GGUF
-    revision: 7c41481f57cb95916b40956ab2f0b139b296d974
-    file: Qwen3-8B-Q8_0.gguf
-    sha256: 408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6
+  - repo: ggml-org/gpt-oss-120b-GGUF
+    revision: f59990363fbbb67f01bce03e5e7bf0929e3e320b
+    file: gpt-oss-120b-MXFP4.gguf
+    sha256: 582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d
 
 # What llama-server loads. Must be one of llm_models.
-llm_server_model: Qwen3-8B-Q4_K_M.gguf
+llm_server_model: gpt-oss-120b-MXFP4.gguf
 llm_server_port: 8080
-llm_server_ctx: 8192
-# Every layer on the GPU. Anything that does not fit fails loudly at start
-# instead of quietly spilling to the CPU.
+# KV cache is tiny for gpt-oss (sliding-window attention on half the layers),
+# so context costs little RAM here. Prompt processing on AVX2 is the real
+# limit: budget tens of tokens per second, so long prompts take minutes.
+llm_server_ctx: 16384
+
+# cpu backend. Threads: the guest has 24 vCPUs over two NUMA nodes; four are
+# left for the kernel, iSCSI and the HTTP side of the server. Decode is memory
+# bound, so more threads than this buy nothing and cost latency elsewhere.
+llm_server_threads: 20
+# llama.cpp NUMA strategy. distribute spreads threads over every node, which
+# is what a bandwidth-bound workload wants on a two-socket host.
+llm_server_numa: distribute
+# Passed verbatim. --jinja: gpt-oss uses the Harmony chat format, which only
+# the model's own Jinja template renders correctly; without it the server
+# falls back to a generic template and the model answers in the wrong format.
+llm_server_extra_args:
+  - --jinja
+
+# cuda backend. Every layer on the GPU. Anything that does not fit fails
+# loudly at start instead of quietly spilling to the CPU.
 llm_server_gpu_layers: 999
+
+# How long the unit may take to answer /health after start. On the cpu
+# backend that is the mmap warm-up touching 63 GB on the model disk, which at
+# iSCSI speed is minutes, not the seconds a VRAM load takes.
+llm_server_start_timeout_secs: 900
 
 # Host firewall. Default deny inbound. The API has no authentication, so it is
 # reachable only from command-center1, where the agent work runs.
 llm_lan_cidr: 192.168.1.0/24
 llm_api_allowed_sources:
   - 192.168.1.88 # command-center1
+
+# llama-bench, run on demand (playbooks/llm-bench.yml). Prompt-processing and
+# generation lengths; the defaults answer "how slow is it really" in a few
+# minutes rather than an hour.
+llm_bench_prompt_tokens: 512
+llm_bench_gen_tokens: 128
+llm_bench_timeout_secs: 3600
