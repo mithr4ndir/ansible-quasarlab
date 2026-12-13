@@ -1,0 +1,19 @@
+[Unit]
+Description=Write installed software versions for node_exporter
+Documentation=https://github.com/mithr4ndir/ansible-quasarlab
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ node_exporter_software_versions_script }} --output {{ node_exporter_textfile_dir }}/lab_software_version.prom --node-exporter {{ node_exporter_install_dir }}/node_exporter
+# Root, because docker, midclt and `runuser -u postgres` need it. Every probe
+# is a read. A hung oneshot stops systemd re-triggering its timer, so the run
+# is bounded; each probe also has its own 20 s timeout.
+TimeoutStartSec=300
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

@@ -90,3 +90,92 @@
     enabled: true
     state: started
     daemon_reload: true
+
+# lab_software_version textfile collector. One script on every host; what it
+# reports is detected on the host (dpkg, pveversion, docker, midclt, ...), so
+# there is no host list here. See files/lab-software-versions.py.
+- name: Deploy the software version collector
+  when: node_exporter_software_versions_enabled | bool
+  block:
+    - name: Deploy the software version collector script
+      ansible.builtin.copy:
+        src: lab-software-versions.py
+        dest: "{{ node_exporter_software_versions_script }}"
+        owner: root
+        group: root
+        mode: '0755'
+      notify: Run the software version collector
+
+    - name: Deploy the software version collector units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - lab-software-versions.service
+        - lab-software-versions.timer
+      notify:
+        - Reload systemd for node_exporter
+        - Run the software version collector
+
+    - name: Enable the software version collector timer
+      ansible.builtin.systemd:
+        name: lab-software-versions.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+# pfSense: read from the API by the one host that has the secret cache.
+- name: Deploy the pfSense version reader
+  when:
+    - node_exporter_software_versions_enabled | bool
+    - node_exporter_software_versions_pfsense_enabled | bool
+  block:
+    - name: Create the pfSense certificate directory
+      ansible.builtin.file:
+        path: "{{ node_exporter_software_versions_pfsense_ca | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Pin the pfSense webConfigurator certificate
+      ansible.builtin.copy:
+        src: pfsense-webconfigurator.pem
+        dest: "{{ node_exporter_software_versions_pfsense_ca }}"
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Run the pfSense version reader
+
+    - name: Deploy the pfSense version reader script
+      ansible.builtin.copy:
+        src: lab-software-versions-pfsense.sh
+        dest: "{{ node_exporter_software_versions_script }}-pfsense"
+        owner: root
+        group: root
+        mode: '0755'
+      notify: Run the pfSense version reader
+
+    - name: Deploy the pfSense version reader units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - lab-software-versions-pfsense.service
+        - lab-software-versions-pfsense.timer
+      notify:
+        - Reload systemd for node_exporter
+        - Run the pfSense version reader
+
+    - name: Enable the pfSense version reader timer
+      ansible.builtin.systemd:
+        name: lab-software-versions-pfsense.timer
+        enabled: true
+        state: started
+        daemon_reload: true
