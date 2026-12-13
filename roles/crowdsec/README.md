@@ -37,6 +37,11 @@ The agent (`127.0.0.1:6060`) and the bouncer (`127.0.0.1:60601`) serve Prometheu
 metrics on loopback only, because the agent's port also serves Go pprof. Vector on
 the NPM host re-exports the `cs_*` and `fw_bouncer_*` series on port 9598.
 
+When CrowdSec stops, Vector keeps serving the last values it scraped, so `up`
+stays 1 and the series do not go away. The k8s-argocd `crowdsec-alerts` rules
+therefore alert on LAPI counters that stop moving (the bouncer pulls every 10s,
+the agent heartbeats about once a minute).
+
 ## Rotating the bouncer key
 The role creates the key itself. It is not in 1Password. On the NPM host:
 
