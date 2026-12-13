@@ -1,0 +1,88 @@
+name: ci
+
+# Static checks and unit tests only. Nothing here can reach the lab: no
+# secrets are used, the inventory is tests/fixtures/ci-inventory.ini, and the
+# runner is GitHub-hosted. The job names are the check names that the branch
+# ruleset on main refers to, so renaming a job breaks the required check.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Keep every main run, so each merged commit has a result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Same interpreter as command-center1.
+  PYTHON_VERSION: "3.12.3"
+
+jobs:
+  pytest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install pinned Python tools
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: Install pinned collections
+        run: ansible-galaxy collection install -r requirements-ci.yml -p ~/.ansible/collections
+      # Some tests drive the system python and the libnfs client, and skip
+      # without them. Ubuntu 24.04 packages the control node's ansible-core.
+      - name: Install system packages the tests use
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends ansible-core=2.16.3-0ubuntu2 libnfs-utils
+      # -rs lists every skip with its reason, so a skip is never silent.
+      # op_ratelimit_collector is left out because it tests the 1Password shim
+      # and quota collector, which belong to the control node.
+      - name: Run the test suite
+        run: pytest -rs roles/ tests/ --ignore=roles/op_ratelimit_collector
+
+  ansible-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install pinned Python tools
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: Install pinned collections
+        run: ansible-galaxy collection install -r requirements-ci.yml -p ~/.ansible/collections
+      - name: Run ansible-lint
+        run: scripts/ci-static-checks.sh lint
+
+  syntax-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install pinned Python tools
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: Install pinned collections
+        run: ansible-galaxy collection install -r requirements-ci.yml -p ~/.ansible/collections
+      - name: Syntax-check every playbook
+        run: scripts/ci-static-checks.sh syntax

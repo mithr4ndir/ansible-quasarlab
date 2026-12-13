@@ -98,6 +98,7 @@
     owner: root
     group: root
     mode: "0600"
+  no_log: true  # the diff would print the key
   when: jellyfin_monitoring_api_key | length > 0
 
 - name: Deploy Jellyfin metrics collector

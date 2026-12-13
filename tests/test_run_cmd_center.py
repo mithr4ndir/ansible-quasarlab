@@ -32,7 +32,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 TOOLS = [
-    "awk", "basename", "bash", "cat", "chmod", "cut", "date", "dirname", "env",
+    "awk", "basename", "bash", "cat", "chgrp", "chmod", "cut", "date", "dirname", "env",
     "find", "flock", "git", "grep", "head", "ls", "mkdir", "mktemp", "mv",
     "paste", "python3", "readlink", "rm", "sed", "sh", "sleep", "sort", "stat",
     "tail", "tee", "timeout", "touch", "tr", "wc", "xargs",
@@ -47,6 +47,7 @@ COPIED = [
     "scripts/run-cmd-center.sh",
     "scripts/resolve-inventory.sh",
     "scripts/vault-pass.sh",
+    "scripts/lib/run-log.sh",
     "scripts/lib/sync-repo.sh",
     "scripts/lib/op-killswitch.sh",
     "scripts/lib/op-secret-cache.sh",

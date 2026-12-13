@@ -136,6 +136,10 @@ systemctl list-timers 'ansible-*'
 # View latest log
 ls -t /var/log/ansible-quasarlab/ansible-*.log | head -1 | xargs cat
 
+# If that is denied, you are not in the adm group. The directory is 0750 and the
+# files 0640, group adm, because a task that prints a secret prints it here.
+# Vector ships these files to Loki and is in adm for the same reason.
+
 # Trigger a manual run
 systemctl start ansible-proxmox.service
 
@@ -527,6 +531,38 @@ no longer exist as VMs.
 Note: as of 2026-08-24 no VM on pve2 has a `hostpci` entry, consistent with the
 2026-05-31 move to CPU transcoding. See "GPU Passthrough (pve2)" above, which is
 marked historical for that reason.
+
+### Rebooting the Kubernetes nodes
+
+The nodes never reboot themselves. When `RebootRequired` fires for one, run
+`playbooks/k8s_rolling_reboot.yml` by hand from command-center1, in a checkout
+that is at `origin/main`. No timer runs it.
+
+```bash
+# 1. Which Proxmox host runs which node. Stops if one host runs two or more.
+ansible-playbook playbooks/k8s_rolling_reboot.yml --check --tags placement
+
+# 2. Every gate, live, changing nothing. The last option accepts today's
+#    placement (two nodes on pve2), which is safe for rebooting guests only.
+ansible-playbook playbooks/k8s_rolling_reboot.yml --check \
+  -e k8s_rolling_reboot_ack_shared_host=pve2
+
+# 3. For real. Add --limit k8cluster1 to start with a single node.
+ansible-playbook playbooks/k8s_rolling_reboot.yml \
+  -e k8s_rolling_reboot_ack_shared_host=pve2
+```
+
+Nodes without `/var/run/reboot-required` are gated and skipped. Kernel packages
+are blacklisted from unattended upgrades, so install the kernel first.
+
+Avoid the 10:00 UTC backup window. Draining moves the Sonarr, Radarr and
+similar pods, and the replacement can start before the old pod has stopped.
+Their SQLite files are on NFS, where an overlap has corrupted one before, so
+check those apps afterwards.
+
+If the run stops, no further node is touched and the message says whether the
+node is still cordoned. Any cordoned node fails the next run's first gate, so
+once the node is healthy run `kubectl uncordon <node>` before starting again.
 
 ### Rebooting a Proxmox node
 
