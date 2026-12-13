@@ -1,8 +1,11 @@
 # Python tools for .github/workflows/ci.yml. Edit this file, then regenerate
 # the hash-locked requirements-ci.txt that CI installs:
 #
-#   uv pip compile --generate-hashes --python-version 3.12 \
-#     --output-file requirements-ci.txt requirements-ci.in
+#   uv pip compile --generate-hashes --python-version=3.12 \
+#     --output-file=requirements-ci.txt requirements-ci.in
+#
+# Keep the `=` forms: Renovate re-runs the command from the lock's header and
+# refuses `--python-version 3.12` with a space.
 #
 # ansible-core matches `ansible --version` on command-center1, and pytest is the
 # version AGENTS.md says to write tests against. Move them with the control
