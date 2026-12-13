@@ -15,9 +15,14 @@ and software inventory.
 ## Enabled Modules
 - **File Integrity Monitoring (FIM)** — monitors /etc, /usr/bin, /usr/sbin, /bin, /sbin, /boot
 - **Rootcheck** — rootkit, trojan, and system anomaly detection
-- **Vulnerability Detection** — CVE matching against Canonical, Debian, and NVD feeds
+- **Vulnerability Detection**: CVE matching against the Wazuh CTI feed, refreshed hourly; state goes to the `wazuh-states-vulnerabilities-*` index
 - **Security Configuration Assessment (SCA)** — CIS benchmark scanning every 12h
 - **Syscollector** — hardware, OS, network, package, port, and process inventory every 1h
+
+## Alert forwarding
+Alerts at `wazuh_alertmanager_min_level` (12) and above go to Alertmanager at
+`wazuh_alertmanager_url`, which routes `source="wazuh"` to Discord. Lower levels
+are only in the dashboard. Measure the volume before lowering the level.
 
 ## Access
 - **Dashboard**: https://192.168.1.171:5601

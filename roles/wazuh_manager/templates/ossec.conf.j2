@@ -30,11 +30,12 @@
     <use_password>no</use_password>
   </auth>
 
-  <!-- Alertmanager integration for critical and high-severity alerts -->
+  <!-- Alertmanager integration for high and critical alerts only. Both values
+       are explained in defaults/main.yml; read that before lowering the level. -->
   <integration>
     <name>custom-alertmanager</name>
-    <hook_url>http://192.168.1.230:9093</hook_url>
-    <level>10</level>
+    <hook_url>{{ wazuh_alertmanager_url }}</hook_url>
+    <level>{{ wazuh_alertmanager_min_level }}</level>
     <alert_format>json</alert_format>
   </integration>
 
@@ -85,31 +86,36 @@
     <frequency>43200</frequency>
   </rootcheck>
 
-  <!-- Vulnerability detection -->
-  <vulnerability-detector>
+  <!-- Vulnerability detection. Wazuh 4.8 replaced <vulnerability-detector> and
+       its <provider> lists with this block. Given only the old one, 4.14 logs
+       "VulnerabilityScannerFacade::start: Missing enabled field" and never
+       scans, which is how it stayed dead from 2026-08-24. -->
+  <vulnerability-detection>
     <enabled>yes</enabled>
-    <interval>5m</interval>
-    <min_full_scan_interval>6h</min_full_scan_interval>
-    <run_on_start>yes</run_on_start>
+    <index-status>yes</index-status>
+    <feed-update-interval>60m</feed-update-interval>
+  </vulnerability-detection>
 
-    <provider name="canonical">
-      <enabled>yes</enabled>
-      <os>jammy</os>
-      <os>noble</os>
-      <update_interval>1h</update_interval>
-    </provider>
-
-    <provider name="debian">
-      <enabled>yes</enabled>
-      <os>bookworm</os>
-      <update_interval>1h</update_interval>
-    </provider>
-
-    <provider name="nvd">
-      <enabled>yes</enabled>
-      <update_interval>1h</update_interval>
-    </provider>
-  </vulnerability-detector>
+  <!-- Where the detector stores its state. Two values differ from the packaged
+       default on purpose:
+       - host: the default https://0.0.0.0:9200 cannot pass certificate checks,
+         our certificates are issued for 127.0.0.1.
+       - certificate: the admin client certificate authenticates on its own, so
+         no indexer password has to be written into the Wazuh keystore. The
+         retention tasks use the same certificate. -->
+  <indexer>
+    <enabled>yes</enabled>
+    <hosts>
+      <host>https://127.0.0.1:{{ wazuh_indexer_port }}</host>
+    </hosts>
+    <ssl>
+      <certificate_authorities>
+        <ca>{{ wazuh_indexer_ca_cert }}</ca>
+      </certificate_authorities>
+      <certificate>{{ wazuh_indexer_admin_cert }}</certificate>
+      <key>{{ wazuh_indexer_admin_key }}</key>
+    </ssl>
+  </indexer>
 
   <!-- Active response: block brute-force attackers -->
   <command>
