@@ -1,5 +1,11 @@
 ---
-crowdsec_image: "crowdsecurity/crowdsec:latest"
+# Images are pinned by tag and digest, never :latest, so a run only changes
+# what runs on npm when this file changes. Renovate tracks any
+# `*_image: "repo:tag@sha256:..."` line in role defaults (customManagers in
+# renovate.json5), so keep that exact shape. The `# renovate:` lines are
+# documentation only. tests/test_npm_image_pins.py checks the format.
+# renovate: datasource=docker depName=crowdsecurity/crowdsec
+crowdsec_image: "crowdsecurity/crowdsec:v1.7.6@sha256:63b595fef92de1778573b375897a45dd226637ee9a3d3db9f57ac7355c369493"
 
 crowdsec_config_dir: /opt/crowdsec/config
 crowdsec_data_dir: /opt/crowdsec/data
@@ -12,6 +18,18 @@ crowdsec_compose_package: docker-compose-v2
 # the running container is adopted rather than duplicated.
 crowdsec_compose_project: config
 
+# Nginx Proxy Manager, the reverse proxy CrowdSec protects. Its compose file
+# was hand-written in 2025-02 and is managed here from now on. The digest is
+# the image that was running when it was taken over (2.12.3, built
+# 2025-02-06); Docker Hub has since re-pushed the 2.12.3 tag with a newer
+# build, which is why the digest is part of the pin.
+# renovate: datasource=docker depName=jc21/nginx-proxy-manager
+npm_image: "jc21/nginx-proxy-manager:2.12.3@sha256:02c15b64d464491d09e6d04959f26689d31aec1e02236a1675c1b85d6942c103"
+npm_dir: /opt/npm
+# The project name docker-compose v1 derived from npm_dir. Keeping it means
+# compose v2 adopts the running container and the npm_default network that
+# CrowdSec joins, instead of creating a second set.
+npm_compose_project: npm
 npm_log_dir: /opt/npm/data/logs
 npm_docker_network: npm_default
 

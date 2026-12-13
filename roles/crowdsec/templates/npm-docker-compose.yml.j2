@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Same service as the hand-written file it replaces (2025-02), with the image
+# pinned. Port 81 is the NPM admin UI, reachable from the LAN as before.
+services:
+  npm:
+    image: {{ npm_image }}
+    container_name: npm
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+      - "81:81"
+    volumes:
+      - ./data:/data
+      - ./letsencrypt:/etc/letsencrypt

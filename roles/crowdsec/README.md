@@ -16,6 +16,15 @@ proxy-host logs and the host's syslog/auth.log. A host-level firewall bouncer
    (`INPUT`) and in front of its containers (`DOCKER-USER`). NPM is a container,
    so without `DOCKER-USER` bans never reach web traffic
 
+## Images
+Both containers on the host run images pinned by tag and digest in
+`defaults/main.yml`: `crowdsec_image` and `npm_image`. Nginx Proxy Manager's
+compose file (`/opt/npm/docker-compose.yml`) is templated by this role too. It was
+hand-written until 2026-12-13. Runs use `pull: missing`, so nothing is upgraded
+until a pin changes. Renovate proposes those changes through the
+`# renovate:` comment above each pin. Changing `npm_image` recreates the NPM
+container on the next `ansible-security` run, a few seconds without the reverse proxy.
+
 ## Collections Installed
 - `crowdsecurity/nginx-proxy-manager` — NPM access log parsing + scenarios
 - `crowdsecurity/http-cve` — common CVE exploit patterns (PHP probes, Log4Shell, etc.)

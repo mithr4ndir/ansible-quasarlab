@@ -64,6 +64,30 @@
   # Under --check the plugin is only simulated as installed.
   ignore_errors: "{{ ansible_check_mode }}"
 
+# NPM first: it owns the npm_default network that CrowdSec joins. The first
+# run after the take-over recreates the NPM container once (compose v1 and v2
+# hash the config differently), a few seconds without the reverse proxy. The
+# data and letsencrypt bind mounts are untouched. After that NPM is only
+# recreated when npm_image or this template changes.
+- name: Template the NPM docker-compose file
+  ansible.builtin.template:
+    src: npm-docker-compose.yml.j2
+    dest: "{{ npm_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Start NPM container
+  community.docker.docker_compose_v2:
+    project_src: "{{ npm_dir }}"
+    project_name: "{{ npm_compose_project }}"
+    state: present
+    pull: missing
+  register: npm_compose
+  changed_when: >-
+    npm_compose.actions | default([])
+    | rejectattr("status", "in", ["Waiting", "Running", "Healthy"]) | list | length > 0
+
 # project_name pins the label v1 gave the project (the directory name), so v2
 # adopts the existing container instead of starting a second CrowdSec next to
 # it. The first v2 run recreates it once, because the two compose versions hash
