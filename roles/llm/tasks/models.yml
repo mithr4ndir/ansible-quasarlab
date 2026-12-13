@@ -14,6 +14,10 @@
     url: "{{ llm_hf_base }}/{{ item.repo }}/resolve/{{ item.revision }}/{{ item.file }}"
     dest: "{{ llm_models_dir }}/{{ item.file }}"
     checksum: "sha256:{{ item.sha256 }}"
+    # get_url downloads into a temporary file next to tmp_dest and renames it
+    # into place. The default is the root disk, which is 61 GB on llm1; the
+    # model is 63 GB, so the download must stage on the models disk itself.
+    tmp_dest: "{{ llm_models_dir }}"
     owner: root
     group: "{{ llm_user }}"
     mode: "0640"
