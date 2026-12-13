@@ -3,3 +3,16 @@
   ansible.builtin.systemd:
     name: iscsid
     state: restarted
+
+# glibc reads /etc/localtime once per process, so a daemon started before the
+# change keeps the old zone: cron would fire /etc/cron.d jobs at the old local
+# times, rsyslog would stamp /var/log/syslog in it, and pvescheduler evaluates
+# job calendars in local time. None of them touch a guest when restarted.
+- name: Restart services that cache the timezone
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - cron
+    - rsyslog
+    - pvescheduler

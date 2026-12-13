@@ -36,6 +36,17 @@
 # roles/unattended_upgrades/tasks/decommissioned_apt_sources.yml, which reaches
 # pve and pve2 through playbooks/monitoring.yml along with every other host.
 
+# Every VM is UTC (vm_baseline); the hypervisors were not: pve was
+# America/Los_Angeles and pve2 America/New_York, three hours apart, so any
+# wall-clock schedule on the two nodes ran at two different instants (see
+# tests/test_pbs_backup_schedule.py for the backup job, already pinned to UTC).
+# After this, local timers such as apt-daily-upgrade (06:00) and
+# pve-daily-update (01:00) fire at the same UTC instant on both nodes.
+- name: Set timezone to UTC
+  community.general.timezone:
+    name: "{{ pve_timezone }}"
+  notify: Restart services that cache the timezone
+
 - name: Load kernel modules
   ansible.builtin.modprobe:
     name: "{{ item }}"
