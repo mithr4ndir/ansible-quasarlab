@@ -1,0 +1,16 @@
+---
+# No gateway address: both WANs are DHCP, and OPNsense creates the dynamic
+# gateway itself (named WAN_DHCP for wan). This adjusts it, matched by name.
+- name: Gateway {{ item.name }}
+  oxlorg.opnsense.gateway:
+    name: "{{ item.name }}"
+    interface: "{{ item.interface }}"
+    ip_protocol: inet
+    monitor: "{{ item.monitor if item.monitor | length > 0 else omit }}"
+    priority: "{{ item.priority }}"
+    default_gw: "{{ item.default_gw }}"
+    enabled: "{{ item.enabled | bool }}"
+    match_fields: [name]
+  loop: "{{ opnsense_gateways }}"
+  loop_control:
+    label: "{{ item.name }}"

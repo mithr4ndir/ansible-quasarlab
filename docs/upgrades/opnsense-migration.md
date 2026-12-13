@@ -1,0 +1,369 @@
+# Replace pfSense 2.8.1 CE with OPNsense on core.home.arpa
+
+Status: prepared 2026-12-13, not executed. The operator starts the window
+(reports/upgrades.md, READY FOR OPERATOR GO). Nothing in this document has been
+done to the running pfSense; every fact below was read through its REST API
+or from its config.xml on 2026-12-13 unless it says otherwise.
+
+Target: OPNsense 26.7 community edition (26.7.11, 2026-12-08, FreeBSD 15.1),
+configured by `roles/opnsense` through its REST API.
+
+## 1. Why (licensing, recorded for the decision)
+
+| | pfSense | OPNsense |
+|---|---|---|
+| Edition change | Netgate blog "pfSense at 20" (Jim Thompson, 2026-10-29): "Starting with release 26.10, there is one edition of pfSense software." CE and Plus are merged. | No change. Community edition plus a separate Business Edition (26.10 BE, 2026-10-28, based on community 26.7.7). |
+| License | The post names no license for 26.10. Copyright "Rubicon Communications LLC (Netgate)". It says the PHP and FreeBSD source for 26.10 will be published on GitHub, without saying under what license. | BSD 2-Clause (github.com/opnsense/core LICENSE; copyright Deciso B.V., Ad Schellevis and contributors). |
+| Cost | "The full feature set, free on any amd64 hardware." Security fixes free ("We don't charge for security"). Online upgrades to new versions need a subscription, except on Netgate appliances. A reinstall to move versions is free. | Free, online upgrades included. |
+| Upgrade path from here | In-place upgrade is described from CE 2.9 only. 2.8.1 is not mentioned. | Fresh install plus configuration (this runbook). |
+
+Reading: pfSense after 26.10 is free to use but no longer has a stated open
+source license, and staying current needs a subscription or a reinstall each
+release. OPNsense stays BSD licensed with free online updates. That matches the
+operator's requirement to stay open source.
+
+Sources: https://www.netgate.com/blog/pfsense-at-20 ,
+https://github.com/opnsense/core/blob/master/LICENSE ,
+https://docs.opnsense.org/releases/CE_26.7.html (read 2026-12-13).
+Whether 26.10 has shipped was not confirmed on 2026-12-13.
+
+The Ansible collection used, `oxlorg.opnsense` (formerly `ansibleguy.opnsense`,
+O-X-L), is GPL-3.0. It runs on the control node only and is not distributed, so
+its license does not affect the router.
+
+## 2. What is being replaced (inventory, 2026-12-13)
+
+Full config.xml backup: command-center1
+`~/backups/pfsense/config-core.home.arpa-20261213.xml`, mode 600, sha256
+`6c13ef52cfd957c7ab4ded9efabede93ff7d58b81b91f6d21776165939323cf7`. It holds
+password hashes, the WireGuard private key, OpenVPN keys and the no-ip
+password: treat it as a secret. Take a fresh one at the start of the window
+(step W1), config changes since today would otherwise be lost on rollback.
+
+### Hardware
+
+| | |
+|---|---|
+| Box | Protectli FW4B (SMBIOS system and board "Protectli FW4B", Ver 1.0) |
+| CPU, RAM | Intel Celeron J3160, 4 cores, AES-NI; 8 GB |
+| NICs | 4x Intel I211 (igb0 to igb3), 1 Gb/s |
+| Disk | one BIWIN 128 GB SSD on SATA port 0 (ada0), ZFS pool `pfSense`, 1.8 GB used |
+| Firmware | AMI BIOS 5.11, 2021-06-18, booting UEFI. Boot0000 "pfSense+ (ada0p1)" |
+| Console | `primaryconsole video` (HDMI/VGA plus USB keyboard). A UART exists (`/dev/cuau0`, serialspeed 115200 set), physical connector to confirm on site. No IPMI, no BMC, no KVM. |
+| Uptime | 206 days |
+
+### Interfaces and gateways
+
+| pfSense | NIC | MAC | Address | Notes |
+|---|---|---|---|---|
+| WAN | igb0 | 00:e0:97:1d:49:56 | DHCP, 23.121.22.36 (AT&T) | blockpriv and blockbogons on, DHCPv6 on |
+| LAN | igb1 | 00:e0:97:1d:49:57 | 192.168.1.1/24 | IPv6 track6 from WAN, prefix id 0 |
+| OPT1 | igb2 | 00:e0:97:1d:49:58 | DHCP, 73.179.126.153 (Comcast) | blockpriv and blockbogons on |
+| OPT2 | igb3 | 00:e0:97:1d:49:59 | none | disabled, cable unplugged |
+
+No VLANs, no bridges, no static routes, no virtual IPs. Gateways: WAN_DHCP
+(monitor 23.121.20.1, online, 3 ms), XFINITY (monitor 8.8.8.8, **down, 100 %
+loss** on 2026-12-13), plus WAN_DHCP6 and OPT1_DHCP6. Gateway group
+`Internets`: WAN_DHCP tier 1, XFINITY tier 2, trigger downlosslatency; it is the
+default gateway and the gateway of the LAN allow rule. Outbound NAT automatic.
+Dynamic DNS: no-ip free host `frijoles.ddns.net` on the group.
+
+### Services
+
+| Service | pfSense state | OPNsense plan |
+|---|---|---|
+| DNS | Unbound, all interfaces, recursion, DNSSEC off, 4 host overrides (chair, graphy, jelly, jellysee under herro.me), ACL for 192.168.3.0/24 | Unbound, same, ACLs for both VPN nets (role) |
+| DHCP | ISC on LAN, pool .50 to .220, 2 static leases (lab-sw01 .2, qdevice .16), 10 active dynamic leases, no DNS registration | Dnsmasq DHCP only, same pool, same two leases (role) |
+| WireGuard | tun_wg0 "WG-REMOTE" 192.168.3.1/24, port 51820, MTU 1500, one peer "Laptop" 192.168.3.2/32, keepalive 25, no PSK | Same keys and addresses, MTU 1420 (role) |
+| OpenVPN | ovpns1, UDP4 1194 on the gateway group, TLS plus local user auth, CA "Nebulis-CA", server cert "openvpn_real", user certs ladino and Damians Cert, tunnel 192.168.2.0/24, pushes 192.168.1.0/24, DNS 192.168.2.1, AES-256-GCM, inactive 3600 s | Same, certificates imported from config.xml, by hand in the GUI (bootstrap B8). The role does not manage it: the collection's openvpn_server module cannot import certificates. |
+| Remote syslog | UDP 192.168.1.232:5514, RFC 5424, everything | syslog-ng TCP 192.168.1.232:5514, RFC 5424 (role). The TCP listener already exists in vector-aggregator. |
+| SNMP | community configured, bsnmpd not running | not carried over |
+| node_exporter | none, pfSense had no Prometheus target | os-node_exporter on 192.168.1.1:9100 (role) plus a scrape job (k8s-argocd PR, merge after cut-over) |
+| sshguard | on (pfSense default) | OPNsense equivalent is built in |
+| UPnP and NAT-PMP | **miniupnpd enabled** on LAN, WAN external | not carried over by default (it lets any LAN device open WAN ports). Operator decision D3. |
+| pfBlockerNG 3.2.8 | installed, disabled | not carried over |
+| REST API package | enabled, KeyAuth, one key "for assigning IPs for labctl", ACL allow all | OPNsense API key for Ansible only. labctl needs porting (D5). |
+| Users | admin (uid 0, shell access), ladino, damian, all enabled, no expiry | root plus ladino; damian only if still needed (D6) |
+| Certificates | webConfigurator default (only SAN `pfSense-6472a30d900a2`), Nebulis-CA, 4 certs signed by it | new web cert with SAN core.home.arpa and 192.168.1.1; Nebulis-CA and OpenVPN certs imported |
+
+### NAT and filter rules
+
+12 port forwards on WAN, 6 disabled already. Live ones:
+
+| Ports | Target | Carried over |
+|---|---|---|
+| tcp 80, 443 | 192.168.1.150 (NPM) | yes |
+| tcp/udp 27015-27036, 15636-15637 | 192.168.1.144 (Enshrouded) | yes, host not answering ping today |
+| udp 27015-27016, 8211 | 192.168.1.141 (Palworld) | yes, host not answering ping today |
+| tcp 5045-5055 | 192.168.1.167 | **no**: decommissioned ELK host, not answering, flagged since 2026-08-20 |
+
+31 filter rules. WAN: WireGuard 51820/udp and OpenVPN 1194/udp to self, plus the
+NAT-linked pass rules. LAN: allow DNS to self, LAN to 192.168.2.0/24 (logged),
+LAN to LAN 5045, ssh, default allow v4 (gateway group) and v6. WireGuard group:
+allow all. OpenVPN: DNS (logged), several overlapping allows, then allow
+192.168.2.0/24 to any. OPT1: OpenVPN plus the NPM and .167 forwards.
+
+### What in the lab talks to pfSense
+
+| Consumer | How | Effect of the swap |
+|---|---|---|
+| Every VM and host | gateway 192.168.1.1, and DNS 192.168.1.1 for the k8s nodes, nginx1/2, cmd-center1 and pve (`nameserver` in terraform-quasarlab, `pve_dns_nameservers` in host_vars) | none if the LAN address stays 192.168.1.1 |
+| CoreDNS | `forward . /etc/resolv.conf`, node resolver is 192.168.1.1 | cluster DNS for external names stops during the window |
+| Loki, Grafana | stream `{host="core.home.arpa"}`, LogSourceSilent rule in loki/values.yaml, dashboard `pfsense-firewall-logs`, "Queries sent to pfSense" panel | hostname kept, so labels match. The filterlog CSV of OPNsense is close to pfSense's but not identical (rule label is a hash); check the dashboard panels after cut-over (V9). |
+| Switch alert | SwitchUplinkDown on TL-SG2016P port 16 (the pfSense uplink) | fires while the box is down: silence it |
+| Homepage | link https://192.168.1.1 | none |
+| labctl | uses the pfSense REST API key "for assigning IPs for labctl" | breaks: pfSense API v2 does not exist on OPNsense (D5) |
+| WireGuard laptop, OpenVPN phone | endpoint frijoles.ddns.net / WAN IP | none if keys, port and WAN IP stay |
+| Ansible, Terraform | no pfSense role or provider today | new `roles/opnsense` |
+| Prometheus | no pfSense target today (snmp-exporter scrapes only the switch) | new `opnsense-node` job |
+| Storage and cluster | iSCSI 10.10.12.2 on direct 10 Gb links (pve vmbr1 10.10.12.3, pve2 vmbr1 10.10.12.1, `ip route get 10.10.12.2` = dev vmbr1 on both); corosync ring on 192.168.1.10/.11, same L2 segment; QDevice .16 and PBS .61 on the LAN | **not routed through the router**. VM disks and quorum survive the window, as long as the switch keeps power. |
+
+## 3. Translation decisions (review before the window)
+
+| # | Decision | Default in the role | Why |
+|---|---|---|---|
+| D1 | Second WAN (XFINITY) | off (`opnsense_xfinity_enabled: false`) | down with 100 % loss today, service reported cancelled. Set true to rebuild the pair; the gateway group itself is a GUI step. |
+| D2 | DHCP server | Dnsmasq, same pool | Dnsmasq pings before offering, like ISC on pfSense. Kea does not by default, and the pool contains about 20 static cloud-init addresses, so with an empty lease table Kea could hand one out. Better still, later: move the pool to a range with no static hosts. |
+| D3 | UPnP / NAT-PMP | not installed | open port mapping for any LAN device. Install os-upnp only if a game or console needs it. |
+| D4 | Forward to 192.168.1.167 | dropped | dead host. |
+| D5 | labctl | not ported | it calls the pfSense API; it needs an OPNsense backend (Kea or Dnsmasq host API) before it can assign addresses again. |
+| D6 | User damian | not created | create in the GUI if still needed; OpenVPN cert "Damians Cert" is imported either way. |
+| D7 | Redundant rules | dropped | LAN DNS-to-self, ssh, LAN to OpenVPN net and LAN to LAN 5045 are covered by the LAN allow; OpenVPN overlapping allows collapse to DNS plus allow-all from 192.168.2.0/24. |
+| D8 | WireGuard MTU | 1420 | the laptop already uses 1420. |
+| D9 | DDNS frijoles.ddns.net | GUI, os-ddclient | no module; the WAN IP is stable with a cloned MAC, so DDNS only matters after an AT&T change. |
+| D10 | IPv6 | track WAN DHCPv6 on LAN, as now | set in bootstrap B4. |
+
+## 4. Staging (now, remotely)
+
+Build the whole configuration on an OPNsense VM before touching the box, so the
+window is an install plus an import, not a build.
+
+Neither Proxmox host has a spare physical NIC (pve: enp0s25 in vmbr0, enp11s0
+in vmbr1; pve2: enp5s0 in vmbr0, enp3s0 in vmbr1) and vmbr0 is not VLAN aware,
+so the staging VM lives on the existing LAN bridge with addresses that cannot
+collide:
+
+1. VM `opnsense-stage` on pve: 2 vCPU, 2 GB, 16 GB disk, OPNsense 26.7 DVD
+   image. vNIC 1 (vtnet0, "LAN") on vmbr0 with LAN address **192.168.1.254/24,
+   DHCP server disabled**. vNIC 2 (vtnet1, "WAN") on vmbr0 as a DHCP client
+   (double NAT through pfSense, fine for testing). A Terraform PR in
+   terraform-quasarlab is the IaC path (`proxmox/opnsense-stage`), the operator
+   creates it; until then `qm create` by hand is acceptable for a throwaway VM.
+2. Bootstrap it as in section 6 (B1 to B7), with 192.168.1.254 in place of
+   192.168.1.1 and the DHCP range left disabled: `-e opnsense_api_host=192.168.1.254`
+   and set the Dnsmasq range task to disabled by running with
+   `--skip-tags opnsense_dhcp` until the box itself.
+3. Run `scripts/run-opnsense.sh --check --diff -e opnsense_api_host=...` then
+   without `--check`. Run it twice: the second run must report `changed=0`.
+4. Test from a throwaway VM whose gateway and DNS are 192.168.1.254:
+   `dig @192.168.1.254 jelly.herro.me` (192.168.1.150), `dig @192.168.1.254 example.com`,
+   outbound HTTPS, and `curl -s 192.168.1.254:9100/metrics | head`.
+5. Export the configuration: System, Configuration, Backups, download (with the
+   secrets, encrypted with a passphrase from 1Password). This file is the
+   import for the window.
+
+Never enable the staging VM's DHCP server on vmbr0: two DHCP servers on one
+segment is the split-DHCP failure in the risk table.
+
+### Validated so far (2026-12-13)
+
+A throwaway OPNsense 26.7.11p1 VM (qemu in a container on command-center1,
+user-mode networking only, no path to the lab LAN) answered the API endpoints
+the role relies on: `firewall/d_nat/search_rule`, `add_rule`, `set_rule`,
+`del_rule`, `dnsmasq/settings/get`, `wireguard/server/search_server`,
+`nodeexporter/general/get` (fields `enabled`, `listenaddress`, `listenport`),
+and `os-node_exporter` installed from the official repository. The port
+forward payload in `tasks/port_forwards.yml` was posted to it by hand and read
+back. The role itself has **not** been run against it yet: ansible-playbook is
+reserved for the operator, so the first converge is section 4 step 3.
+
+## 5. Preparation checklist (before GO)
+
+| # | Step | Owner |
+|---|---|---|
+| P1 | Buy a second SSD for the FW4B (2.5 inch SATA or mSATA, whichever slot is free; confirm the free slot on site or from Protectli's FW4B manual). OPNsense goes on the new disk, the pfSense disk stays untouched as the rollback. | operator |
+| P2 | Create 1Password item "OPNsense API" (fields `key`, `secret`) after bootstrap B7 | operator |
+| P3 | Create 1Password item "OPNsense WireGuard", field `private_key`, value copied from `<privatekey>` in the config.xml backup (installedpackages, wireguard, tunnels) | operator |
+| P4 | Install the collection and httpx on command-center1: merge the PR, run `scripts/run-cmd-center.sh --tags packages`, then `ansible-galaxy collection install oxlorg.opnsense:26.1.11 -p ~/.ansible/collections`. Until then `tests/test_playbook_syntax.py` fails for `opnsense.yml` on the control node (CI installs the collection itself and passes). | operator |
+| P5 | Staging VM built and the role converged twice (section 4) | operator or agent |
+| P6 | USB stick with the OPNsense 26.7 DVD or VGA image (checksum verified) and a second stick with the exported config.xml | operator |
+| P7 | HDMI monitor and USB keyboard at the box | operator |
+| P8 | Lower nothing on the ISP side. Note the AT&T gateway mode (passthrough or bridge): the cloned MAC keeps the same DHCP lease | operator |
+| P9 | Tell the household: internet down for up to an hour | operator |
+
+## 6. Window (on site, console at the box)
+
+Time estimate: 45 to 75 minutes of no internet, of which about 30 minutes LAN
+DNS and DHCP outage. LAN switching, storage and the Proxmox cluster stay up.
+
+| # | Step | Check |
+|---|---|---|
+| W1 | Silence alerts for the window: Alertmanager silence, matchers `instance=~"core.home.arpa|192.168.1.1.*"`, `alertname="SwitchUplinkDown"`, `alertname="LogSourceSilent",source="pfsense"`, 2 h, comment "opnsense cut-over <name>" | silence id recorded in reports/upgrades.md |
+| W2 | Fresh pfSense config backup: Diagnostics, Backup and Restore, download with extra data, to cmd-center1 `~/backups/pfsense/` | sha256 recorded |
+| W3 | Note the current WAN lease (Status, Interfaces): IP, gateway | written down |
+| W4 | `shutdown -p now` on pfSense (console option 6). Unplug power. Fit the new SSD, leave the pfSense disk in place. | |
+| B1 | Boot the OPNsense installer from USB (F11 boot menu on Protectli AMI). Install to the **new** disk, check the model string, ZFS. Do not touch ada0 (BIWIN). | installer shows the right disk |
+| B2 | First boot: assign igb0 WAN, igb1 LAN, igb2 OPT1 (leave disabled per D1). | console menu option 1 |
+| B3 | Console option 2: LAN 192.168.1.1/24, no DHCP from the wizard. | |
+| B4 | Import the staged config.xml from the second USB stick (console option 13 "Restore a backup", or the installer's import). Reassign vtnet0 to igb1 and vtnet1 to igb0 when asked. Set LAN back to 192.168.1.1 if the staging address came along. | GUI answers on https://192.168.1.1 |
+| B5 | Interfaces, WAN: MAC address `00:e0:97:1d:49:56` (the pfSense igb0 MAC; it is igb0's own MAC on the same box, so this only matters if the NIC order differs), DHCP, IPv6 DHCPv6; block private and bogon networks. LAN: IPv6 track WAN, prefix id 0. | WAN gets 23.121.22.36 |
+| B6 | System, Trust: web cert with SAN core.home.arpa, 192.168.1.1. Export its CA to cmd-center1 `/var/lib/ansible-quasarlab/opnsense/web-ca.pem` | `openssl s_client -connect 192.168.1.1:443 -CAfile ...` verifies |
+| B7 | API key for an `ansible` user with only the privileges the role needs; store in "OPNsense API" (P2), then `scripts/op-secret-refresh.sh opnsense_api_key opnsense_api_secret` | |
+| B8 | OpenVPN: import Nebulis-CA (with key) and the certs openvpn_real, ladino, Damians Cert from the config.xml backup; recreate the server from the inventory above (UDP4 1194 on WAN, TLS key, tunnel 192.168.2.0/24, local networks 192.168.1.0/24 and 192.168.2.0/24, DNS 192.168.2.1, inactive 3600, AES-256-GCM, AES-128-GCM, CHACHA20-POLY1305) | phone connects |
+| B9 | `scripts/run-opnsense.sh --diff`, then once more | second run `changed=0` |
+| V | Verification table below, every line | |
+| W5 | Expire the silence from W1 | |
+| W6 | Leave the pfSense disk in the box for 7 days, unbooted, as the rollback | |
+
+### Verification
+
+| # | Check | Command or method | Pass |
+|---|---|---|---|
+| V1 | WAN | `curl -sS https://ifconfig.co` from cmd-center1 | 23.121.22.36 |
+| V2 | DNS | `dig @192.168.1.1 example.com +short`, `dig @192.168.1.1 jelly.herro.me +short` | answer; 192.168.1.150 |
+| V3 | DNS from k8s | `kubectl -n kube-system logs deploy/coredns --since=5m \| grep -c SERVFAIL` | 0 |
+| V4 | DHCP | a phone rejoins Wi-Fi and gets an address in .50 to .220 | yes |
+| V5 | Static leases | `ping -c2 192.168.1.2` (switch), `ping -c2 192.168.1.16` (QDevice), `corosync-quorumtool -s` on pve | both answer, quorate |
+| V6 | Static VMs | `lab-snapshot write`, IP drift table | 0 drift |
+| V7 | WireGuard | from the laptop off-LAN: `wg show` latest handshake under 2 min, `ping 192.168.1.88` | yes |
+| V8 | OpenVPN | phone connects, gets 192.168.2.x, opens Grafana | yes |
+| V9 | Syslog | Loki `{host="core.home.arpa"}` last 5 min | lines present; check the dashboard panels |
+| V10 | node_exporter | `curl -s 192.168.1.1:9100/metrics \| grep -c ^node_` and, after the k8s-argocd PR, `up{job="opnsense-node"}` | > 0; 1 |
+| V11 | Switch uplink | SwitchUplinkDown resolved | resolved |
+| V12 | Jellyfin from outside | `curl -sS -o /dev/null -w '%{http_code}' https://jelly.herro.me` from a phone on mobile data | 200 or 302 |
+| V13 | k8s API VIP | `kubectl get nodes` against 192.168.1.20 | Ready |
+| V14 | Port forwards | from mobile data, 443 answers; game ports only if the hosts are up | |
+| V15 | No second DHCP server | `sudo nmap --script broadcast-dhcp-discover` from cmd-center1, or tcpdump port 67 | one server, 192.168.1.1 |
+
+### Rollback
+
+Fast path (pfSense disk still present): power off, unplug the new SSD (or pick
+"pfSense+ (ada0p1)" in the F11 boot menu), boot. pfSense comes back with its
+own config and the same WAN MAC. 5 minutes. Then expire nothing; the silence
+from W1 still covers it.
+
+Slow path (pfSense disk lost or overwritten): reinstall pfSense CE 2.8.1 from
+USB, restore the W2 backup (Diagnostics, Backup and Restore), reinstall the
+WireGuard, OpenVPN client export and REST API packages (the restore reinstalls
+packages listed in config.xml when the box has internet). 30 to 45 minutes.
+
+## 7. Remote cut-over: methods and risks
+
+The operator prefers on site. This section keeps a remote cut-over open and
+says what it would take. Today it is **not** possible without buying
+hardware, because everything remote reaches the lab through the router being
+replaced.
+
+### Out-of-band access (what exists, what to buy)
+
+| Path | Exists today | Independent of the router | Notes |
+|---|---|---|---|
+| IPMI or BMC on the FW4B | no | | consumer board |
+| Serial console | UART present (`/dev/cuau0`), connector to confirm | yes, if something on site is attached to it | needs a USB-serial adapter on a device with its own uplink |
+| KVM over IP (PiKVM, JetKVM, about 100 to 350 USD) | no | only with its own uplink | HDMI plus USB to the FW4B; virtual USB media can boot the installer remotely |
+| Cellular uplink | Netgear LAX20 is an LTE router and holds lease .160 on the LAN; whether it has an active SIM and plan is unknown | yes, if it has a SIM | if it does, it can be the OOB uplink for a small device (KVM or a Pi with Tailscale) whose default route points at the LAX20 |
+| Xfinity gateway | modem on igb2; XFINITY gateway 100 % loss today, service reported cancelled | n/a | not usable |
+| Tailscale or Cloudflare tunnel from a VM | none | **no**: a VM on the LAN still egresses through the router | useless during the window unless its default route goes via the cellular path |
+| Someone at home | possible | yes | the simplest OOB: power-cycle and swap a disk on instructions |
+
+Minimum OOB for a remote cut-over: a KVM over IP attached to the FW4B, reached
+over a cellular link that does not touch the router, tested end to end before
+the window (unplug the FW4B WAN for a minute and drive the KVM).
+
+### Parallel run
+
+OPNsense first as the staging VM on pve (section 4), built and tested on
+192.168.1.254 with its DHCP off. The real WAN cannot reach a VM remotely: the
+AT&T gateway is cabled straight into igb0, both hosts have no spare NIC, and
+moving WAN onto a switch VLAN is a cable change. So a parallel run can prove
+the configuration but cannot carry production traffic without hands on site.
+With a second SSD (P1) the box itself becomes the parallel system: OPNsense on
+disk 2, pfSense on disk 1, switch by boot entry. At no point do two DHCP
+servers serve 192.168.1.0/24: the staging VM never enables DHCP, and the box
+runs only one OS at a time.
+
+### Automatic rollback
+
+On the box (dual disk, UEFI). The firmware already boots by `BootOrder`
+(today `0000, 0002, 0001`, Boot0000 = pfSense on ada0p1). Make OPNsense a
+one-shot boot so that any power cycle returns to pfSense:
+
+```
+# On pfSense, before shutting down (Diagnostics, Command Prompt or console shell),
+# after the OPNsense disk is installed and has its own Boot entry (say Boot0003):
+efibootmgr                      # list entries, find the OPNsense one
+efibootmgr -n -b 0003           # BootNext: boot OPNsense once, BootOrder unchanged
+shutdown -r now
+```
+
+Then on OPNsense, arm a timed revert that fires unless an admin cancels it:
+
+```
+# OPNsense console shell, right after boot
+echo 'shutdown -r now' | at now + 30 minutes     # next boot follows BootOrder = pfSense
+atq                                               # note the job id
+# when V1 to V15 pass, from an admin session:
+atrm <job id>
+efibootmgr -a -b 0003 && efibootmgr -o 0003,0000  # make OPNsense permanent
+```
+
+For the firewall rules themselves the role already uses OPNsense savepoints:
+rule changes apply with a 60 second automatic revert that is cancelled only by
+a later API call that still gets through.
+
+Equivalent on the pve side, if a VM were ever the router: `qm start <pfsense
+vmid>` from a `systemd-run --on-active=30min` timer on the host, cancelled with
+`systemctl stop <unit>.timer`. Not applicable today, since pfSense is bare metal.
+
+What this cannot recover: an OPNsense that hangs before the `at` job is
+queued (installer or first boot), a boot entry the firmware drops, or a dead
+disk. All three need hands or a KVM.
+
+### ISP side
+
+| Item | Plan |
+|---|---|
+| WAN DHCP lease | same box, same igb0 MAC `00:e0:97:1d:49:56`; set it explicitly as the WAN MAC anyway so a NIC order change cannot lose the lease. Expect the same 23.121.22.36. |
+| Second WAN | off (D1). If kept, its MAC is `00:e0:97:1d:49:58`. |
+| WireGuard | same private key (P3), same port 51820, same tunnel address; the laptop needs no change. Endpoint frijoles.ddns.net still resolves to the same IP. |
+| OpenVPN | same CA, server cert and TLS key from config.xml; the phone profile keeps working. Exported profiles stay valid. |
+
+### Risk table
+
+| Risk | Likelihood | Impact | Mitigation | Recoverable remotely |
+|---|---|---|---|---|
+| Lock-out (no GUI, API or VPN after the swap) | medium | total, remote operator loses the lab | on site; or KVM plus cellular OOB; timed revert to pfSense | only with OOB |
+| Split DHCP (two servers on the LAN) | low | clients get wrong gateway or DNS | staging VM DHCP never enabled; V15 | yes, if reachable |
+| Static VM address handed out by the new DHCP | medium without ping check | address conflict, the 2026-09-20 class of outage | Dnsmasq ping check (D2); V6 drift table | yes |
+| Lab DNS outage (CoreDNS and nodes forward to .1) | certain during the window | external names fail in k8s and on hosts | short window; only pve and pve2 list 1.1.1.1 as a second resolver, the k8s nodes (checked on k8cluster1) and cmd-center1 have 192.168.1.1 alone; V3 | yes |
+| VM disks and quorum | very low | | iSCSI and corosync do not cross the router (checked) | n/a |
+| Monitoring blind spot | certain | no Discord alerts while WAN is down (Alertmanager to Discord needs internet) | W1 silence; check AlertManager after | n/a |
+| WAN lease or IP changes | low | NAT, VPN endpoints move | cloned MAC; DDNS updates frijoles.ddns.net | yes, via DDNS |
+| Laptop tunnel does not come back | low | remote access lost | same keys; OpenVPN as second path | only if OpenVPN works |
+| Installer writes to the pfSense disk | low with care | no fast rollback | check disk model at B1 | no |
+| Box fails to boot either disk | very low | total | spare USB installer; restore W2 backup | no |
+
+What cannot be recovered without hands on the box or a KVM: anything before
+OPNsense has a working LAN and WAN (install, interface assignment, first
+boot), a wrong disk choice, a hang, firmware boot-order surprises.
+
+### Recommendation
+
+On site, as planned. A remote cut-over is acceptable only when all of these
+hold: (1) a KVM over IP is attached to the FW4B and reachable over a cellular
+path that does not use the router, tested by unplugging the WAN; (2) OPNsense
+is installed on a second disk with pfSense untouched on the first, and the
+BootNext plus `at` revert above has been rehearsed once; (3) the staged config
+has converged twice with `changed=0`; (4) someone at home can power-cycle the
+box if the KVM fails. Without all four, a remote attempt risks a lab with no
+way back in until someone is on site.
+
+## 8. After the window
+
+- Merge the k8s-argocd scrape job PR (`opnsense-node`), then confirm `up == 1`.
+- Check the pfSense logs dashboard panels against OPNsense filterlog (rename
+  the dashboard in the same PR if the panels change).
+- Port labctl (D5) or retire it.
+- Update memory and docs/lab-current-reference.md: router is OPNsense.
+- Remove the pfSense REST API key from 1Password once the pfSense disk is
+  wiped (day 7).

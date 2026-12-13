@@ -20,6 +20,8 @@
       - python3-kubernetes
       - python3-openshift
       - python3-yaml
+      # HTTP client of the oxlorg.opnsense modules (roles/opnsense).
+      - python3-httpx
     state: present
     update_cache: true
   tags:

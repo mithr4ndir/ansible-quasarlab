@@ -1,0 +1,233 @@
+{
+  "total": 4,
+  "rowCount": 4,
+  "current": 1,
+  "rows": [
+    {
+      "uuid": "automatic_pf_1",
+      "ipprotocol": "",
+      "%ipprotocol": "*",
+      "protocol": "tcp",
+      "%protocol": "TCP",
+      "disabled": "0",
+      "nordr": "1",
+      "interface": "lan",
+      "%interface": "LAN",
+      "source.network": "",
+      "source.port": "",
+      "source.not": "0",
+      "destination.network": "lanip",
+      "destination.port": "80",
+      "destination.not": "0",
+      "target": "",
+      "local-port": "",
+      "natreflection": "",
+      "descr": "Anti-lockout; prevent redirects for protected ports to this interface address",
+      "is_automatic": true,
+      "ref": "system_advanced_firewall.php#noantilockout",
+      "sort_order": "100000.0000001",
+      "prio_group": "100000",
+      "category_colors": [],
+      "alias_meta_destination.network": [
+        {
+          "value": "lanip",
+          "%value": "LAN address",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_destination.port": [
+        {
+          "value": "80",
+          "%value": "80",
+          "isAlias": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "uuid": "automatic_pf_2",
+      "ipprotocol": "",
+      "%ipprotocol": "*",
+      "protocol": "tcp",
+      "%protocol": "TCP",
+      "disabled": "0",
+      "nordr": "1",
+      "interface": "lan",
+      "%interface": "LAN",
+      "source.network": "",
+      "source.port": "",
+      "source.not": "0",
+      "destination.network": "lanip",
+      "destination.port": "443",
+      "destination.not": "0",
+      "target": "",
+      "local-port": "",
+      "natreflection": "",
+      "descr": "Anti-lockout; prevent redirects for protected ports to this interface address",
+      "is_automatic": true,
+      "ref": "system_advanced_firewall.php#noantilockout",
+      "sort_order": "100000.0000002",
+      "prio_group": "100000",
+      "category_colors": [],
+      "alias_meta_destination.network": [
+        {
+          "value": "lanip",
+          "%value": "LAN address",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_destination.port": [
+        {
+          "value": "443",
+          "%value": "443",
+          "isAlias": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "uuid": "308bb9b8-9f86-472d-8aee-6e2dff811a53",
+      "sequence": "100",
+      "disabled": "0",
+      "nordr": "0",
+      "interface": "wan",
+      "%interface": "WAN",
+      "ipprotocol": "inet",
+      "%ipprotocol": "IPv4",
+      "protocol": "tcp",
+      "%protocol": "TCP",
+      "source.network": "",
+      "source.address": "",
+      "source.port": "",
+      "source.not": "0",
+      "destination.network": "wanip",
+      "%destination.network": "WAN address",
+      "destination.address": "",
+      "destination.port": "443",
+      "destination.not": "0",
+      "target": "192.168.1.150",
+      "local-port": "443",
+      "poolopts": "",
+      "log": "0",
+      "category": "",
+      "categories": "",
+      "descr": "NPM HTTPS",
+      "tag": "",
+      "tagged": "",
+      "nosync": "0",
+      "natreflection": "",
+      "pass": "pass",
+      "%pass": "Pass",
+      "associated-rule-id": "",
+      "created": "",
+      "sort_order": "400000.0000100",
+      "prio_group": "400000",
+      "category_colors": [],
+      "alias_meta_destination.network": [
+        {
+          "value": "wanip",
+          "%value": "WAN address",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_destination.port": [
+        {
+          "value": "443",
+          "%value": "443",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_target": [
+        {
+          "value": "192.168.1.150",
+          "%value": "192.168.1.150",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_local-port": [
+        {
+          "value": "443",
+          "%value": "443",
+          "isAlias": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "uuid": "42b6ef5a-ea13-4b9e-9adf-6664b65639e1",
+      "sequence": "200",
+      "disabled": "0",
+      "nordr": "0",
+      "interface": "wan",
+      "%interface": "WAN",
+      "ipprotocol": "inet",
+      "%ipprotocol": "IPv4",
+      "protocol": "tcp",
+      "%protocol": "TCP",
+      "source.network": "",
+      "source.address": "",
+      "source.port": "",
+      "source.not": "0",
+      "destination.network": "wanip",
+      "%destination.network": "WAN address",
+      "destination.address": "",
+      "destination.port": "8080",
+      "destination.not": "0",
+      "target": "192.168.1.150",
+      "local-port": "80",
+      "poolopts": "",
+      "log": "0",
+      "category": "",
+      "categories": "",
+      "descr": "NPM HTTP",
+      "tag": "",
+      "tagged": "",
+      "nosync": "0",
+      "natreflection": "",
+      "pass": "pass",
+      "%pass": "Pass",
+      "associated-rule-id": "",
+      "created": "",
+      "sort_order": "400000.0000200",
+      "prio_group": "400000",
+      "category_colors": [],
+      "alias_meta_destination.network": [
+        {
+          "value": "wanip",
+          "%value": "WAN address",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_destination.port": [
+        {
+          "value": "8080",
+          "%value": "8080",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_target": [
+        {
+          "value": "192.168.1.150",
+          "%value": "192.168.1.150",
+          "isAlias": false,
+          "description": ""
+        }
+      ],
+      "alias_meta_local-port": [
+        {
+          "value": "80",
+          "%value": "80",
+          "isAlias": false,
+          "description": ""
+        }
+      ]
+    }
+  ]
+}

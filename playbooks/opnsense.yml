@@ -1,0 +1,10 @@
+---
+# Configure the OPNsense router (core.home.arpa) through its REST API.
+# Operator-run only: scripts/run-opnsense.sh. Not on a timer, not in site.yml.
+# Runbook: docs/upgrades/opnsense-migration.md
+- name: Configure OPNsense
+  hosts: opnsense
+  gather_facts: false
+  become: false
+  roles:
+    - opnsense

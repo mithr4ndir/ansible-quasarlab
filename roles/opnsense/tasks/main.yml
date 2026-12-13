@@ -1,0 +1,63 @@
+---
+# Configure OPNsense through its REST API. Every task runs on the control node
+# (the play uses connection: local) and talks HTTPS to opnsense_api_host, so
+# nothing is installed on the firewall except the node_exporter plugin.
+
+- name: Assert API credentials are present
+  ansible.builtin.assert:
+    that:
+      - opnsense_api_key | length > 0
+      - opnsense_api_secret | length > 0
+    fail_msg: >-
+      OPNSENSE_API_KEY or OPNSENSE_API_SECRET is empty. Run through
+      scripts/run-opnsense.sh, which loads them with cached_op_read.
+    quiet: true
+
+- name: Assert certificate validation is configured
+  ansible.builtin.assert:
+    that:
+      - not opnsense_ssl_verify or (opnsense_ssl_ca_file is file)
+    fail_msg: >-
+      {{ opnsense_ssl_ca_file }} is missing. Export the web GUI CA during
+      bootstrap (runbook step B6). Do not turn opnsense_ssl_verify off for
+      the production router.
+    quiet: true
+
+- name: Configure the router
+  module_defaults:
+    group/oxlorg.opnsense.all:
+      firewall: "{{ opnsense_api_host }}"
+      api_port: "{{ opnsense_api_port }}"
+      api_key: "{{ opnsense_api_key }}"
+      api_secret: "{{ opnsense_api_secret }}"
+      ssl_verify: "{{ opnsense_ssl_verify }}"
+      ssl_ca_file: "{{ opnsense_ssl_ca_file if opnsense_ssl_verify else omit }}"
+  block:
+    - name: Gateways
+      ansible.builtin.import_tasks: gateways.yml
+      tags: [opnsense_gateways]
+
+    - name: DNS resolver
+      ansible.builtin.import_tasks: dns.yml
+      tags: [opnsense_dns]
+
+    - name: DHCP
+      ansible.builtin.import_tasks: dhcp.yml
+      tags: [opnsense_dhcp]
+
+    - name: WireGuard
+      ansible.builtin.import_tasks: wireguard.yml
+      tags: [opnsense_wireguard]
+
+    - name: Firewall rules and port forwards
+      ansible.builtin.import_tasks: firewall.yml
+      tags: [opnsense_firewall]
+
+    - name: Remote syslog
+      ansible.builtin.import_tasks: syslog.yml
+      tags: [opnsense_syslog]
+
+    - name: Prometheus node_exporter
+      ansible.builtin.import_tasks: monitoring.yml
+      when: opnsense_node_exporter_enabled
+      tags: [opnsense_monitoring]

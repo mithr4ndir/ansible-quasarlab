@@ -1,0 +1,10 @@
+---
+- name: Remote syslog to vector-aggregator over TCP
+  oxlorg.opnsense.syslog:
+    target: "{{ opnsense_syslog_target }}"
+    port: "{{ opnsense_syslog_port }}"
+    transport: "{{ opnsense_syslog_transport }}"
+    rfc5424: true
+    description: vector-aggregator (Loki)
+    match_fields: [target, port, transport]
+    reload: "{{ opnsense_reload }}"
