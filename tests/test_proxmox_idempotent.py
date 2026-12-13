@@ -36,7 +36,7 @@ from ansible.template import Templar  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 PVE = REPO / "roles" / "pve"
 COMMON = yaml.safe_load((PVE / "common/tasks/main.yml").read_text())
-FREENAS = yaml.safe_load((PVE / "freenas_iscsi/tasks/main.yml").read_text())
+FREENAS = yaml.safe_load((PVE / "freenas_iscsi/tasks/plugin_v2.yml").read_text())
 SERVICES = yaml.safe_load((PVE / "common/defaults/main.yml").read_text())["pve_iscsi_services"]
 PIN = yaml.safe_load((PVE / "freenas_iscsi/defaults/main.yml").read_text())["freenas_proxmox_version"]
 OMIT = "__omit_for_test__"

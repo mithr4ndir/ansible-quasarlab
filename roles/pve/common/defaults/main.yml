@@ -1,7 +1,15 @@
 ---
 # APT repositories
 pve_apt_no_subscription: true
-pve_apt_ceph_repo: "ceph-reef"
+# The Debian release the node runs: bookworm on PVE 8, trixie on PVE 9.
+pve_apt_release: "{{ ansible_facts['distribution_release'] }}"
+pve_apt_debian_components: "main contrib non-free-firmware"
+# Proxmox's Ceph repo for this release, or "" for no Ceph repo at all. Reef has
+# no trixie suite, so a PVE 9 node needs Squid or nothing.
+pve_apt_ceph_repo: "{{ 'ceph-reef' if pve_apt_release == 'bookworm' else 'ceph-squid' }}"
+# intel-microcode or amd64-microcode, from non-free-firmware. pve8to9 warns
+# when it is missing.
+pve_install_microcode: true
 
 # iSCSI tuning
 pve_iscsi_startup: "/bin/systemctl start iscsid.socket"
