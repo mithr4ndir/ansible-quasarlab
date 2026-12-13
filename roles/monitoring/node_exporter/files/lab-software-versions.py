@@ -6,6 +6,7 @@ textfile, lab_software_version.prom:
 
     lab_software_version{software="<name>",version="<ver>"} 1
     lab_software_version{software="<repo>",version="<tag>",image="<ref>"} 1
+    lab_software_held{software="<name>"} 0|1      (dpkg software only)
     lab_software_latest_check_timestamp_seconds <unix time>
 
 The host is NOT a label. Prometheus attaches it as `instance` at scrape time,
@@ -18,10 +19,12 @@ Detection is by what is installed, never by a host list, so a new VM reports
 whatever it runs without anyone editing this file:
 
   - dpkg packages that matter (jellyfin-server, wazuh-*, nginx, haproxy,
-    keepalived, kubeadm, kubelet, kubectl, containerd, ansible, proxmox-ve),
-    reported as their upstream version (no epoch, no Debian revision). The
-    revision is packaging noise for a fleet view; the apt upgrade metrics
-    already cover pending patches.
+    keepalived, kubeadm, kubelet, kubectl, containerd, ansible, proxmox-ve,
+    vector, loki, alertmanager, freenas-proxmox), reported as their upstream
+    version (no epoch, no Debian revision). The revision is packaging noise
+    for a fleet view; the apt upgrade metrics already cover pending patches.
+    Each of these also gets lab_software_held{software} 1 or 0, its apt hold
+    state. An apt preference pin (how vector is pinned) is not a hold.
   - Proxmox: pveversion (pve-manager) and the running kernel.
   - PBS: proxmox-backup-manager version, the RUNNING version, which differs
     from the installed package until the daemon restarts.
@@ -61,6 +64,7 @@ from typing import Iterable, NamedTuple
 VERSION_METRIC = "lab_software_version"
 TIMESTAMP_METRIC = "lab_software_latest_check_timestamp_seconds"
 REMOTE_SUCCESS_METRIC = "lab_software_remote_check_success"
+HELD_METRIC = "lab_software_held"
 
 # Shared by both output files. node_exporter merges a metric family across
 # textfiles, and two files that disagree on HELP for one family is an error.
@@ -68,6 +72,7 @@ HELP = {
     VERSION_METRIC: "Software installed on the host, one series per software and version. Always 1.",
     TIMESTAMP_METRIC: "Unix time the software version collector last ran.",
     REMOTE_SUCCESS_METRIC: "1 if the last read of a remote appliance's version succeeded, else 0.",
+    HELD_METRIC: "1 if the dpkg package behind this software is on apt hold, else 0.",
 }
 
 DEFAULT_OUTPUT = "/var/lib/node_exporter/textfiles/lab_software_version.prom"
@@ -98,6 +103,14 @@ DPKG_SOFTWARE = {
     "containerd": ("containerd", "containerd.io"),
     "ansible": ("ansible",),
     "proxmox-ve": ("proxmox-ve",),
+    # Pinned by roles/monitoring/vector through an apt preference, not a hold,
+    # so it reports held 0; the pin shows as the version itself. A wrong pin
+    # broke the fleet's log shipping on 2026-12-13, which is why it is here.
+    "vector": ("vector",),
+    "loki": ("loki",),
+    "alertmanager": ("prometheus-alertmanager", "alertmanager"),
+    # Held on pve and pve2; it is the ZFS-over-iSCSI plugin that blocks PVE 9.
+    "freenas-proxmox": ("freenas-proxmox",),
 }
 
 
@@ -124,22 +137,53 @@ def upstream_version(debian_version: str) -> str:
     return re.sub(r"\+(dfsg|ds)\d*$", "", version)
 
 
-def parse_dpkg(text: str) -> dict[str, str]:
-    """Parse `dpkg-query -W -f='${Package}\\t${Version}\\t${db:Status-Status}\\n'`.
+DPKG_FORMAT = "${Package}\t${Version}\t${db:Status-Status}\t${db:Status-Want}\n"
 
-    Only packages in state 'installed' count. A removed package whose config
-    files remain ('config-files') still has a version in the database, and
-    reporting it would claim software that is not there.
+
+def _dpkg_rows(text: str) -> Iterable[tuple[str, str, str]]:
+    """(package, version, want) for every installed package.
+
+    Accepts the current four-field format (DPKG_FORMAT) and the older three
+    fields without Status-Want. Only packages in state 'installed' count. A
+    removed package whose config files remain ('config-files') still has a
+    version in the database, and reporting it would claim software that is
+    not there.
     """
-    packages: dict[str, str] = {}
     for line in text.splitlines():
         fields = line.split("\t")
-        if len(fields) != 3:
+        if len(fields) not in (3, 4):
             continue
-        name, version, status = fields
+        name, version, status = fields[:3]
+        want = fields[3].strip() if len(fields) == 4 else ""
         if status.strip() == "installed" and version:
-            packages[name.split(":", 1)[0]] = version
-    return packages
+            yield name.split(":", 1)[0], version, want
+
+
+def parse_dpkg(text: str) -> dict[str, str]:
+    """Installed packages and their versions, from `dpkg-query -W -f DPKG_FORMAT`."""
+    return {name: version for name, version, _want in _dpkg_rows(text)}
+
+
+def parse_dpkg_held(text: str) -> set[str]:
+    """Installed packages on hold. `apt-mark hold` sets the dpkg selection
+    (Status-Want) to 'hold', so this is what `apt-mark showhold` lists."""
+    return {name for name, _version, want in _dpkg_rows(text) if want == "hold"}
+
+
+def dpkg_held(packages: dict[str, str], held: set[str]) -> dict[str, int]:
+    """software -> 1 if its package is held, 0 if installed and not held.
+
+    Only software that is installed gets a series, so absence still means
+    'not installed', and 0 says 'installed, free to upgrade' rather than
+    leaving it to be guessed from a missing series.
+    """
+    out = {}
+    for software, candidates in DPKG_SOFTWARE.items():
+        for package in candidates:
+            if package in packages:
+                out[software] = 1 if package in held else 0
+                break
+    return out
 
 
 def dpkg_series(packages: dict[str, str]) -> list[Series]:
@@ -347,7 +391,13 @@ def valid(series: Series) -> bool:
     return not series.image or bool(_IMAGE_RE.match(series.image))
 
 
-def render(series: Iterable[Series], now: float, host: str = "", success: int | None = None) -> str:
+def render(
+    series: Iterable[Series],
+    now: float,
+    host: str = "",
+    success: int | None = None,
+    held: dict[str, int] | None = None,
+) -> str:
     """Prometheus text format. Duplicate label sets are collapsed, because a
     duplicate makes node_exporter reject the whole file."""
     host_label = ""
@@ -371,6 +421,12 @@ def render(series: Iterable[Series], now: float, host: str = "", success: int | 
         if host_label:
             labels.append(host_label)
         lines.append(f"{VERSION_METRIC}{{{','.join(labels)}}} 1")
+
+    if held:
+        lines += [f"# HELP {HELD_METRIC} {HELP[HELD_METRIC]}", f"# TYPE {HELD_METRIC} gauge"]
+        for software, value in sorted(held.items()):
+            if _SOFTWARE_RE.match(software) and value in (0, 1):
+                lines.append(f'{HELD_METRIC}{{software="{_escape(software)}"}} {value}')
 
     ts_labels = f"{{{host_label}}}" if host_label else ""
     lines += [
@@ -519,16 +575,22 @@ def probe_node_exporter(binary: str) -> list[Series]:
     return [Series("node_exporter", version)] if version else []
 
 
-def collect_local(node_exporter: str) -> list[Series]:
-    dpkg = run(["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${db:Status-Status}\n"])
+def collect(node_exporter: str) -> tuple[list[Series], dict[str, int]]:
+    """Every local series, and the apt hold state of the dpkg software."""
+    dpkg = run(["dpkg-query", "-W", "-f", DPKG_FORMAT])
     packages = parse_dpkg(dpkg) if dpkg else {}
+    held = dpkg_held(packages, parse_dpkg_held(dpkg)) if dpkg else {}
     series = [Series("python3", platform.python_version())]
     series += dpkg_series(packages)
     for probe in (probe_proxmox, probe_pbs, probe_truenas, probe_docker, probe_ansible):
         series += probe()
     series += probe_postgresql(packages)
     series += probe_node_exporter(node_exporter)
-    return series
+    return series, held
+
+
+def collect_local(node_exporter: str) -> list[Series]:
+    return collect(node_exporter)[0]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -547,7 +609,8 @@ def main(argv: list[str] | None = None) -> int:
         content = render(series, now, host=args.remote_host, success=1 if version else 0)
         status = 0 if version else 1
     else:
-        content = render(collect_local(args.node_exporter), now)
+        series, held = collect(args.node_exporter)
+        content = render(series, now, held=held)
         status = 0
 
     if args.output == "-":
