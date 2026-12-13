@@ -105,7 +105,8 @@
 
 - name: Leave only the guests that stay on the host in mw_guests
   ansible.builtin.set_fact:
-    mw_guests: "{{ mw_guests | difference(mw_evac.moves | map(attribute='name')) }}"
+    # reject, not difference: difference returns a set, in no fixed order.
+    mw_guests: "{{ mw_guests | reject('in', mw_evac.moves | map(attribute='name') | list) | list }}"
     mw_evac_moved: "{{ mw_evac.moves | map(attribute='name') | list }}"
     mw_evac_shed: "{{ mw_evac.shed | map(attribute='name') | select('in', groups['all']) | list }}"
 
