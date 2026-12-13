@@ -3,3 +3,10 @@
 # It adds a second access log. The text log NPM writes stays as it is, because
 # CrowdSec parses it. NPM's logrotate already covers /data/logs/*/access.log.
 access_log /data/logs/json/access.log ql_json;
+
+# LAN-only proxy hosts: see the maps at the end of http_top.conf. A server-level
+# `if` with only a `return` runs before location matching, so it covers every
+# path of the host.
+if ($ql_lan_only_deny) {
+    return 403;
+}
