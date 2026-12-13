@@ -1,11 +1,12 @@
 # common roles
 
-Shared building blocks that other playbooks compose. Three sub-roles, applied by
+Shared building blocks that other playbooks compose. Four sub-roles, applied by
 role path rather than as `common` itself:
 
 | Sub-role | Applied by | What it does |
 |---|---|---|
-| `common/vm_baseline` | `playbooks/vm_baseline.yml` (`linux:!proxmox:!nas`) | Baseline packages, qemu-guest-agent, chrony, sysctl tuning, capped journald, operator SSH keys |
+| `common/vm_baseline` | `playbooks/vm_baseline.yml` (`linux:!proxmox:!nas`) | Baseline packages, qemu-guest-agent, chrony, sysctl tuning, capped journald, operator SSH keys, stable SSH host keys on cloud-init VMs |
+| `common/sshd` | `playbooks/proxmox.yml`, `playbooks/vm_baseline.yml` | Opt-in: key-only root SSH, and a break-glass root key file on the Proxmox hosts |
 | `common/apps/kubectl` | `playbooks/cmd_center.yml`, `playbooks/k8s_init.yml` | Installs and holds `kubectl` at the pinned `kube_version` |
 | `common/os/debian` | not currently in any playbook | Debian package, networking and firewall tasks |
 
@@ -82,11 +83,27 @@ A host that is missing a key entirely is usually a host no playbook reaches at
 all. Check its Proxmox tags before debugging the role: see "How groups are
 formed" in the repo README.
 
+## sshd: break-glass root keys on the Proxmox hosts
+
+`/root/.ssh/authorized_keys` on a Proxmox node is a symlink into `/etc/pve`. When
+`pve-cluster` is down that directory is empty and root has no key there. With
+`sshd_root_break_glass_keys: true` (the `proxmox` group) the role also writes the
+operator keys to `/root/.ssh/authorized_keys2`, a real file on the local disk
+that sshd reads as well.
+
+- The keys come from `vm_baseline_authorized_keys`. **Adding a key there also
+  grants root on both hypervisors.**
+- The role owns the whole file. Unlike on the VMs, deleting a key from the list
+  removes it from this file on the next run.
+- Removing a key from `/etc/pve/priv/authorized_keys` does not remove it here.
+  To revoke a key on the hypervisors, remove it in both places.
+
 ## Tests
 
 ```bash
 uv run --with pytest --with pyyaml --with "ansible-core==2.16.3" \
-  pytest tests/test_authorized_keys.py roles/common/apps/kubectl/tests
+  pytest tests/test_authorized_keys.py tests/test_sshd_root_key_only.py \
+  tests/test_sshd_break_glass_keys.py roles/common/apps/kubectl/tests
 ```
 
 Keep `ansible-core` pinned to what command-center1 runs. `test_authorized_keys`

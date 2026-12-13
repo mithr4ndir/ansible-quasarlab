@@ -1,0 +1,56 @@
+---
+# The package runs the exporter as the system user "prometheus". The database
+# role has the same name, so peer authentication over the local socket is enough
+# and there is no password to store.
+- name: Apply pg_hba.conf changes before the exporter connects
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the exporter database role
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_user:
+    name: prometheus
+    role_attr_flags: LOGIN,NOSUPERUSER,NOCREATEDB,NOCREATEROLE
+    state: present
+
+# pg_monitor reads statistics and settings, not table contents.
+- name: Let the exporter role read server statistics
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_membership:
+    groups:
+      - pg_monitor
+    target_roles:
+      - prometheus
+    state: present
+
+# This role revokes CONNECT on the postgres database from PUBLIC.
+- name: Let the exporter role connect to the postgres database
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_privs:
+    db: postgres
+    role: prometheus
+    type: database
+    privs: CONNECT
+    state: present
+
+- name: Install postgres_exporter
+  ansible.builtin.apt:
+    name: prometheus-postgres-exporter
+    state: present
+
+- name: Configure postgres_exporter
+  ansible.builtin.template:
+    src: postgres_exporter.default.j2
+    dest: /etc/default/prometheus-postgres-exporter
+    owner: root
+    group: prometheus
+    mode: '0640'
+  notify: Restart postgres_exporter
+
+- name: Ensure postgres_exporter is started and enabled
+  ansible.builtin.systemd:
+    name: prometheus-postgres-exporter
+    enabled: true
+    state: started

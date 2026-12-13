@@ -136,6 +136,10 @@ systemctl list-timers 'ansible-*'
 # View latest log
 ls -t /var/log/ansible-quasarlab/ansible-*.log | head -1 | xargs cat
 
+# If that is denied, you are not in the adm group. The directory is 0750 and the
+# files 0640, group adm, because a task that prints a secret prints it here.
+# Vector ships these files to Loki and is in adm for the same reason.
+
 # Trigger a manual run
 systemctl start ansible-proxmox.service
 
@@ -528,6 +532,38 @@ Note: as of 2026-08-24 no VM on pve2 has a `hostpci` entry, consistent with the
 2026-05-31 move to CPU transcoding. See "GPU Passthrough (pve2)" above, which is
 marked historical for that reason.
 
+### Rebooting the Kubernetes nodes
+
+The nodes never reboot themselves. When `RebootRequired` fires for one, run
+`playbooks/k8s_rolling_reboot.yml` by hand from command-center1, in a checkout
+that is at `origin/main`. No timer runs it.
+
+```bash
+# 1. Which Proxmox host runs which node. Stops if one host runs two or more.
+ansible-playbook playbooks/k8s_rolling_reboot.yml --check --tags placement
+
+# 2. Every gate, live, changing nothing. The last option accepts today's
+#    placement (two nodes on pve2), which is safe for rebooting guests only.
+ansible-playbook playbooks/k8s_rolling_reboot.yml --check \
+  -e k8s_rolling_reboot_ack_shared_host=pve2
+
+# 3. For real. Add --limit k8cluster1 to start with a single node.
+ansible-playbook playbooks/k8s_rolling_reboot.yml \
+  -e k8s_rolling_reboot_ack_shared_host=pve2
+```
+
+Nodes without `/var/run/reboot-required` are gated and skipped. Kernel packages
+are blacklisted from unattended upgrades, so install the kernel first.
+
+Avoid the 10:00 UTC backup window. Draining moves the Sonarr, Radarr and
+similar pods, and the replacement can start before the old pod has stopped.
+Their SQLite files are on NFS, where an overlap has corrupted one before, so
+check those apps afterwards.
+
+If the run stops, no further node is touched and the message says whether the
+node is still cordoned. Any cordoned node fails the next run's first gate, so
+once the node is healthy run `kubectl uncordon <node>` before starting again.
+
 ### Rebooting a Proxmox node
 
 A PVE host reboot is planned maintenance, never a quick fix for a
@@ -566,9 +602,46 @@ The etcd disks are on node-local lvmthin and do not:
 Capacity is not the blocker: pve had 103G available against pve2's 83G in use
 at the time of writing. Check both before starting.
 
+#### Before rebooting either host: pending cloud-init changes
+
+Run this on the host you are about to reboot. It only reads:
+
+```bash
+for id in $(qm list | awk 'NR>1 {print $1}'); do
+  out=$(qm cloudinit pending "$id" | grep -E '^(new|del) ') && printf 'VM %s:\n%s\n' "$id" "$out"
+done
+```
+
+No output means nothing is pending. Any VM it lists gets a regenerated
+cloud-init drive, and with it a new instance-id, the next time it starts.
+cloud-init then treats that start as a first boot and runs its once-per-instance
+modules again, including a full package upgrade where `ciupgrade: 1` is set.
+
+`pending` only knows about config edits recorded by Proxmox. To check a running
+VM directly, compare the instance-id Proxmox would generate with the one the
+guest last booted with. They should be equal:
+
+```bash
+qm cloudinit dump 105 meta                                      # on the PVE host
+ssh ladino@192.168.1.88 sudo cat /var/lib/cloud/data/instance-id
+```
+
+If something is pending, decide before the reboot whether you want it applied,
+and do that VM on its own first rather than finding out during `startall`.
+
+Why: on 2026-12-12 pve2 was rebooted and command-center1 (105) and k8cluster2
+(109) came back with new instance-ids. cloud-init replaced their SSH host keys,
+so the operator's laptop and the Ansible timers both failed host key
+verification, and it ran a package upgrade on each during boot (72 and 53
+seconds). `vm_baseline` now sets `ssh_deletekeys: false` on cloud-init VMs, which
+keeps the host keys. It does not stop the other once-per-instance modules, so
+this check still matters.
+
 #### Procedure for rebooting pve2
 
 ```bash
+# 0. Check every guest for pending cloud-init changes (section above).
+
 # 1. Confirm quorum is healthy BEFORE touching anything.
 #    Expect "Quorate: Yes" and total votes 3 (2 nodes + QDevice).
 pvecm status

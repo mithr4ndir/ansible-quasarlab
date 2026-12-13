@@ -36,6 +36,9 @@ postgresql_log_min_duration_statement: 1000
 # stronger enforcement; pg_hba narrowing is defense-in-depth.
 postgresql_hba_entries:
   - { type: local, database: all, user: postgres, method: peer }
+  # postgres_exporter logs in over the socket as its own system user, so it has
+  # no password. Must stay above the "local all all" rule, first match wins.
+  - { type: local, database: postgres, user: prometheus, method: peer }
   - { type: local, database: all, user: all, method: "{{ postgresql_auth_method }}" }
   - { type: host, database: all, user: all, address: "127.0.0.1/32", method: "{{ postgresql_auth_method }}" }
   - { type: host, database: all, user: all, address: "::1/128", method: "{{ postgresql_auth_method }}" }
@@ -81,10 +84,17 @@ postgresql_users:
   # claude_bridge database. Not used by the running pod.
   - { name: claude_bridge_migrate, password_var: vault_postgresql_claude_bridge_migrate_password }
 
-# Backup configuration
+# Backup configuration. The script dumps every non-template database the server
+# reports, so nothing here lists them. See README.md in this role.
 postgresql_backup_enabled: true
 postgresql_backup_nfs_server: "192.168.1.15"
 postgresql_backup_nfs_path: "/mnt/tank/files/postgresql"
 postgresql_backup_mount_point: "/mnt/pg_backup"
 postgresql_backup_retention_days: 14
 postgresql_backup_schedule: "0 2 * * *"
+# Read by node_exporter. The directory is created mode 1777 by
+# roles/monitoring/node_exporter, so postgres can write its own file there.
+postgresql_backup_metrics_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/postgresql_backup.prom"
+
+# postgres_exporter (Ubuntu package), scraped by Prometheus from the cluster
+postgresql_exporter_port: 9187

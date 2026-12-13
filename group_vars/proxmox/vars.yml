@@ -36,3 +36,8 @@ unattended_upgrades_blacklist:
 # 2026-04-13 outage started with pve going down unexpectedly and HA fencing.
 # The RebootRequired alert surfaces pending reboots so they can be planned.
 unattended_upgrades_auto_reboot: false
+
+# Root logs in with a key only. See roles/common/sshd.
+sshd_root_key_only: true
+# Root keeps a key on the local disk for when /etc/pve is empty.
+sshd_root_break_glass_keys: true

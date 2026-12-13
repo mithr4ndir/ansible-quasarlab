@@ -1,0 +1,137 @@
+---
+# Retention for the indexer and the raw alert logs. See wazuh_retention_days.
+#
+# The indexer is reached on loopback with the admin client certificate the
+# installer already put on this host (the same one wazuh_indexer_metrics uses),
+# so no password is read or stored.
+# SECURITY: validate_certs is off because the node certificate is issued for
+# its node name, not 127.0.0.1. The request never leaves the host.
+
+- name: Read the indexer retention policy
+  ansible.builtin.uri:
+    url: "https://127.0.0.1:{{ wazuh_indexer_port }}/_plugins/_ism/policies/{{ wazuh_ism_policy_id }}"
+    method: GET
+    client_cert: "{{ wazuh_indexer_admin_cert }}"
+    client_key: "{{ wazuh_indexer_admin_key }}"
+    validate_certs: false
+    status_code: [200, 404]
+  register: wazuh_ism_current
+  changed_when: false
+
+- name: Build the desired retention policy
+  ansible.builtin.set_fact:
+    wazuh_ism_policy:
+      description: "QuasarLab: delete Wazuh indices {{ wazuh_retention_days }} days after creation (roles/wazuh_manager)"
+      default_state: hot
+      states:
+        - name: hot
+          actions: []
+          transitions:
+            - state_name: delete
+              conditions:
+                min_index_age: "{{ wazuh_retention_days }}d"
+        - name: delete
+          actions:
+            # Spelled out because the indexer stores these defaults anyway;
+            # leaving them implicit made every run look like drift and rewrite
+            # the policy.
+            - retry:
+                count: 3
+                backoff: exponential
+                delay: 1m
+              delete: {}
+          transitions: []
+      ism_template:
+        - index_patterns: "{{ wazuh_ism_index_patterns }}"
+          priority: 100
+
+# Compare only what we manage; the indexer adds schema_version, timestamps and
+# per-template last_updated_time to whatever it stores.
+- name: Decide whether the retention policy needs writing
+  ansible.builtin.set_fact:
+    wazuh_ism_needs_write: >-
+      {{ wazuh_ism_current.status == 404
+         or (wazuh_ism_current.json.policy.states | to_json(sort_keys=true))
+            != (wazuh_ism_policy.states | to_json(sort_keys=true))
+         or (wazuh_ism_current.json.policy.ism_template | map(attribute='index_patterns') | list)
+            != (wazuh_ism_policy.ism_template | map(attribute='index_patterns') | list) }}
+
+- name: Write the retention policy
+  ansible.builtin.uri:
+    url: >-
+      https://127.0.0.1:{{ wazuh_indexer_port }}/_plugins/_ism/policies/{{ wazuh_ism_policy_id }}{{
+      '' if wazuh_ism_current.status == 404 else
+      '?if_seq_no=' ~ wazuh_ism_current.json._seq_no ~ '&if_primary_term=' ~ wazuh_ism_current.json._primary_term }}
+    method: PUT
+    client_cert: "{{ wazuh_indexer_admin_cert }}"
+    client_key: "{{ wazuh_indexer_admin_key }}"
+    validate_certs: false
+    body_format: json
+    body:
+      policy: "{{ wazuh_ism_policy }}"
+    status_code: [200, 201]
+  when: wazuh_ism_needs_write | bool
+  changed_when: true
+
+# ism_template only catches indices created after the policy exists. This
+# attaches it to the ones already there; indices that already have a policy
+# come back as failures and are left alone.
+- name: Attach the retention policy to existing indices
+  ansible.builtin.uri:
+    url: "https://127.0.0.1:{{ wazuh_indexer_port }}/_plugins/_ism/add/{{ wazuh_ism_index_patterns | join(',') }}"
+    method: POST
+    client_cert: "{{ wazuh_indexer_admin_cert }}"
+    client_key: "{{ wazuh_indexer_admin_key }}"
+    validate_certs: false
+    body_format: json
+    body:
+      policy_id: "{{ wazuh_ism_policy_id }}"
+    status_code: [200]
+  register: wazuh_ism_attach
+  changed_when: (wazuh_ism_attach.json.updated_indices | default(0)) | int > 0
+
+- name: Install the raw alert log pruning service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/wazuh-log-retention.service
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (roles/wazuh_manager/tasks/retention.yml).
+      [Unit]
+      Description=Delete Wazuh alert and archive logs older than {{ wazuh_retention_days }} days
+
+      [Service]
+      Type=oneshot
+      # Only the rotated, dated files Wazuh writes; never alerts.json/log or anything else.
+      ExecStart=/usr/bin/find /var/ossec/logs/alerts /var/ossec/logs/archives -xdev -type f ( -name 'ossec-alerts-*' -o -name 'ossec-archive-*' ) -mtime +{{ wazuh_retention_days }} -delete
+      ExecStart=/usr/bin/find /var/ossec/logs/alerts /var/ossec/logs/archives -xdev -mindepth 2 -type d -empty -delete
+  notify: Reload systemd for wazuh
+
+- name: Install the raw alert log pruning timer
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/wazuh-log-retention.timer
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible (roles/wazuh_manager/tasks/retention.yml).
+      [Unit]
+      Description=Daily Wazuh alert and archive log pruning
+
+      [Timer]
+      OnCalendar=*-*-* 04:15:00
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+  notify: Reload systemd for wazuh
+
+- name: Flush handlers so the timer unit is known
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the raw alert log pruning timer
+  ansible.builtin.systemd:
+    name: wazuh-log-retention.timer
+    enabled: true
+    state: started

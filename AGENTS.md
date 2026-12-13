@@ -25,8 +25,24 @@ command-center1 itself. Changes here reach real machines on a timer, so treat a 
 
 ## Validation
 
-There is no CI in this repo. No `.github/workflows` exists, so every check below is one a
-human or agent has to run deliberately.
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`, as
+three jobs: `pytest`, `ansible-lint` and `syntax-check`. It runs the whole suite below
+except `roles/op_ratelimit_collector/tests`, so run that one by hand when you touch the
+role. CI has no access to the lab, 1Password or the vault password. A green run is not
+deployment validation.
+
+The lint and syntax jobs can be run locally, with the tools from `requirements-ci.txt` in
+a virtualenv and the collections from `requirements-ci.yml` installed (see `ci.yml` for
+the two install commands):
+
+```
+scripts/ci-static-checks.sh lint
+scripts/ci-static-checks.sh syntax
+```
+
+`.ansible-lint-ignore` lists the findings that existed when CI was added, by file and
+rule. Anything else fails. Remove lines as you clean files up, and fix new findings
+rather than adding lines.
 
 The pytest surfaces below are separate, and running one proves nothing about the others.
 The list is the whole set on `main`, taken from `git ls-tree` rather than from memory, and
@@ -43,6 +59,7 @@ pytest roles/k8s/common/tests
 pytest roles/op_ratelimit_collector/tests
 pytest roles/pbs/tests                      # backup freshness collector, pull replication
 pytest roles/pve/gpu_passthrough/tests
+pytest roles/pve/ha/tests                   # QDevice config check, keep qdevice running
 pytest roles/truenas/tests                  # UGREEN IT8613 watchdog disable, SSD autotrim
 pytest roles/unattended_upgrades/tests
 pytest roles/uptime_kuma/tests

@@ -1,0 +1,31 @@
+# Managed by Ansible (roles/npm_access_log). Do not edit manually.
+# NPM includes this file at the top of its http block.
+
+# The path without the query string. Query strings carry credentials here
+# (Jellyfin puts api_key in the URL), and this log goes to Loki.
+map $request_uri $ql_path {
+    default $request_uri;
+    "~^(?<ql_path_only>[^?]*)\?" $ql_path_only;
+}
+
+# Timings from $upstream_* are quoted: they are empty when nginx answers by
+# itself and a list when it tried more than one upstream.
+log_format ql_json escape=json
+    '{'
+    '"time":"$msec",'
+    '"site":"$server_name",'
+    '"requested_host":"$host",'
+    '"client":"$remote_addr",'
+    '"method":"$request_method",'
+    '"scheme":"$scheme",'
+    '"protocol":"$server_protocol",'
+    '"path":"$ql_path",'
+    '"status":$status,'
+    '"bytes":$body_bytes_sent,'
+    '"request_bytes":$request_length,'
+    '"request_time":$request_time,'
+    '"upstream":"$upstream_addr",'
+    '"upstream_status":"$upstream_status",'
+    '"upstream_header_time":"$upstream_header_time",'
+    '"user_agent":"$http_user_agent"'
+    '}';

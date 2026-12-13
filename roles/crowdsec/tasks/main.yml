@@ -37,11 +37,48 @@
     mode: '0644'
   notify: Restart crowdsec container
 
-- name: Start CrowdSec container
-  community.docker.docker_compose:
-    project_src: "{{ crowdsec_config_dir }}"
+# Compose v2, the docker CLI plugin, not docker-compose 1.29.2. Since Docker 25
+# the engine no longer returns ContainerConfig for an image, and v1 reads it on
+# every recreate: on 2026-12-13 a compose file change made v1 rename the running
+# container, stop it, then die with KeyError 'ContainerConfig', which left
+# CrowdSec down. v2 never reads that field. On Ubuntu with docker.io the plugin
+# is the docker-compose-v2 package; v1 stays installed for anything else on the
+# host that still calls it.
+- name: Install the docker compose plugin
+  ansible.builtin.apt:
+    name: "{{ crowdsec_compose_package }}"
     state: present
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Prove `docker compose` works before relying on it
+  ansible.builtin.command: docker compose version --short
+  register: crowdsec_compose_version
+  changed_when: false
+  check_mode: false
+  # community.docker.docker_compose_v2 needs at least 2.18.
+  failed_when: >-
+    crowdsec_compose_version.rc != 0
+    or not (crowdsec_compose_version.stdout | trim
+            is match('^v?(2[.](1[89]|[2-9][0-9])|[3-9]|[1-9][0-9]+)[.]'))
+  # Under --check the plugin is only simulated as installed.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# project_name pins the label v1 gave the project (the directory name), so v2
+# adopts the existing container instead of starting a second CrowdSec next to
+# it. The first v2 run recreates it once, because the two compose versions hash
+# the config differently. A container left renamed by a failed v1 recreate
+# still carries the project labels, so v2 replaces it the same way.
+- name: Start CrowdSec container
+  community.docker.docker_compose_v2:
+    project_src: "{{ crowdsec_config_dir }}"
+    project_name: "{{ crowdsec_compose_project }}"
+    state: present
+    pull: missing
   register: crowdsec_compose
+  changed_when: >-
+    crowdsec_compose.actions | default([])
+    | rejectattr("status", "in", ["Waiting", "Running", "Healthy"]) | list | length > 0
 
 - name: Wait for CrowdSec to be ready
   ansible.builtin.pause:
@@ -80,12 +117,17 @@
   register: bouncers_list
   changed_when: false
 
+# Every task below that returns, reads or writes the bouncer API key is hidden.
+# Its output goes to the run log, from there to Loki, and to ARA. ARA stores the
+# whole result of every task, changed or not, including what a quiet recap never
+# shows: the base64 from slurp and the full file from a --diff run.
 - name: Register firewall bouncer
   ansible.builtin.command:
     cmd: docker exec crowdsec cscli bouncers add firewall-bouncer -o raw
   register: bouncer_key
   when: "'firewall-bouncer' not in bouncers_list.stdout"
   changed_when: true
+  no_log: true
 
 - name: Save bouncer API key
   ansible.builtin.copy:
@@ -95,6 +137,7 @@
     group: root
     mode: '0600'
   when: bouncer_key is changed
+  no_log: true
 
 - name: Check if bouncer key file exists
   ansible.builtin.stat:
@@ -106,11 +149,13 @@
     src: "{{ crowdsec_config_dir }}/.bouncer_key"
   register: existing_bouncer_key
   when: bouncer_key is not changed and bouncer_key_file.stat.exists
+  no_log: true
 
 - name: Set bouncer API key fact
   ansible.builtin.set_fact:
     crowdsec_bouncer_api_key: "{{ bouncer_key.stdout if bouncer_key is changed else (existing_bouncer_key.content | b64decode | trim) }}"
   when: bouncer_key is changed or bouncer_key_file.stat.exists
+  no_log: true
 
 - name: Add CrowdSec GPG key
   ansible.builtin.apt_key:
@@ -131,14 +176,87 @@
   environment:
     DEBIAN_FRONTEND: noninteractive
 
-- name: Configure firewall bouncer
+# diff: false on every edit of this file, not only the key itself. lineinfile
+# returns the whole file as its diff, so editing any line would record the key.
+- name: Configure the firewall bouncer API URL
   ansible.builtin.lineinfile:
     path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
-    regexp: "^{{ item.key }}:"
-    line: "{{ item.key }}: {{ item.value }}"
+    regexp: '^api_url:'
+    line: 'api_url: http://127.0.0.1:8080/'
+  diff: false
+  notify: Restart crowdsec bouncer
+
+- name: Configure the firewall bouncer API key
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^api_key:'
+    line: "api_key: {{ crowdsec_bouncer_api_key }}"
+  diff: false
+  no_log: true
+  notify: Restart crowdsec bouncer
+
+# NPM runs in Docker, so web traffic is DNATed and takes FORWARD, never INPUT.
+# With only INPUT hooked (the package default) bans cover SSH but not the sites.
+# Docker owns DOCKER-USER, so its presence is the check for "this host runs
+# Docker". No module lists a chain, and this only reads.
+- name: Check for the DOCKER-USER chain
+  ansible.builtin.command:
+    cmd: "{{ item }} -w -n -L DOCKER-USER"
   loop:
-    - { key: "api_url", value: "http://127.0.0.1:8080/" }
-    - { key: "api_key", value: "{{ crowdsec_bouncer_api_key }}" }
+    - iptables
+    - ip6tables
+  register: crowdsec_docker_user_chain
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Uncomments the entry the package ships, or adds it after INPUT.
+# Validate with -T (parse and print), never -t: in 0.0.38 -t initialises the
+# iptables backend and tears it down again, which deletes the live
+# CROWDSEC_CHAIN and leaves the host unprotected until the next restart.
+- name: Hook the bouncer into DOCKER-USER
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^#?\s*-\s+DOCKER-USER\s*$'
+    insertafter: '^\s*-\s+INPUT\s*$'
+    line: '  - DOCKER-USER'
+    validate: /usr/bin/crowdsec-firewall-bouncer -c %s -T
+  diff: false
+  when: crowdsec_docker_user_chain.results | selectattr('rc', 'equalto', 0) | list | length > 0
+  notify: Restart crowdsec bouncer
+
+# Dropped packets and bytes per ban list, on 127.0.0.1:60601. The regexp needs
+# exactly two spaces, which only the prometheus block has in this file.
+- name: Turn on the bouncer's own metrics
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^  enabled:'
+    insertafter: '^prometheus:'
+    line: '  enabled: true'
+    validate: /usr/bin/crowdsec-firewall-bouncer -c %s -T
+  diff: false
+  notify: Restart crowdsec bouncer
+
+# If the chain is missing at startup the bouncer logs an error and carries on
+# without the rule, so at boot it has to start after Docker.
+- name: Create bouncer unit drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/crowdsec-firewall-bouncer.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Order the bouncer after Docker
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/crowdsec-firewall-bouncer.service.d/10-after-docker.conf
+    content: |
+      # Managed by Ansible (roles/crowdsec)
+      [Unit]
+      After=docker.service
+    owner: root
+    group: root
+    mode: '0644'
   notify: Restart crowdsec bouncer
 
 - name: Enable and start firewall bouncer
@@ -146,3 +264,22 @@
     name: crowdsec-firewall-bouncer
     enabled: true
     state: started
+
+- name: Apply pending bouncer changes before verifying them
+  ansible.builtin.meta: flush_handlers
+
+# An active unit proves nothing here: it was active while protecting no site.
+- name: Verify bans apply to Docker traffic
+  ansible.builtin.command:
+    cmd: "{{ item.item }} -w -C DOCKER-USER -j CROWDSEC_CHAIN"
+  loop: "{{ crowdsec_docker_user_chain.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - not ansible_check_mode
+    - item.rc == 0
+  register: crowdsec_docker_user_rule
+  until: crowdsec_docker_user_rule.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false

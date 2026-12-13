@@ -110,7 +110,9 @@ if [[ $EUID -eq 0 ]]; then
     exit 2
 fi
 
-mkdir -p "$LOG_DIR" || { echo "ERROR: cannot create ${LOG_DIR}" >&2; exit 1; }
+# shellcheck source=lib/run-log.sh
+source "${REPO_DIR}/scripts/lib/run-log.sh"
+prepare_run_log "$LOG_DIR" "$LOGFILE" || { echo "ERROR: cannot create ${LOGFILE}" >&2; exit 1; }
 
 # shellcheck source=lib/sync-repo.sh
 source "${REPO_DIR}/scripts/lib/sync-repo.sh"

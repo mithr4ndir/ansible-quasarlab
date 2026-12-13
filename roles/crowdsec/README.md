@@ -13,6 +13,8 @@ proxy-host logs and the host's syslog/auth.log. A host-level firewall bouncer
 2. **Collections** — nginx-proxy-manager, http-cve, linux, whitelist-good-actors
 3. **Whitelist** — internal CIDRs (192.168.1.0/24, K8s pod CIDR) are never banned
 4. **Firewall bouncer** — iptables-based bouncer auto-blocks banned IPs on the host
+   (`INPUT`) and in front of its containers (`DOCKER-USER`). NPM is a container,
+   so without `DOCKER-USER` bans never reach web traffic
 
 ## Collections Installed
 - `crowdsecurity/nginx-proxy-manager` — NPM access log parsing + scenarios
@@ -27,8 +29,35 @@ ansible-playbook playbooks/crowdsec.yml
 # Then on the NPM host:
 docker exec crowdsec cscli metrics
 systemctl status crowdsec-firewall-bouncer
-iptables -L -n | grep crowdsec
+iptables -S DOCKER-USER   # expect: -A DOCKER-USER -j CROWDSEC_CHAIN
 ```
+
+## Metrics
+The agent (`127.0.0.1:6060`) and the bouncer (`127.0.0.1:60601`) serve Prometheus
+metrics on loopback only, because the agent's port also serves Go pprof. Vector on
+the NPM host re-exports the `cs_*` and `fw_bouncer_*` series on port 9598.
+
+When CrowdSec stops, Vector keeps serving the last values it scraped, so `up`
+stays 1 and the series do not go away. The k8s-argocd `crowdsec-alerts` rules
+therefore alert on LAPI counters that stop moving (the bouncer pulls every 10s,
+the agent heartbeats about once a minute).
+
+## Rotating the bouncer key
+The role creates the key itself. It is not in 1Password. On the NPM host:
+
+```bash
+docker exec crowdsec cscli bouncers delete firewall-bouncer
+```
+
+The next `crowdsec.yml` run registers the bouncer again, saves the new key to
+`/opt/crowdsec/config/.bouncer_key` and restarts the bouncer. Do not run
+`cscli bouncers add` by hand: the role skips registration when the name exists
+and would put the old saved key back. Until that run finishes the bouncer cannot
+fetch new bans. Afterwards `docker exec crowdsec cscli bouncers list` should show
+a recent API pull.
+
+Tasks that touch the key, or any line of the bouncer config, must not print their
+output. `tests/test_secret_output_masking.py` enforces that.
 
 ## Safety
 Internal CIDRs are whitelisted before the bouncer is enabled. Verify

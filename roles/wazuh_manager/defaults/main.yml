@@ -24,6 +24,38 @@ wazuh_dashboard_port: 5601
 # Indexer
 wazuh_indexer_node_name: "wazuh-indexer"
 
+# The package default of 1g tripped the parent circuit breaker at 554 shards on
+# 2026-12-12: Filebeat could not connect from 15:22 and no alert was indexed
+# until the heap was raised (live usage was ~2.4g right after). The VM has
+# 16g; OpenSearch wants at most half of RAM, and the manager and dashboard
+# share the box.
+wazuh_indexer_heap: "4g"
+
+# Days of security history kept, for both the indexer (ISM policy) and the raw
+# alert/archive logs under /var/ossec/logs. Nothing deleted anything before
+# 2026-12-12; the disk reached the 95% flood-stage watermark with indices back
+# to March.
+wazuh_retention_days: 90
+wazuh_ism_policy_id: "quasarlab-retention"
+wazuh_ism_index_patterns:
+  - "wazuh-alerts-4.x-*"
+  - "wazuh-archives-4.x-*"
+  - "wazuh-statistics-*"
+wazuh_indexer_admin_cert: /etc/wazuh-indexer/certs/admin.pem
+wazuh_indexer_admin_key: /etc/wazuh-indexer/certs/admin-key.pem
+wazuh_indexer_ca_cert: /etc/wazuh-indexer/certs/root-ca.pem
+
+# Alertmanager, through its MetalLB address (Service alertmanager-external). The
+# role used to post to 192.168.1.230, which is Prometheus, so nothing sent from
+# here ever arrived (#235). Same address as pve_notifications_alertmanager_url.
+wazuh_alertmanager_url: "http://192.168.1.233:9093"
+
+# Lowest rule level sent to Alertmanager, and from there to Discord. Level 12 is
+# where Wazuh's own scale starts calling an alert high. At level 10 the 24 hours
+# to 2026-12-12 23:46 UTC would have sent 19,435 alerts, at level 12 two.
+# Everything below stays searchable in the Wazuh dashboard.
+wazuh_alertmanager_min_level: 12
+
 # Dashboard
 wazuh_dashboard_node_name: "wazuh-dashboard"
 

@@ -8,3 +8,8 @@
   ansible.builtin.systemd:
     name: postgresql
     state: reloaded
+
+- name: Restart postgres_exporter
+  ansible.builtin.systemd:
+    name: prometheus-postgres-exporter
+    state: restarted

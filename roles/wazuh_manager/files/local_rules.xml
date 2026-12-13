@@ -78,6 +78,38 @@
     <group>syscheck,proxmox,</group>
   </rule>
 
+  <!-- Proxmox HA rewrites /etc/pve/nodes/NODE/lrm_status every few seconds,
+       which raised rule 100041 about 1,080 times an hour. Agents ignore the
+       file since #255; this covers an agent that has not picked up that config,
+       such as a rebuilt or newly added Proxmox host. Every other file under
+       /etc/pve/nodes still raises 100041. -->
+  <rule id="100042" level="0">
+    <if_sid>100041</if_sid>
+    <match type="pcre2">/etc/pve/nodes/[^/]+/lrm_status(\.tmp\.\d+)?' </match>
+    <description>Proxmox HA rewrote its lrm_status heartbeat file (routine)</description>
+  </rule>
+
+  <!-- Automation noise from sudo (2026-12-12). Every Ansible task runs sudo,
+       and each sudo raised three alerts: 5402 "sudo to ROOT" (keeps the
+       command), the session-opened line escalated to 17101/17102 "login
+       during non-business hours/weekend" at level 9, and 5502 "session
+       closed". Hourly runs across 19 hosts made that ~200k alerts a day and
+       pushed the indexer past its heap and disk limits.
+       Only the sudo session lines are silenced. 5402 still records who ran
+       what as root, and interactive logins (sshd, console) still trip
+       17101/17102. -->
+  <rule id="100070" level="0">
+    <if_sid>17101,17102</if_sid>
+    <program_name>sudo</program_name>
+    <description>sudo session opened outside business hours (command is logged by 5402)</description>
+  </rule>
+
+  <rule id="100071" level="0">
+    <if_sid>5502</if_sid>
+    <program_name>sudo</program_name>
+    <description>sudo session closed (command is logged by 5402)</description>
+  </rule>
+
   <!-- Critical vulnerability detected (CVSS >= 9.0) -->
   <rule id="100050" level="12">
     <if_sid>23504</if_sid>

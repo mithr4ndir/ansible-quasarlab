@@ -87,9 +87,13 @@ EXPECTED_BLACKLIST = [
     "kubectl",
     "kubernetes-cni",
     "cri-tools",
-    "containerd.io",
+    "containerd",
     "linux-image-*",
     "linux-headers-*",
+    # Kernel metapackages: already kept back via linux-image-*, listed so the
+    # held-security-update metric counts them (SecurityUpdatesPending).
+    "linux-virtual",
+    "linux-generic",
 ]
 
 

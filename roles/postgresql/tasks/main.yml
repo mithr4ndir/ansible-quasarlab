@@ -56,6 +56,8 @@
     group: postgres
     mode: '0640'
   notify: Reload postgresql
+  tags:
+    - postgresql_exporter
 
 - name: Ensure PostgreSQL is started and enabled
   ansible.builtin.systemd:
@@ -130,14 +132,18 @@
 
 - name: Configure backup NFS mount
   when: postgresql_backup_enabled
+  # Lets the backup be deployed on its own, without the database credentials the
+  # playbook asserts on and without touching postgresql.conf or pg_hba.conf.
+  tags:
+    - postgresql_backup
   block:
-    - name: Create backup mount point
+    # No owner or mode on purpose. Once the share is mounted this path IS the
+    # NFS root, and the export squashes root, so a chown or chmod from here
+    # fails and stops the play before the script is ever updated.
+    - name: Create backup mount point  # noqa risky-file-permissions
       ansible.builtin.file:
         path: "{{ postgresql_backup_mount_point }}"
         state: directory
-        owner: postgres
-        group: postgres
-        mode: '0750'
 
     - name: Mount NFS backup share
       ansible.posix.mount:
@@ -152,8 +158,22 @@
         src: pg_backup.sh.j2
         dest: /usr/local/bin/pg_backup.sh
         owner: root
-        group: root
+        # The cron job below runs as postgres. With group root it could not
+        # execute this file at all, and no dump was ever written.
+        group: postgres
         mode: '0750'
+
+    # postgres cannot create files in /var/log, and cron's shell opens the log
+    # before it starts the script, so a missing log file also stops the backup.
+    - name: Ensure the backup log exists and postgres can write it
+      ansible.builtin.file:
+        path: /var/log/pg_backup.log
+        state: touch
+        owner: postgres
+        group: postgres
+        mode: '0640'
+        access_time: preserve
+        modification_time: preserve
 
     - name: Create backup cron job
       ansible.builtin.cron:
@@ -180,3 +200,8 @@
               create 0640 postgres postgres
           }
         mode: '0644'
+
+- name: Export PostgreSQL metrics
+  ansible.builtin.import_tasks: exporter.yml
+  tags:
+    - postgresql_exporter

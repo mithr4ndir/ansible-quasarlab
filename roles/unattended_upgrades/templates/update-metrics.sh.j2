@@ -20,7 +20,27 @@ fi
 # Pending security updates (Ubuntu/Debian -security pocket only).
 # Note: third-party repos (Kubernetes, HashiCorp, Wazuh, etc.) do not have
 # a -security suffix and are intentionally NOT counted here.
-pending=$(apt list --upgradable 2>/dev/null | grep -c "\-security" || true)
+mapfile -t security_pkgs < <(apt list --upgradable 2>/dev/null | grep -- "-security" | cut -d/ -f1 || true)
+
+# How many of those are on this host's Unattended-Upgrade::Package-Blacklist,
+# so unattended-upgrades will never install them by design (haproxy on the
+# load balancers, linux-image-* on k8s nodes, nvidia-* on jellyfin). Without
+# this, SecurityUpdatesPending fired permanently on those hosts and carried no
+# signal. The entries are shell-style globs, so [[ == ]] matches them the same
+# way. pending stays the full count: the alert subtracts held itself.
+held_patterns=({% for pkg in unattended_upgrades_blacklist %}{{ pkg | quote }} {% endfor %})
+pending=0
+held=0
+for pkg in "${security_pkgs[@]}"; do
+    pending=$((pending + 1))
+    for pattern in "${held_patterns[@]}"; do
+        # shellcheck disable=SC2053  # unquoted on purpose: the pattern is a glob
+        if [[ "$pkg" == $pattern ]]; then
+            held=$((held + 1))
+            break
+        fi
+    done
+done
 
 # Total pending upgrades, including third-party repos. Mirrors the count
 # that the MOTD apt-check shows on SSH login. tail -n +2 strips the
@@ -60,6 +80,9 @@ unattended_upgrades_success ${last_success}
 # HELP unattended_upgrades_pending_security Number of pending security updates.
 # TYPE unattended_upgrades_pending_security gauge
 unattended_upgrades_pending_security ${pending}
+# HELP unattended_upgrades_pending_security_held Pending security updates on the Package-Blacklist, which unattended-upgrades will not install.
+# TYPE unattended_upgrades_pending_security_held gauge
+unattended_upgrades_pending_security_held ${held}
 # HELP apt_upgrades_pending_total Total pending apt upgrades across all sources, including third-party repos.
 # TYPE apt_upgrades_pending_total gauge
 apt_upgrades_pending_total ${total_pending}

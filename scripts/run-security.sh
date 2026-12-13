@@ -14,7 +14,11 @@ TEXTFILE_DIR="${ANSIBLE_TEXTFILE_DIR:-/var/lib/node_exporter/textfiles}"
 ARA_ENV_FILE="${ARA_ENV_FILE:-/etc/profile.d/ara-ansible-env.sh}"
 PROM_FILE="${TEXTFILE_DIR}/ansible_security.prom"
 
-mkdir -p "$LOG_DIR" "$TEXTFILE_DIR"
+mkdir -p "$TEXTFILE_DIR"
+
+# shellcheck source=lib/run-log.sh
+source "${REPO_DIR}/scripts/lib/run-log.sh"
+prepare_run_log "$LOG_DIR" "$LOGFILE" || { echo "ERROR: cannot create ${LOGFILE}" >&2; exit 1; }
 
 # shellcheck source=lib/sync-repo.sh
 source "${REPO_DIR}/scripts/lib/sync-repo.sh"

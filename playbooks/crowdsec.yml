@@ -1,6 +1,7 @@
 ---
-- name: Deploy CrowdSec IPS on NPM host
+- name: Deploy CrowdSec IPS and the JSON access log on NPM host
   hosts: npm
   become: true
   roles:
     - crowdsec
+    - npm_access_log

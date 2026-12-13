@@ -1,0 +1,79 @@
+---
+# Break-glass path for when pmxcfs is down. On a Proxmox node
+# /root/.ssh/authorized_keys is a symlink into /etc/pve, which is empty while
+# pve-cluster is stopped, so no root key is accepted over SSH. sshd also reads
+# authorized_keys2, and this one is a real file on the root disk.
+#
+# This runs before the block below so that a node never requires a key for root
+# without having a key that works.
+- name: Keep a root SSH key that works without /etc/pve
+  when: sshd_root_break_glass_keys | bool
+  block:
+    # The keys are read from the vm_baseline defaults so there is one list. That
+    # role does not run on the hypervisors, so its variables are not in scope.
+    # follow: false matters: if this path is ever a symlink, replace the link and
+    # do not write through it into /etc/pve.
+    - name: Install the break-glass root keys on the local disk
+      ansible.builtin.copy:
+        dest: /root/.ssh/authorized_keys2
+        content: |
+          # Managed by Ansible (roles/common/sshd). Break-glass root access for
+          # when pmxcfs is down and authorized_keys, a symlink into /etc/pve,
+          # cannot be read. Keep this a real file. Do not link it to /etc/pve.
+          {% for key in (lookup('ansible.builtin.file', role_path ~ '/../vm_baseline/defaults/main.yml')
+                         | from_yaml).vm_baseline_authorized_keys %}
+          {{ key }}
+          {% endfor %}
+        owner: root
+        group: root
+        mode: '0600'
+        follow: false
+        validate: /usr/bin/ssh-keygen -l -f %s
+
+    # No module reports the effective sshd config. Without authorized_keys2 in
+    # AuthorizedKeysFile the file above is never read. Read-only, so it also
+    # runs in check mode.
+    - name: Verify sshd reads the break-glass file
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_break_glass_effective
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        sshd_break_glass_effective.rc != 0 or
+        sshd_break_glass_effective.stdout_lines
+        | select('match', '^authorizedkeysfile (.* )?([.]ssh|/root/[.]ssh|%h/[.]ssh)/authorized_keys2( |$)')
+        | list | length == 0
+
+# sshd uses the first value it reads, and Debian's sshd_config includes
+# sshd_config.d before its own settings, so this wins over the
+# "PermitRootLogin yes" that the Proxmox installer writes into the main file.
+- name: Require a key for root SSH logins
+  when: sshd_root_key_only | bool
+  block:
+    - name: Install root login drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-root-key-only.conf
+        content: |
+          # Managed by Ansible (roles/common/sshd)
+          PermitRootLogin prohibit-password
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/sbin/sshd -t -f %s
+      notify:
+        - Validate sshd config
+        - Reload sshd
+
+    - name: Apply the sshd change before verifying it
+      ansible.builtin.meta: flush_handlers
+
+    # sshd -T prints the older name for prohibit-password.
+    - name: Verify the effective root login policy
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_effective
+      changed_when: false
+      failed_when: >-
+        sshd_effective.rc != 0 or
+        sshd_effective.stdout_lines | select('match', '^permitrootlogin (without-password|prohibit-password)$')
+        | list | length == 0
+      when: not ansible_check_mode

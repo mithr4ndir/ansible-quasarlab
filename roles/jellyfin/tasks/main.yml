@@ -21,6 +21,15 @@
     filename: jellyfin
     state: present
 
+# Must come before the install: on a rebuilt VM it decides which version lands.
+- name: Pin Jellyfin to the tested version
+  ansible.builtin.template:
+    src: jellyfin-apt-preferences.j2
+    dest: /etc/apt/preferences.d/jellyfin
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Install Jellyfin
   ansible.builtin.apt:
     name:
@@ -89,6 +98,7 @@
     owner: root
     group: root
     mode: "0600"
+  no_log: true  # the diff would print the key
   when: jellyfin_monitoring_api_key | length > 0
 
 - name: Deploy Jellyfin metrics collector
@@ -201,20 +211,3 @@
   ansible.builtin.systemd:
     daemon_reload: true
   when: jellyfin_nvidia_purge.changed
-
-# Size-gated on purpose: a blanket delete would throw away legitimate rotated
-# logs on every run. These only ever got this large because of the NVRM spam,
-# and once the driver stack is gone they will not grow back.
-- name: Stat the rotated logs that the NVRM spam inflated
-  ansible.builtin.stat:
-    path: "{{ item }}"
-  loop: "{{ jellyfin_oversized_log_candidates }}"
-  register: jellyfin_rotated_logs
-
-- name: Drop rotated logs only while they are still oversized
-  ansible.builtin.file:
-    path: "{{ item.stat.path }}"
-    state: absent
-  loop: "{{ jellyfin_rotated_logs.results | selectattr('stat.exists') | selectattr('stat.size', 'gt', jellyfin_oversized_log_bytes) | list }}"
-  loop_control:
-    label: "{{ item.stat.path }} ({{ item.stat.size | human_readable }})"

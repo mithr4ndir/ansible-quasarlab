@@ -1,4 +1,8 @@
 ---
+- name: Reload systemd for wazuh
+  ansible.builtin.systemd:
+    daemon_reload: true
+
 - name: Restart wazuh-indexer
   ansible.builtin.systemd:
     name: wazuh-indexer

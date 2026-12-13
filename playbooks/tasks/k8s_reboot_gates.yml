@@ -1,0 +1,167 @@
+---
+# Health gates for playbooks/k8s_rolling_reboot.yml, imported before and after
+# each reboot. Everything here only reads, so it also runs in check mode.
+#
+# Inputs:
+#   k8s_gate_since     epoch seconds. This node's etcd and kube-apiserver, and
+#                      the HAProxy log lines, must be newer. 0 means any age.
+#   k8s_gate_retries   retries per gate, 10 seconds apart.
+#   k8s_gate_cordoned  nodes expected to be cordoned, default none.
+#
+# The API server keeps serving the last status a dead kubelet sent, so straight
+# after a reboot "Ready" can be a leftover. The boot ID and the container start
+# times are what prove the status is from this boot.
+
+- name: Read this node's boot ID
+  ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+  register: k8s_boot_id
+  changed_when: false
+  check_mode: false
+
+# Columns: name, Ready status, unschedulable, boot ID.
+- name: Gate on every node Ready, none unexpectedly cordoned
+  ansible.builtin.command:
+    argv: "{{ k8s_kubectl + ['--request-timeout=20s', 'get', 'nodes', '--no-headers', '-o', columns] }}"
+  delegate_to: localhost
+  register: k8s_nodes
+  changed_when: false
+  check_mode: false
+  vars:
+    columns: >-
+      custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,CORDONED:.spec.unschedulable,BOOT:.status.nodeInfo.bootID
+    seen: "{{ k8s_nodes.stdout_lines | map('split') | list }}"
+    cordoned: "{{ seen | selectattr(2, 'equalto', 'true') | map(attribute=0) | list }}"
+  until:
+    - k8s_nodes.rc == 0
+    - (seen | selectattr(1, 'equalto', 'True') | map(attribute=0) | sort) == (groups['k8s'] | sort)
+    - seen | length == groups['k8s'] | length
+    - (cordoned | sort) == (k8s_gate_cordoned | default([]) | sort)
+    - (seen | selectattr(0, 'equalto', inventory_hostname) | map(attribute=3) | list) == [k8s_boot_id.stdout]
+  retries: "{{ k8s_gate_retries | int }}"
+  delay: 10
+
+# Columns: node, component, ready, started.
+- name: Gate on the etcd and kube-apiserver static pods
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['--request-timeout=20s', 'get', 'pods', '-n', 'kube-system',
+         '-l', 'component in (etcd,kube-apiserver)', '--no-headers', '-o', columns] }}
+  delegate_to: localhost
+  register: k8s_static_pods
+  changed_when: false
+  check_mode: false
+  vars:
+    columns: >-
+      custom-columns=NODE:.spec.nodeName,COMPONENT:.metadata.labels.component,READY:.status.containerStatuses[0].ready,STARTED:.status.containerStatuses[0].state.running.startedAt
+    ready: "{{ k8s_static_pods.stdout_lines | map('split') | selectattr(2, 'equalto', 'true') | list }}"
+    ready_here: "{{ ready | selectattr(0, 'equalto', inventory_hostname) | map(attribute=3) | list }}"
+    since: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(k8s_gate_since | int, utc=true) }}"
+  until:
+    - k8s_static_pods.rc == 0
+    - (ready | map('first') | zip(ready | map(attribute=1)) | map('join', ' ') | sort)
+      == (groups['k8s'] | product(['etcd', 'kube-apiserver']) | map('join', ' ') | sort)
+    # ISO 8601 UTC timestamps sort as text.
+    - ready_here | min >= since
+  retries: "{{ k8s_gate_retries | int }}"
+  delay: 10
+
+# Straight to the node, not through the VIP, which would hide one bad server.
+- name: Gate on this node's own API server
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['--request-timeout=20s',
+         '--server=https://' ~ hostvars[inventory_hostname].ansible_host ~ ':6443', 'get', '--raw', '/readyz'] }}
+  delegate_to: localhost
+  register: k8s_readyz
+  changed_when: false
+  check_mode: false
+  until: k8s_readyz.rc == 0 and k8s_readyz.stdout == 'ok'
+  retries: "{{ k8s_gate_retries | int }}"
+  delay: 10
+
+# The nodes have no etcdctl, so it runs inside this node's etcd pod, the way
+# roles/k8s_maintenance does it.
+- name: Gate on the etcd member list, every node a voting member
+  ansible.builtin.command:
+    argv: "{{ k8s_kubectl + k8s_gate_etcdctl + ['member', 'list', '-w', 'json'] }}"
+  delegate_to: localhost
+  register: k8s_etcd_members
+  changed_when: false
+  check_mode: false
+  vars: &etcd_vars
+    k8s_gate_etcdctl:
+      - "--request-timeout=30s"
+      - exec
+      - "--namespace=kube-system"
+      - "etcd-{{ inventory_hostname }}"
+      - "--"
+      - etcdctl
+      - "--command-timeout=10s"
+      - "--cacert=/etc/kubernetes/pki/etcd/ca.crt"
+      - "--cert=/etc/kubernetes/pki/etcd/server.crt"
+      - "--key=/etc/kubernetes/pki/etcd/server.key"
+    voters: >-
+      {{ (k8s_etcd_members.stdout | from_json).members
+         | rejectattr('isLearner', 'defined') | map(attribute='name', default='unstarted') | list }}
+  until:
+    - k8s_etcd_members.rc == 0
+    - (voters | sort) == (groups['k8s'] | sort)
+  retries: "{{ k8s_gate_retries | int }}"
+  delay: 10
+
+# Each endpoint must commit a read, so a member that is up but has not rejoined
+# the quorum fails. An active alarm, such as NOSPACE, fails it too.
+- name: Gate on every etcd member healthy
+  ansible.builtin.command:
+    argv: "{{ k8s_kubectl + k8s_gate_etcdctl + ['endpoint', 'health', '--cluster', '-w', 'json'] }}"
+  delegate_to: localhost
+  register: k8s_etcd_health
+  changed_when: false
+  check_mode: false
+  vars: *etcd_vars
+  until:
+    - k8s_etcd_health.rc == 0
+    - k8s_etcd_health.stdout | from_json | selectattr('health') | list | length == groups['k8s'] | length
+  retries: "{{ k8s_gate_retries | int }}"
+  delay: 10
+
+# HAProxy has no stats socket or page here, so its log is the only place it
+# reports backend state. It logs each change, and a new worker starts with every
+# server UP. Asked of every load balancer, because either can hold the VIP.
+- name: Read the backend state HAProxy reports
+  ansible.builtin.shell: |
+    set -o pipefail
+    systemctl is-active --quiet haproxy || { echo "haproxy is not running"; exit 1; }
+    journalctl -u haproxy -b --since "@{{ k8s_gate_since }}" -o cat --no-pager \
+      -g '(Server k8s-api-backend/[^ ]+ is (UP|DOWN)|Loading success)' |
+    awk -v nodes="{{ groups['k8s'] | join(' ') }}" '
+      BEGIN { count = split(nodes, name, " ") }
+      /Loading success/ { for (i = 1; i <= count; i++) state[name[i]] = "UP"; next }
+      match($0, /Server k8s-api-backend\/[^ ]+ is (UP|DOWN)/) {
+        split(substr($0, RSTART, RLENGTH), word, /[ \/]/); state[word[3]] = word[5]
+      }
+      END { for (i = 1; i <= count; i++) print name[i], (name[i] in state ? state[name[i]] : "UNKNOWN") }'
+  args:
+    executable: /bin/bash
+  become: true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['lb'] }}"
+  register: k8s_haproxy
+  changed_when: false
+  check_mode: false
+  # An unreachable host skips the rescue that reports the cordon, so let it
+  # through and fail on it in the next task.
+  ignore_unreachable: true
+  vars:
+    wanted: "{{ groups['k8s'] if k8s_gate_since | int == 0 else [inventory_hostname] }}"
+  until:
+    - k8s_haproxy.rc == 0
+    - wanted | product(['UP']) | map('join', ' ') | difference(k8s_haproxy.stdout_lines) | length == 0
+  retries: "{{ k8s_gate_retries | int }}"
+  delay: 10
+
+- name: Gate on every load balancer having answered
+  ansible.builtin.assert:
+    that: k8s_haproxy.results | selectattr('unreachable', 'defined') | selectattr('unreachable') | list | length == 0
+    fail_msg: A load balancer could not be reached, so the HAProxy backend state is unknown.
+    quiet: true
