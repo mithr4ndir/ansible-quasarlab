@@ -45,7 +45,7 @@ To rotate `vault_proxmox_api_token`:
    git commit -m "chore(vault): rotate vault_proxmox_api_token"
    git push
    ```
-   The CI vault-decrypt check (`.github/workflows/`) confirms the file is well-formed before merge.
+   CI does not check this file: it has no vault password and replaces vault files with an empty mapping. The validation in the previous step is the only check before merge.
 
 5. **Revoke the old token in Proxmox**
    ```
