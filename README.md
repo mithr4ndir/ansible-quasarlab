@@ -174,6 +174,7 @@ ansible-playbook playbooks/proxmox-monitoring.yml  # PVE exporters + quorum
 ansible-playbook playbooks/wazuh.yml            # Wazuh manager + agents
 ansible-playbook playbooks/k8s_init.yml         # K8s cluster bootstrap
 ansible-playbook playbooks/lb_setup.yml         # Load balancer pair
+ansible-playbook playbooks/k8s_rolling_reboot.yml  # Reboot K8s nodes one at a time (read the runbook first)
 ```
 
 `site.yml` is **not** "run everything". It imports eight playbooks

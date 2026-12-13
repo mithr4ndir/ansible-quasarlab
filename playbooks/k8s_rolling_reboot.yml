@@ -1,0 +1,203 @@
+---
+# Reboot the Kubernetes nodes one at a time: gate, drain, reboot, gate, uncordon.
+#
+# All three nodes are control-plane nodes and etcd members, so only one may be
+# down at a time. group_vars/k8s.yml turns automatic reboots off, which makes
+# this playbook the way a node picks up a kernel. No timer runs it.
+#
+# Run it from command-center1 as the user who owns ~/.kube/config. The full
+# sequence, including how the inventory is resolved, is in docs/runbooks.md,
+# "Rebooting the Kubernetes nodes".
+#
+#   ansible-playbook playbooks/k8s_rolling_reboot.yml --check   # gates only
+#   ansible-playbook playbooks/k8s_rolling_reboot.yml           # for real
+#
+# --check runs every read-only gate against the live cluster and stops short of
+# cordon, drain, reboot and uncordon. Useful options:
+#
+#   --limit k8cluster1                              one node only
+#   --tags placement                                only show which host runs what
+#   -e k8s_rolling_reboot_force=true                reboot without reboot-required
+#   -e k8s_rolling_reboot_ack_shared_host=pve2      see "Placement" below
+#
+# Any failed gate stops the run before the next node. A node that was already
+# cordoned stays cordoned, and the failure message says so.
+#
+# PLACEMENT, AND REBOOTING A PROXMOX HOST
+#
+# This playbook reboots guests. It does not make it safe to reboot a Proxmox
+# host. k8cluster2 and k8cluster3 both run on pve2, so rebooting pve2 stops two
+# of three etcd members at once. That happened on 2026-12-12: pve2 went down
+# at about 20:47 UTC, HAProxy on nginx1 had no API server left at 20:48:37, and
+# all three were back at 20:52:03. Two days earlier all three nodes had rebooted
+# themselves at 03:00 and lost quorum for about 2 minutes.
+#
+# Before rebooting a Proxmox host, move the control-plane nodes off it until at
+# most one is left, or stop them one at a time, checking etcd after each. With
+# two on one host, stopping both loses quorum however slowly it is done, so one
+# has to migrate. See "Rebooting a Proxmox node" in docs/runbooks.md.
+#
+# The placement check therefore fails while any host runs more than one
+# control-plane node. Rebooting the guests one at a time is still safe in that
+# state, so the operator can name the host to go on. Any other shared host
+# still fails.
+
+- name: Reboot Kubernetes nodes one at a time
+  hosts: k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  vars:
+    k8s_rolling_reboot_force: false
+    k8s_rolling_reboot_ack_shared_host: ""
+    # Seconds between uncordoning one node and gating the next.
+    k8s_rolling_reboot_settle_seconds: 120
+    k8s_rolling_reboot_drain_timeout_seconds: 600
+    k8s_rolling_reboot_boot_timeout_seconds: 600
+    # Attempts, 10 seconds apart, for each gate after a reboot.
+    k8s_rolling_reboot_gate_retries: 60
+    # kubectl runs on the control node with the admin kubeconfig, through the VIP.
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+    # Proxmox host -> control-plane nodes running on it.
+    k8s_placement: >-
+      {%- set hosts = {} -%}
+      {%- for result in k8s_qm_list.results -%}
+      {%- set names = result.stdout | regex_findall('(?m)^\s*\d+\s+(\S+)\s+running\s') -%}
+      {%- set _ = hosts.update({result.item: names | select('in', groups['k8s']) | list}) -%}
+      {%- endfor -%}
+      {{ hosts }}
+    k8s_shared_hosts: >-
+      {{ k8s_placement | dict2items | selectattr('value.1', 'defined')
+         | map(attribute='key') | list }}
+
+  tasks:
+    - name: Check that the inventory is complete
+      ansible.builtin.assert:
+        that:
+          - groups['k8s'] | length >= 3
+          - groups['lb'] | length >= 1
+          - groups['proxmox'] | length >= 1
+        fail_msg: >-
+          The k8s, lb or proxmox group is short, so the gates cannot be trusted.
+          {{ inventory_hostname }} was not touched.
+        quiet: true
+      tags: [placement]
+
+    - name: Read VM placement from the Proxmox hosts
+      ansible.builtin.command: qm list
+      delegate_to: "{{ item }}"
+      loop: "{{ groups['proxmox'] }}"
+      register: k8s_qm_list
+      changed_when: false
+      check_mode: false
+      tags: [placement]
+
+    - name: Show control-plane placement
+      ansible.builtin.debug:
+        var: k8s_placement
+      tags: [placement]
+
+    - name: Check that every control-plane node was found on exactly one host
+      ansible.builtin.assert:
+        that: (k8s_placement.values() | flatten | sort) == (groups['k8s'] | sort)
+        fail_msg: "Placement does not account for every node: {{ k8s_placement }}. {{ inventory_hostname }} was not touched."
+        quiet: true
+      tags: [placement]
+
+    - name: Check that no Proxmox host runs more than one control-plane node
+      ansible.builtin.assert:
+        that: k8s_shared_hosts | difference([k8s_rolling_reboot_ack_shared_host]) | length == 0
+        fail_msg: >-
+          Rebooting {{ k8s_shared_hosts | join(' or ') }} would stop more than one control-plane node.
+          Placement: {{ k8s_placement }}. Do not reboot that Proxmox host without moving a node off it first.
+          To reboot only the guests, one at a time, rerun with
+          -e k8s_rolling_reboot_ack_shared_host={{ k8s_shared_hosts | first | default('') }}. {{ inventory_hostname }} was not touched.
+        quiet: true
+      tags: [placement]
+
+    - name: Gate the cluster before touching this node
+      ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+      vars:
+        k8s_gate_since: 0
+        k8s_gate_retries: 3
+
+    - name: Check whether this node needs a reboot
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: k8s_reboot_required
+
+    - name: Say what happens to this node
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: reboot-required={{ k8s_reboot_required.stat.exists }},
+          force={{ k8s_rolling_reboot_force | bool }}.
+          {% if not (k8s_reboot_required.stat.exists or k8s_rolling_reboot_force | bool) %}Skipping it.
+          {% elif ansible_check_mode %}Check mode: it would be cordoned, drained, rebooted, gated and uncordoned.
+          {% else %}Cordoning, draining and rebooting it now. If the run stops before the uncordon task,
+          the node is still cordoned. Once it is healthy, run: kubectl uncordon {{ inventory_hostname }}
+          {% endif %}
+
+    - name: Drain, reboot, gate and uncordon
+      when:
+        - k8s_reboot_required.stat.exists or k8s_rolling_reboot_force | bool
+        - not ansible_check_mode
+      block:
+        - name: Cordon the node
+          ansible.builtin.command:
+            argv: "{{ k8s_kubectl + ['cordon', inventory_hostname] }}"
+          delegate_to: localhost
+          register: k8s_cordon
+          changed_when: true
+
+        # No --force: a pod without a controller would be deleted for good, so
+        # drain refuses and the run stops. PodDisruptionBudgets are respected.
+        - name: Drain the node
+          ansible.builtin.command:
+            argv: >-
+              {{ k8s_kubectl + ['drain', inventory_hostname, '--ignore-daemonsets', '--delete-emptydir-data',
+                 '--timeout=' ~ k8s_rolling_reboot_drain_timeout_seconds ~ 's'] }}
+          delegate_to: localhost
+          changed_when: true
+
+        - name: Record when the reboot starts
+          ansible.builtin.command: date +%s
+          delegate_to: localhost
+          register: k8s_reboot_started
+          changed_when: false
+
+        # Returns once SSH answers and the boot ID has changed.
+        - name: Reboot the node and wait for SSH
+          ansible.builtin.reboot:
+            msg: Rolling reboot by k8s_rolling_reboot.yml
+            reboot_timeout: "{{ k8s_rolling_reboot_boot_timeout_seconds }}"
+          become: true
+
+        - name: Gate the cluster after the reboot
+          ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+          vars:
+            k8s_gate_since: "{{ k8s_reboot_started.stdout }}"
+            k8s_gate_retries: "{{ k8s_rolling_reboot_gate_retries }}"
+            k8s_gate_cordoned: ["{{ inventory_hostname }}"]
+
+        - name: Uncordon the node
+          ansible.builtin.command:
+            argv: "{{ k8s_kubectl + ['uncordon', inventory_hostname] }}"
+          delegate_to: localhost
+          changed_when: true
+
+        - name: Let the cluster settle before the next node
+          ansible.builtin.pause:
+            seconds: "{{ k8s_rolling_reboot_settle_seconds }}"
+
+      rescue:
+        - name: Stop the run and say what state the node is in
+          ansible.builtin.fail:
+            msg: >-
+              Stopped at "{{ ansible_failed_task.name }}" on {{ inventory_hostname }}. No further node will be touched.
+              {% if k8s_cordon is succeeded %}{{ inventory_hostname }} IS LEFT CORDONED. Find out why the step failed,
+              check that the node and etcd are healthy, then run: kubectl uncordon {{ inventory_hostname }}
+              {% else %}The cordon itself failed, so check the node with: kubectl get nodes
+              {% endif %}
