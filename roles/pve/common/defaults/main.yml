@@ -3,6 +3,9 @@
 pve_apt_no_subscription: true
 pve_apt_ceph_repo: "ceph-reef"
 
+# Host timezone. UTC like every VM, so logs and schedules line up across the lab.
+pve_timezone: UTC
+
 # iSCSI tuning
 pve_iscsi_startup: "/bin/systemctl start iscsid.socket"
 pve_iscsi_node_startup: "automatic"
