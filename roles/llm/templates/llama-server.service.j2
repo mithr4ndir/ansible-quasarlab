@@ -26,9 +26,15 @@ ExecStart={{ llm_llamacpp_prefix }}/bin/llama-server \
 {% if llm_backend == 'cuda' %}
     --n-gpu-layers {{ llm_server_gpu_layers }} \
 {% else %}
+{# --no-repack: the CPU backend otherwise copies every weight tensor into a
+   repacked layout in anonymous memory, 58 GB for gpt-oss-120b, which does not
+   fit in the 48 GiB guest and defeats the mmap + page cache design where only
+   the active experts are hot. Without repacking the file is mmap'd read-only
+   and the server is up in seconds; first measured 2 tok/s cold. #}
     --n-gpu-layers 0 \
     --threads {{ llm_server_threads }} \
     --numa {{ llm_server_numa }} \
+    --no-repack \
 {% endif %}
 {% for arg in llm_server_extra_args %}
     {{ arg }} \
