@@ -1,0 +1,62 @@
+"""Guard the Argo CD install task against falling back to client-side apply.
+
+Run from the repo root with the pinned runner:
+    uv run --with pytest --with pyyaml --with "ansible-core==2.16.3" \
+        pytest tests/test_argocd_install.py
+
+From Argo CD 3.3 the ApplicationSet CRD is larger than the 262144 byte limit on
+annotations (340601 bytes as compact JSON in v3.3.19, 387270 in v3.6.6), so a
+client-side apply, which stores the whole object in the last-applied
+annotation, fails on it. Upstream requires server-side apply with conflicts
+forced for every upgrade from 3.3 on. These tests fail if the task loses either
+setting, or if the version stops being a pinned v3 tag.
+"""
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+TASKS = ROOT / "roles/k8s/argocd/tasks/main.yml"
+GROUP_VARS = ROOT / "group_vars/all/main.yml"
+PLAYBOOK = ROOT / "playbooks/cmd_center.yml"
+
+
+def install_task():
+    tasks = yaml.safe_load(TASKS.read_text())
+    matches = [t for t in tasks if t.get("name") == "Install Argo CD HA manifests"]
+    assert len(matches) == 1, "expected exactly one install task"
+    return matches[0]["kubernetes.core.k8s"]
+
+
+def test_install_uses_server_side_apply_with_forced_conflicts():
+    args = install_task()
+    assert args.get("apply") is True
+    ssa = args.get("server_side_apply") or {}
+    assert ssa.get("force_conflicts") is True
+    assert ssa.get("field_manager"), "a named field manager keeps ownership readable"
+
+
+def test_install_source_is_the_pinned_ha_manifest():
+    src = install_task()["src"]
+    assert src == (
+        "https://raw.githubusercontent.com/argoproj/argo-cd/"
+        "{{ argocd_version }}/manifests/ha/install.yaml"
+    )
+
+
+def test_version_is_a_pinned_v3_release_tag():
+    version = yaml.safe_load(GROUP_VARS.read_text())["argocd_version"]
+    # A branch name or "stable" would make the install move on its own.
+    assert re.fullmatch(r"v3\.\d+\.\d+", version), version
+
+
+def test_role_can_run_alone_with_its_tag():
+    plays = yaml.safe_load(PLAYBOOK.read_text())
+    entries = [
+        r for p in plays for r in (p.get("roles") or [])
+        if isinstance(r, dict) and r.get("role") == "k8s/argocd"
+    ]
+    assert len(entries) == 1
+    assert "argocd" in entries[0].get("tags", [])
