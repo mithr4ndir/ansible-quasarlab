@@ -1,0 +1,63 @@
+---
+# Must exist before nginx sees the config: a missing log directory fails the
+# config test, and a container that restarts with a failing config serves nothing.
+- name: Create the JSON access log directory
+  ansible.builtin.file:
+    path: "{{ npm_access_log_data_dir }}/logs/json"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the NPM custom config directory
+  ansible.builtin.file:
+    path: "{{ npm_access_log_data_dir }}/nginx/custom"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Add a JSON access log to every proxy host
+  block:
+    # http_top first: server_proxy refers to the format it defines.
+    - name: Template the NPM custom config
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ npm_access_log_data_dir }}/nginx/custom/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - http_top.conf
+        - server_proxy.conf
+      register: npm_custom_config
+      notify: Reload NPM nginx
+
+    # Not a handler: it has to pass before the reload, and a failure has to
+    # reach the rescue below. Only after a change, so a problem in some other
+    # NPM config never removes ours.
+    - name: Test the nginx config inside the container # noqa: no-handler
+      ansible.builtin.command:
+        cmd: "docker exec {{ npm_access_log_container }} nginx -t"
+      when: npm_custom_config is changed
+      changed_when: false
+  rescue:
+    # Every site is behind this nginx. Losing the JSON log is better than
+    # leaving a config that breaks the next container restart.
+    - name: Remove the NPM custom config that failed the test
+      ansible.builtin.file:
+        path: "{{ npm_access_log_data_dir }}/nginx/custom/{{ item }}"
+        state: absent
+      loop:
+        - server_proxy.conf
+        - http_top.conf
+
+    - name: Report the rejected config
+      ansible.builtin.fail:
+        msg: >-
+          nginx rejected the JSON access log config, so it was removed again.
+          The running nginx was not reloaded.
+          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) }}
+
+- name: Reload nginx now so a later failure cannot skip it
+  ansible.builtin.meta: flush_handlers

@@ -94,7 +94,7 @@ def test_every_task_handling_the_bouncer_key_is_hidden():
 
 def test_no_edit_of_the_bouncer_config_exposes_the_key(tmp_path):
     edits = [t for t in TASKS if edits_bouncer_conf(t)]
-    assert len(edits) == 3, [t["name"] for t in edits]
+    assert len(edits) == 4, [t["name"] for t in edits]
     conf = tmp_path / "bouncer.yaml"
     for task in edits:
         shutil.copy(FIXTURE, conf)

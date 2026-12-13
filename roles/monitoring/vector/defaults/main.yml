@@ -26,6 +26,13 @@ vector_version: "0.56.0-1"
 # lines that the noise filter keeps out of Loki (issue #223).
 vector_metrics_port: 9598
 
+# Set on the Nginx Proxy Manager host only (host_vars/npm). The log directory
+# turns on the access and error log pipeline. The endpoints are the CrowdSec
+# agent and bouncer, which listen on loopback; Vector re-exports their cs_* and
+# fw_bouncer_* series on vector_metrics_port.
+vector_npm_log_dir: ""
+vector_crowdsec_metrics_endpoints: []
+
 # Datadog rotated the apt.vector.dev signing key on 2026-12-08. The file below
 # holds primary key FBC83025C7F26E39DBCCDCD9ED518768DAA61968, the fingerprint
 # Datadog's own installer pins (https://install.datadoghq.com/vector/setup.sh);

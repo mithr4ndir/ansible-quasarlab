@@ -4,3 +4,10 @@ node_exporter_systemd_enabled: true
 node_exporter_systemd_units:
   - docker.service
   - crowdsec-firewall-bouncer.service
+
+# Vector ships the proxy logs to Loki and re-exports the CrowdSec metrics. Both
+# endpoints listen on loopback only. See roles/monitoring/vector.
+vector_npm_log_dir: /opt/npm/data/logs
+vector_crowdsec_metrics_endpoints:
+  - http://127.0.0.1:6060/metrics
+  - http://127.0.0.1:60601/metrics

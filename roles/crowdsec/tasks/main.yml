@@ -188,6 +188,18 @@
   when: crowdsec_docker_user_chain.results | selectattr('rc', 'equalto', 0) | list | length > 0
   notify: Restart crowdsec bouncer
 
+# Dropped packets and bytes per ban list, on 127.0.0.1:60601. The regexp needs
+# exactly two spaces, which only the prometheus block has in this file.
+- name: Turn on the bouncer's own metrics
+  ansible.builtin.lineinfile:
+    path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+    regexp: '^  enabled:'
+    insertafter: '^prometheus:'
+    line: '  enabled: true'
+    validate: /usr/bin/crowdsec-firewall-bouncer -c %s -T
+  diff: false
+  notify: Restart crowdsec bouncer
+
 # If the chain is missing at startup the bouncer logs an error and carries on
 # without the rule, so at boot it has to start after Docker.
 - name: Create bouncer unit drop-in directory

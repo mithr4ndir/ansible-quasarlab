@@ -1,0 +1,5 @@
+# Managed by Ansible (roles/npm_access_log). Do not edit manually.
+# NPM includes this file inside the server block of every proxy host.
+# It adds a second access log. The text log NPM writes stays as it is, because
+# CrowdSec parses it. NPM's logrotate already covers /data/logs/*/access.log.
+access_log /data/logs/json/access.log ql_json;

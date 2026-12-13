@@ -1,0 +1,5 @@
+---
+npm_access_log_container: npm
+
+# The host directory mounted at /data in the NPM container.
+npm_access_log_data_dir: /opt/npm/data
