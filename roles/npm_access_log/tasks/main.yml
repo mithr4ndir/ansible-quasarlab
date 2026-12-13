@@ -3,7 +3,7 @@
 # config test, and a container that restarts with a failing config serves nothing.
 - name: Create the JSON access log directory
   ansible.builtin.file:
-    path: "{{ npm_data_dir }}/logs/json"
+    path: "{{ npm_access_log_data_dir }}/logs/json"
     state: directory
     owner: root
     group: root
@@ -11,7 +11,7 @@
 
 - name: Create the NPM custom config directory
   ansible.builtin.file:
-    path: "{{ npm_data_dir }}/nginx/custom"
+    path: "{{ npm_access_log_data_dir }}/nginx/custom"
     state: directory
     owner: root
     group: root
@@ -23,7 +23,7 @@
     - name: Template the NPM custom config
       ansible.builtin.template:
         src: "{{ item }}.j2"
-        dest: "{{ npm_data_dir }}/nginx/custom/{{ item }}"
+        dest: "{{ npm_access_log_data_dir }}/nginx/custom/{{ item }}"
         owner: root
         group: root
         mode: '0644'
@@ -33,9 +33,12 @@
       register: npm_custom_config
       notify: Reload NPM nginx
 
-    - name: Test the nginx config inside the container
+    # Not a handler: it has to pass before the reload, and a failure has to
+    # reach the rescue below. Only after a change, so a problem in some other
+    # NPM config never removes ours.
+    - name: Test the nginx config inside the container # noqa: no-handler
       ansible.builtin.command:
-        cmd: "docker exec {{ npm_container_name }} nginx -t"
+        cmd: "docker exec {{ npm_access_log_container }} nginx -t"
       when: npm_custom_config is changed
       changed_when: false
   rescue:
@@ -43,7 +46,7 @@
     # leaving a config that breaks the next container restart.
     - name: Remove the NPM custom config that failed the test
       ansible.builtin.file:
-        path: "{{ npm_data_dir }}/nginx/custom/{{ item }}"
+        path: "{{ npm_access_log_data_dir }}/nginx/custom/{{ item }}"
         state: absent
       loop:
         - server_proxy.conf
