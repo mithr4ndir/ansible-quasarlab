@@ -14,6 +14,9 @@ services:
       - /var/log/auth.log:/var/log/auth.log:ro
     ports:
       - "127.0.0.1:8080:8080"
+      # Prometheus metrics. Loopback only: the same port serves Go pprof, which
+      # can dump process memory. Vector re-exports the metrics for the LAN.
+      - "127.0.0.1:6060:6060"
     networks:
       - {{ npm_docker_network }}
 

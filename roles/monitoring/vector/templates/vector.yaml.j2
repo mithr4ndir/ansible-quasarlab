@@ -28,6 +28,31 @@ sources:
     ignore_older_secs: 86400
 {% endif %}
 
+{% if vector_npm_log_dir %}
+  npm_access_log:
+    type: file
+    include:
+      - {{ vector_npm_log_dir }}/json/access.log
+      - {{ vector_npm_log_dir }}/fallback_access.log
+    read_from: end
+    ignore_older_secs: 86400
+
+  npm_error_log:
+    type: file
+    include:
+      - {{ vector_npm_log_dir }}/*_error.log
+    read_from: end
+    ignore_older_secs: 86400
+{% endif %}
+
+{% if vector_crowdsec_metrics_endpoints %}
+  crowdsec_metrics:
+    type: prometheus_scrape
+    endpoints: {{ vector_crowdsec_metrics_endpoints | to_json }}
+    scrape_interval_secs: 15
+    scrape_timeout_secs: 5
+{% endif %}
+
 {#
   QEMU's libiscsi client asks the TrueNAS target for GET LBA STATUS on nearly
   every block read and the target rejects the CDB. ~105k lines/h across the PVE
@@ -161,6 +186,113 @@ transforms:
       del(.source_type)
       del(.file)
 {% endif %}
+{% if vector_npm_log_dir %}
+
+  # Two formats in, one shape out. The proxy hosts write JSON
+  # (roles/npm_access_log). Requests that match no proxy host only reach NPM's
+  # text fallback log, which has no timings.
+  # SECURITY: query strings can carry credentials, so none may reach Loki. The
+  # JSON log has none. Here the text path is cut at the first "?", and a line
+  # that does not parse is replaced by a marker, not shipped as it is.
+  # Entries keep the time Vector read them, like every other source here. Both
+  # files share one Loki stream, and Loki rejects an entry more than an hour
+  # behind the newest one, so the log's own time would lose lines whenever
+  # Vector catches up after an outage.
+  npm_access:
+    type: remap
+    inputs:
+      - npm_access_log
+    source: |
+      line = string(.message) ?? ""
+      read_at = timestamp(.timestamp) ?? now()
+      . = {}
+      .timestamp = read_at
+      ev = object(parse_json(line) ?? {}) ?? {}
+      if exists(ev.site) {
+        .site = ev.site
+        .requested_host = ev.requested_host
+        .client = ev.client
+        .method = ev.method
+        .scheme = ev.scheme
+        .protocol = ev.protocol
+        .path = ev.path
+        .status = ev.status
+        .bytes = ev.bytes
+        .request_bytes = ev.request_bytes
+        .request_time = ev.request_time
+        .upstream = ev.upstream
+        .upstream_status = ev.upstream_status
+        .user_agent = ev.user_agent
+        # A list when nginx tried more than one upstream. The last one answered.
+        tries = split(string(ev.upstream_header_time) ?? "", r'[,:]\s*')
+        ttfb, err = to_float(strip_whitespace(string(tries[-1]) ?? ""))
+        if err == null {
+          .ttfb = ttfb
+        }
+      } else {
+        .site = "unmatched"
+        m, err = parse_regex(line, r'^\[[^\]]+\] (?:\S+ \S+ )?(?P<status>\d{3}) - (?P<method>\S+) (?P<scheme>\S+) (?P<host>\S+) "(?P<uri>[^"]*)" \[Client (?P<client>[^\]]+)\] \[Length (?P<bytes>\d+)\] \[Gzip [^\]]*\] (?:\[Sent-to [^\]]*\] )?"(?P<user_agent>[^"]*)"')
+        if err == null {
+          .requested_host = m.host
+          .client = m.client
+          .method = m.method
+          .scheme = m.scheme
+          .path = split(string(m.uri) ?? "", "?", limit: 2)[0]
+          .status = to_int(m.status) ?? 0
+          .bytes = to_int(m.bytes) ?? 0
+          .user_agent = m.user_agent
+        } else {
+          .parse_error = true
+        }
+      }
+      status = int(.status) ?? 0
+      if status > 0 {
+        .status_class = to_string(to_int(floor(status / 100))) + "xx"
+      }
+      internal = ip_cidr_contains(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"], string(.client) ?? "") ?? false
+      .client_net = if internal { "internal" } else { "internet" }
+      .job = "varlogs"
+      .host = "{{ inventory_hostname }}"
+      .app = "npm"
+      .log_type = "access"
+
+  # SECURITY: same rule. Error lines quote the request, the upstream URL and the
+  # referrer, each with its query string.
+  npm_error:
+    type: remap
+    inputs:
+      - npm_error_log
+    source: |
+      msg = replace(string(.message) ?? "", r'\?[^\s"]*', "?redacted")
+      read_at = timestamp(.timestamp) ?? now()
+      . = {}
+      .timestamp = read_at
+      .message = msg
+      m = parse_regex(msg, r'^\S+ \S+ \[(?P<level>\w+)\]') ?? {}
+      .level = m.level
+      c = parse_regex(msg, r', client: (?P<client>[0-9a-fA-F.:]+)') ?? {}
+      .client = c.client
+      s = parse_regex(msg, r', server: (?P<site>[^,\s]+)') ?? {}
+      .site = if s.site == null || s.site == "localhost-nginx-proxy-manager" { "unmatched" } else { s.site }
+      . = compact(.)
+      .job = "varlogs"
+      .host = "{{ inventory_hostname }}"
+      .app = "npm"
+      .log_type = "error"
+{% endif %}
+{% if vector_crowdsec_metrics_endpoints %}
+
+  # Only the CrowdSec series. The Go runtime ones and the two per-source
+  # histograms would be most of the output and nothing graphs them.
+  crowdsec_metrics_filter:
+    type: filter
+    inputs:
+      - crowdsec_metrics
+    condition: |
+      name = string(.name) ?? ""
+      keep = starts_with(name, "cs_") || starts_with(name, "fw_bouncer_")
+      keep && name != "cs_bucket_pour_seconds" && name != "cs_parsing_time_seconds"
+{% endif %}
 
 sinks:
   loki:
@@ -175,6 +307,10 @@ sinks:
       - remap
 {% if 'security' in group_names %}
       - wazuh_remap
+{% endif %}
+{% if vector_npm_log_dir %}
+      - npm_access
+      - npm_error
 {% endif %}
     endpoint: "{{ loki_endpoint }}"
     encoding:
@@ -200,4 +336,15 @@ sinks:
     address: "0.0.0.0:{{ vector_metrics_port }}"
     suppress_timestamp: true
     flush_period_secs: 86400
+{% endif %}
+{% if vector_crowdsec_metrics_endpoints %}
+
+  # The agent and the bouncer are scraped here and served as one target. If one
+  # stops, its series disappear after flush_period_secs (60 by default).
+  crowdsec_exporter:
+    type: prometheus_exporter
+    inputs:
+      - crowdsec_metrics_filter
+    address: "0.0.0.0:{{ vector_metrics_port }}"
+    suppress_timestamp: true
 {% endif %}

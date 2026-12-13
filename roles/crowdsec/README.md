@@ -32,6 +32,11 @@ systemctl status crowdsec-firewall-bouncer
 iptables -S DOCKER-USER   # expect: -A DOCKER-USER -j CROWDSEC_CHAIN
 ```
 
+## Metrics
+The agent (`127.0.0.1:6060`) and the bouncer (`127.0.0.1:60601`) serve Prometheus
+metrics on loopback only, because the agent's port also serves Go pprof. Vector on
+the NPM host re-exports the `cs_*` and `fw_bouncer_*` series on port 9598.
+
 ## Rotating the bouncer key
 The role creates the key itself. It is not in 1Password. On the NPM host:
 

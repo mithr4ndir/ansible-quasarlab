@@ -1,0 +1,5 @@
+---
+npm_container_name: npm
+
+# The host directory mounted at /data in the NPM container.
+npm_data_dir: /opt/npm/data

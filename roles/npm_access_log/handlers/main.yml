@@ -1,0 +1,5 @@
+---
+- name: Reload NPM nginx
+  ansible.builtin.command:
+    cmd: "docker exec {{ npm_container_name }} nginx -s reload"
+  changed_when: true
