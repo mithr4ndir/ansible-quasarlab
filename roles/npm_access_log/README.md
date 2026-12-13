@@ -19,7 +19,7 @@ keys. The vector role strips them from the text and error logs it ships as well.
 The vector role ships them on hosts that set `vector_npm_log_dir`:
 
 ```logql
-{app="npm", log_type="access"} | json | site="jelly.herro.me" | status >= 500
+{app="npm", log_type="access", site="jelly.herro.me"} | json | status >= 500
 {app="npm", log_type="error"}
 ```
 

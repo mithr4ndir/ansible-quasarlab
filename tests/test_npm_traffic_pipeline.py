@@ -158,7 +158,12 @@ def test_vrl_on_captured_lines(tmp_path):
 
 def test_npm_pipeline_is_wired_to_the_sinks():
     config = yaml.safe_load(render([], **npm_vars()))
-    assert {"npm_access", "npm_error"} <= set(config["sinks"]["loki"]["inputs"])
+    npm_sink, host_sink = config["sinks"]["loki_npm"], config["sinks"]["loki"]
+    assert npm_sink["inputs"] == ["npm_access", "npm_error"]
+    assert host_sink["inputs"] == ["remap"], "npm events would be shipped twice"
+    # Same destination and labels as every other host, plus the site.
+    assert npm_sink["endpoint"] == host_sink["endpoint"]
+    assert npm_sink["labels"] == {**host_sink["labels"], "site": "{{ site }}"}
     assert config["sinks"]["crowdsec_exporter"]["address"] == "0.0.0.0:9598"
     include = config["sources"]["npm_access_log"]["include"]
     # CrowdSec's text logs must not come in too, or every request counts twice.

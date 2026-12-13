@@ -194,10 +194,9 @@ transforms:
   # SECURITY: query strings can carry credentials, so none may reach Loki. The
   # JSON log has none. Here the text path is cut at the first "?", and a line
   # that does not parse is replaced by a marker, not shipped as it is.
-  # Entries keep the time Vector read them, like every other source here. Both
-  # files share one Loki stream, and Loki rejects an entry more than an hour
-  # behind the newest one, so the log's own time would lose lines whenever
-  # Vector catches up after an outage.
+  # Entries keep the time Vector read them, like every other source here. Loki
+  # rejects an entry more than an hour behind the newest one in its stream, so
+  # the log's own time could lose lines when Vector catches up after an outage.
   npm_access:
     type: remap
     inputs:
@@ -308,10 +307,6 @@ sinks:
 {% if 'security' in group_names %}
       - wazuh_remap
 {% endif %}
-{% if vector_npm_log_dir %}
-      - npm_access
-      - npm_error
-{% endif %}
     endpoint: "{{ loki_endpoint }}"
     encoding:
       codec: json
@@ -336,6 +331,30 @@ sinks:
     address: "0.0.0.0:{{ vector_metrics_port }}"
     suppress_timestamp: true
     flush_period_secs: 86400
+{% endif %}
+{% if vector_npm_log_dir %}
+
+  # Its own sink because of the extra `site` label, which other events do not
+  # have. It is NPM's server name, so there are only as many as proxy hosts. The
+  # hostname a client sent stays in the line: scanners make those up.
+  loki_npm:
+    type: loki
+    healthcheck:
+      enabled: false
+    inputs:
+      - npm_access
+      - npm_error
+    endpoint: "{{ loki_endpoint }}"
+    encoding:
+      codec: json
+    labels:
+      job: "{% raw %}{{ job }}{% endraw %}"
+      host: "{% raw %}{{ host }}{% endraw %}"
+      log_type: "{% raw %}{{ log_type }}{% endraw %}"
+      app: "{% raw %}{{ app }}{% endraw %}"
+      site: "{% raw %}{{ site }}{% endraw %}"
+    remove_label_fields: true
+    out_of_order_action: accept
 {% endif %}
 {% if vector_crowdsec_metrics_endpoints %}
 
