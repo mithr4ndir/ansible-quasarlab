@@ -1,9 +1,32 @@
 ---
-# NOTE: this is config-template drift, not the installed version. The host
-# actually runs Wazuh 4.14.5 (packages come from the 4.x repo, which floats).
-# Both 4.9 and 4.14 template URLs currently resolve, so this is not breaking, but
-# it should be reconciled deliberately rather than left to drift further.
-wazuh_version: "4.9"
+# Wazuh packages are pinned to this exact version and held, so nothing moves
+# them except a change to this line. Before this pin the role installed with
+# state: present from the floating 4.x repo: the version was whatever the last
+# manual apt run left (4.14.5 for six months, then 4.14.11 by hand on
+# 2026-12-12), and the code said "4.9".
+#
+# Upgrading is a reviewed one-line change, in two PRs. See README.md
+# "Upgrading Wazuh" for the order and the rollback.
+#   1. this variable (indexer, manager, dashboard on the wazuh host, in that
+#      order, by the 30-minute security timer)
+#   2. wazuh_agent_package_version in roles/wazuh_agent/defaults/main.yml,
+#      only after the manager is confirmed on the new version. An agent newer
+#      than the manager cannot connect. tests/test_wazuh_version_pin.py fails
+#      if the agent pin is ahead of this one.
+wazuh_package_version: "4.14.11-1"
+
+# Major.minor of the pin, used for the packages.wazuh.com/<x.y>/ URLs (certs
+# tool, Filebeat template). Both get_url tasks skip an existing file, so this
+# only changes what a fresh install fetches.
+wazuh_version: "{{ wazuh_package_version.split('.')[:2] | join('.') }}"
+
+# Held by the role so a hand `apt upgrade` cannot move one component ahead of
+# the others. unattended-upgrades already skips them (Package-Blacklist).
+wazuh_held_packages:
+  - wazuh-indexer
+  - wazuh-manager
+  - wazuh-dashboard
+
 wazuh_manager_ip: "192.168.1.171"
 
 # Filebeat is pinned and held. Wazuh 4.x requires the OSS build at exactly
