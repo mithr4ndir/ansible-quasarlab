@@ -1,0 +1,12 @@
+[Unit]
+Description=Maintenance window {{ item.name }} ({{ item.class }}: {{ item.hosts | join(', ') }})
+
+[Timer]
+# From group_vars/all/maintenance_windows.yml. UTC.
+OnCalendar={{ item.on_calendar }}
+Unit=ansible-maintenance@{{ item.name }}.service
+# No Persistent=: a window missed while command-center1 was down waits for its
+# next slot rather than rebooting hosts at an unplanned time.
+
+[Install]
+WantedBy=timers.target

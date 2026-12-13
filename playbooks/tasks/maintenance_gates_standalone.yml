@@ -1,0 +1,20 @@
+---
+# The host is back: SSH answers and node_exporter serves metrics, which is what
+# the NodeDown alert reads. Read-only, so it also runs in check mode.
+
+- name: Wait for SSH
+  ansible.builtin.wait_for_connection:
+    timeout: 900
+
+- name: Wait for node_exporter to answer
+  ansible.builtin.uri:
+    url: "http://{{ ansible_host }}:{{ node_exporter_port | default(9100) }}/metrics"
+    return_content: false
+    timeout: 10
+  delegate_to: localhost
+  become: false
+  register: mw_node_exporter
+  until: mw_node_exporter.status == 200
+  retries: 30
+  delay: 10
+  check_mode: false

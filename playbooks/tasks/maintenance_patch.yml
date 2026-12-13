@@ -1,0 +1,43 @@
+---
+# Install every pending update on one host, without rebooting. Sets
+# mw_reboot_needed. Used by playbooks/maintenance-window.yml.
+#
+# Same steps as playbooks/patch-now.yml. needrestart only lists services that
+# use replaced libraries; the reboot, if any, is the caller's.
+
+- name: Update the apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 0
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Install every pending upgrade
+  ansible.builtin.apt:
+    upgrade: dist
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+    NEEDRESTART_MODE: l
+  register: mw_upgrade
+
+- name: Remove packages nothing needs any more
+  ansible.builtin.apt:
+    autoremove: true
+    purge: false
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Check whether the host asks for a reboot
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: mw_reboot_required
+
+- name: Record whether the host reboots
+  ansible.builtin.set_fact:
+    mw_reboot_needed: "{{ mw_reboot_required.stat.exists }}"
+
+- name: Say what happens to the host
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: packages changed={{ mw_upgrade.changed }},
+      reboot={{ mw_reboot_needed }}{{ ' (check mode, nothing installed)' if ansible_check_mode else '' }}

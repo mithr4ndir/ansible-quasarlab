@@ -1,0 +1,34 @@
+---
+# The Proxmox cluster is quorate, every node is online and no node is in HA
+# maintenance mode. Runs before a host is touched and after it is back.
+# Read-only, so it also runs in check mode.
+
+- name: Gate on quorum
+  ansible.builtin.command: pvecm status
+  register: mw_pvecm
+  changed_when: false
+  check_mode: false
+  until: mw_pvecm.stdout is search('(?m)^Quorate:\s+Yes')
+  retries: 60
+  delay: 10
+
+- name: Gate on every Proxmox node online
+  ansible.builtin.command: pvesh get /nodes --output-format json
+  register: mw_pve_nodes
+  changed_when: false
+  check_mode: false
+  until: >-
+    mw_pve_nodes.rc == 0
+    and (mw_pve_nodes.stdout | from_json | selectattr('status', 'equalto', 'online') | map(attribute='node') | sort)
+        == (groups['proxmox'] | sort)
+  retries: 60
+  delay: 10
+
+- name: Gate on no node in HA maintenance mode
+  ansible.builtin.command: ha-manager status
+  register: mw_ha
+  changed_when: false
+  check_mode: false
+  until: mw_ha.stdout is not search('maintenance')
+  retries: 30
+  delay: 10

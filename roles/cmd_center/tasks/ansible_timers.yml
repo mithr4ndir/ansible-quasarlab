@@ -133,6 +133,64 @@
   tags:
     - ansible_timers
 
+# --- Maintenance windows (group_vars/all/maintenance_windows.yml) ---
+# One templated service and one timer per window. The timers are enabled only
+# when maintenance_windows_timers_enabled is true, so the first run of every
+# window is started by hand. docs/maintenance-windows.md.
+- name: Deploy the maintenance window service
+  ansible.builtin.template:
+    src: ansible-maintenance@.service.j2
+    dest: /etc/systemd/system/ansible-maintenance@.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd
+  tags:
+    - ansible_timers
+
+- name: Deploy one timer per maintenance window
+  ansible.builtin.template:
+    src: ansible-maintenance.timer.j2
+    dest: "/etc/systemd/system/ansible-maintenance-{{ item.name }}.timer"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: "{{ maintenance_windows }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify:
+    - Reload systemd
+  tags:
+    - ansible_timers
+
+# systemd must know a new timer before it can be enabled.
+- name: Reload systemd before switching the maintenance timers
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - ansible_timers
+
+- name: Enable or disable the maintenance window timers
+  ansible.builtin.systemd:
+    name: "ansible-maintenance-{{ item.name }}.timer"
+    enabled: "{{ maintenance_windows_timers_enabled | bool }}"
+    state: "{{ 'started' if maintenance_windows_timers_enabled | bool else 'stopped' }}"
+  loop: "{{ maintenance_windows }}"
+  loop_control:
+    label: "{{ item.name }}"
+  tags:
+    - ansible_timers
+
+- name: Create the maintenance window state directory
+  ansible.builtin.file:
+    path: /var/lib/ansible-quasarlab/maintenance
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  tags:
+    - ansible_timers
+
 - name: Create inventory cache directory
   ansible.builtin.file:
     path: /var/lib/ansible-quasarlab
@@ -150,5 +208,6 @@
   loop:
     - run-proxmox.sh
     - run-security.sh
+    - run-maintenance-window.sh
   tags:
     - ansible_timers

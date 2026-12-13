@@ -1,0 +1,395 @@
+---
+# Run one maintenance window: mute, patch, reboot only if needed, gate, unmute.
+#
+# The windows, their hosts and their schedule are in
+# group_vars/all/maintenance_windows.yml. The design is docs/maintenance-windows.md.
+# scripts/run-maintenance-window.sh runs this on a timer. By hand, from
+# command-center1, as the user who owns ~/.kube/config:
+#
+#   ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=nginx1 --check
+#   ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=nginx1
+#
+# --check reads everything (placement, quorum, gates, pending packages) and
+# changes nothing: no silence, no package, no reboot, no HA maintenance mode.
+#
+# Order:
+#   1. Refuse unless the window exists and, for a Proxmox host, no cluster has
+#      two members running on it.
+#   2. One Alertmanager silence per host and label (instance, node, and the
+#      guest name PveGuestDown uses), lasting the window's length.
+#   3. Patch, then reboot only when the host needs it, one host at a time.
+#      Kubernetes nodes go through playbooks/k8s_rolling_reboot.yml.
+#   4. Gates for every host the window touched, guests of a Proxmox host too.
+#   5. Expire the silences early.
+#
+# If any step fails the run stops there and the silences stay until the window
+# ends, so a broken host is muted for at most the window's length. The runner
+# reports the failure through AnsiblePlaybookFailed, which no silence matches.
+
+- name: Open the maintenance window
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    mw_known: "{{ maintenance_windows | map(attribute='name') | list }}"
+  tasks:
+    - name: Check that the window exists
+      ansible.builtin.assert:
+        that:
+          - maintenance_window is defined
+          - maintenance_window in mw_known
+        fail_msg: "Pass -e maintenance_window=<name>, one of {{ mw_known | join(', ') }}."
+        quiet: true
+
+    - name: Select the window
+      ansible.builtin.set_fact:
+        mw: "{{ maintenance_windows | selectattr('name', 'equalto', maintenance_window) | first }}"
+
+    - name: Select the window's hosts that are in the inventory
+      ansible.builtin.set_fact:
+        mw_hosts: "{{ mw.hosts | select('in', groups['all']) | list }}"
+
+    - name: Say which listed hosts are not in the inventory
+      ansible.builtin.debug:
+        msg: "Not in the inventory, so not patched: {{ mw.hosts | difference(mw_hosts) | join(', ') }}"
+      when: mw.hosts | difference(mw_hosts) | length > 0
+
+    - name: Check that the window has a host to work on
+      ansible.builtin.assert:
+        that: mw_hosts | length > 0
+        fail_msg: "None of {{ mw.hosts | join(', ') }} is in the inventory."
+        quiet: true
+
+    - name: Read the guests running on the Proxmox host
+      ansible.builtin.command: qm list
+      delegate_to: "{{ item }}"
+      loop: "{{ mw_hosts if mw.class == 'proxmox' else [] }}"
+      register: mw_qm_list
+      changed_when: false
+      check_mode: false
+      become: true
+
+    - name: Work out which guests the host reboot takes down
+      ansible.builtin.set_fact:
+        mw_guests: >-
+          {{ mw_qm_list.results | map(attribute='stdout') | map('regex_findall', '(?m)^\s*\d+\s+(\S+)\s+running\s')
+             | flatten | select('in', groups['all']) | list }}
+
+    - name: Refuse while the host runs two members of one cluster
+      ansible.builtin.assert:
+        that: item.value | intersect(mw_guests) | length <= 1
+        fail_msg: >-
+          {{ mw_hosts | join(', ') }} runs {{ item.value | intersect(mw_guests) | join(' and ') }}, two members of
+          {{ item.key }}, so rebooting it would take both down at once. Move one to the other Proxmox host first.
+          Nothing was changed.
+        quiet: true
+      loop: "{{ maintenance_clusters | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    # The window runs on the control node. Rebooting the host it lives on
+    # kills the run halfway, with the host in HA maintenance mode.
+    - name: Refuse while the Proxmox host runs the control node
+      ansible.builtin.assert:
+        that: maintenance_control_node not in mw_guests
+        fail_msg: >-
+          {{ mw_hosts | join(', ') }} runs {{ maintenance_control_node }}, which runs this playbook. Migrate it to
+          the other Proxmox host first. Nothing was changed.
+        quiet: true
+
+    - name: Record what the window touches
+      ansible.builtin.set_fact:
+        mw_affected: "{{ (mw_hosts + mw_guests) | unique }}"
+        mw_run_id: "{{ lookup('ansible.builtin.env', 'MAINTENANCE_RUN_ID') | default('manual', true) }}"
+
+    - name: Put each host in the group for its class
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: "mw_{{ mw.class }}"
+      loop: "{{ mw_hosts }}"
+      changed_when: false
+
+    # Guests of a Proxmox host only get the gates of their own class.
+    - name: Put each guest of the Proxmox host in the group for its gates
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: >-
+          {{ 'mw_gate_k8s' if item in groups['k8s'] | default([])
+             else 'mw_gate_lb' if item in groups['lb'] | default([])
+             else 'mw_gate_pbs' if item in groups['pbs'] | default([])
+             else 'mw_gate_standalone' }}
+      loop: "{{ mw_guests }}"
+      changed_when: false
+
+    - name: Read the clock for the silence
+      ansible.builtin.command: date +%s
+      register: mw_clock
+      changed_when: false
+      check_mode: false
+
+    # Alertmanager ANDs the matchers of one silence, so each label is its own
+    # silence. These are the labels the host alerts carry: instance is the
+    # inventory name for node_exporter targets and host:port for the rest,
+    # node is the Kubernetes node or the Proxmox host, and PveGuestDown names
+    # the guest in name.
+    - name: Build the silences
+      ansible.builtin.set_fact:
+        mw_silences: >-
+          {%- set out = [] -%}
+          {%- for host in mw_affected -%}
+          {%- set _ = out.append([{'name': 'instance', 'value': host ~ '(:[0-9]+)?', 'isRegex': true, 'isEqual': true}]) -%}
+          {%- set _ = out.append([{'name': 'node', 'value': host, 'isRegex': false, 'isEqual': true}]) -%}
+          {%- set _ = out.append([{'name': 'alertname', 'value': 'PveGuestDown', 'isRegex': false, 'isEqual': true},
+                                  {'name': 'name', 'value': host, 'isRegex': false, 'isEqual': true}]) -%}
+          {%- endfor -%}
+          {%- for host in mw_hosts if mw.class == 'proxmox' -%}
+          {%- set _ = out.append([{'name': 'instance', 'value': (hostvars[host].ansible_host | regex_escape) ~ ':[0-9]+',
+                                   'isRegex': true, 'isEqual': true}]) -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Show the window
+      ansible.builtin.debug:
+        msg: >-
+          Window {{ mw.name }} ({{ mw.class }}), run {{ mw_run_id }}: hosts {{ mw_hosts | join(', ') }}
+          {%- if mw_guests %}, guests going down with them {{ mw_guests | join(', ') }}{% endif %}.
+          {{ mw_silences | length }} silences for {{ mw.duration_minutes }} minutes.
+
+    - name: Create the silences
+      ansible.builtin.uri:
+        url: "{{ maintenance_alertmanager_url }}/api/v2/silences"
+        method: POST
+        body_format: json
+        body:
+          matchers: "{{ item }}"
+          startsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(mw_clock.stdout | int, utc=true) }}"
+          endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(mw_clock.stdout | int + mw.duration_minutes * 60, utc=true) }}"
+          createdBy: maintenance-window.yml
+          comment: "Maintenance window {{ mw.name }}, run {{ mw_run_id }}: {{ mw_affected | join(', ') }}"
+        status_code: 200
+        timeout: 15
+      loop: "{{ mw_silences }}"
+      loop_control:
+        label: "{{ item | map(attribute='value') | join(' ') }}"
+      register: mw_created
+      when: not ansible_check_mode
+
+    # Read by run-proxmox.sh and run-security.sh, which leave these hosts out
+    # while the window holds its lock. See scripts/lib/maintenance-window.sh.
+    - name: Tell the other timers which hosts to leave alone
+      ansible.builtin.copy:
+        content: "{{ mw_affected | join('\n') }}\n"
+        dest: "{{ maintenance_state_dir | default('/var/lib/ansible-quasarlab/maintenance') }}/active-hosts"
+        mode: "0644"
+      when:
+        - not ansible_check_mode
+        - lookup('ansible.builtin.env', 'MAINTENANCE_RUN_ID') | length > 0
+
+- name: Patch and reboot standalone, load balancer and PBS hosts
+  hosts: mw_standalone:mw_lb:mw_pbs
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Gate before touching a load balancer
+      ansible.builtin.import_tasks: tasks/maintenance_gates_lb.yml
+      vars:
+        mw_gate_peers_only: true
+      when: inventory_hostname in groups['mw_lb'] | default([])
+
+    - name: Patch the host
+      ansible.builtin.import_tasks: tasks/maintenance_patch.yml
+
+    - name: Reboot the host if it needs it, and wait for SSH
+      ansible.builtin.reboot:
+        msg: "Maintenance window {{ hostvars['localhost'].mw.name }}"
+        reboot_timeout: 900
+      when:
+        - mw_reboot_needed
+        - not ansible_check_mode
+
+    - name: Gate a standalone host
+      ansible.builtin.import_tasks: tasks/maintenance_gates_standalone.yml
+
+    - name: Gate a load balancer
+      ansible.builtin.import_tasks: tasks/maintenance_gates_lb.yml
+      vars:
+        mw_gate_peers_only: false
+      when: inventory_hostname in groups['mw_lb'] | default([])
+
+    - name: Gate a PBS host
+      ansible.builtin.import_tasks: tasks/maintenance_gates_pbs.yml
+      when: inventory_hostname in groups['mw_pbs'] | default([])
+
+# Packages only. The reboot is k8s_rolling_reboot.yml's, imported below, which
+# reboots a node only when it reports reboot-required.
+- name: Patch the Kubernetes nodes, one at a time
+  hosts: mw_k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Patch the node
+      ansible.builtin.import_tasks: tasks/maintenance_patch.yml
+
+- name: Drain, reboot and gate the Kubernetes nodes
+  ansible.builtin.import_playbook: k8s_rolling_reboot.yml
+  when: groups['mw_k8s'] | default([]) | length > 0
+
+- name: Patch and reboot a Proxmox host
+  hosts: mw_proxmox
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  vars:
+    mw_ha_timeout_retries: 60
+  tasks:
+    - name: Gate the cluster before touching the host
+      ansible.builtin.import_tasks: tasks/maintenance_gates_proxmox.yml
+
+    - name: Patch the host
+      ansible.builtin.import_tasks: tasks/maintenance_patch.yml
+
+    # Debian kernels and the unattended-upgrades hook set reboot-required.
+    # A Proxmox kernel is also caught by comparing with the running one.
+    - name: Find the newest installed Proxmox kernel
+      ansible.builtin.shell: |
+        set -o pipefail
+        ls /boot/vmlinuz-*-pve 2>/dev/null | sed 's#^/boot/vmlinuz-##' | sort -V | tail -n 1
+      args:
+        executable: /bin/bash
+      register: mw_newest_kernel
+      changed_when: false
+      check_mode: false
+
+    - name: Read the running kernel
+      ansible.builtin.command: uname -r
+      register: mw_running_kernel
+      changed_when: false
+      check_mode: false
+
+    - name: Decide whether the host reboots
+      ansible.builtin.set_fact:
+        mw_reboot_needed: >-
+          {{ mw_reboot_needed or (mw_newest_kernel.stdout | length > 0
+             and mw_newest_kernel.stdout != mw_running_kernel.stdout) }}
+
+    - name: Say what happens to the host
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: running {{ mw_running_kernel.stdout }}, newest {{ mw_newest_kernel.stdout }},
+          reboot={{ mw_reboot_needed }}. Guests going down with it:
+          {{ hostvars['localhost'].mw_guests | join(', ') or 'none' }}.
+
+    - name: Reboot the host in HA maintenance mode
+      when:
+        - mw_reboot_needed
+        - not ansible_check_mode
+      block:
+        - name: Record the guests running now
+          ansible.builtin.command: qm list
+          register: mw_qm_before
+          changed_when: false
+
+        - name: Put the host in HA maintenance mode
+          ansible.builtin.command: "ha-manager crm-command node-maintenance enable {{ inventory_hostname }}"
+          register: mw_maintenance_on
+          changed_when: true
+
+        # HA guests move to the other host. A guest that cannot move, such as
+        # one with a passed-through device, keeps the run waiting and then
+        # stops it before the reboot.
+        - name: Wait for the HA guests to leave the host
+          ansible.builtin.command: ha-manager status
+          register: mw_ha_status
+          changed_when: false
+          until: >-
+            mw_ha_status.stdout is not search('(?m)^service \S+ \(' ~ inventory_hostname ~ ', (started|migrate|relocate)\)')
+          retries: "{{ mw_ha_timeout_retries }}"
+          delay: 10
+
+        - name: Reboot the host and wait for SSH
+          ansible.builtin.reboot:
+            msg: "Maintenance window {{ hostvars['localhost'].mw.name }}"
+            reboot_timeout: 1200
+
+        - name: Wait for the guests that were running to run again
+          ansible.builtin.command: qm list
+          register: mw_qm_after
+          changed_when: false
+          vars:
+            before: "{{ mw_qm_before.stdout | regex_findall('(?m)^\\s*(\\d+)\\s+\\S+\\s+running\\s') }}"
+            after: "{{ mw_qm_after.stdout | regex_findall('(?m)^\\s*(\\d+)\\s+\\S+\\s+running\\s') }}"
+          until: before | difference(after) | length == 0
+          retries: 60
+          delay: 10
+
+      always:
+        - name: Take the host out of HA maintenance mode
+          ansible.builtin.command: "ha-manager crm-command node-maintenance disable {{ inventory_hostname }}"
+          changed_when: true
+          when: mw_maintenance_on is defined and mw_maintenance_on is succeeded
+
+    - name: Gate the cluster after the host is back
+      ansible.builtin.import_tasks: tasks/maintenance_gates_proxmox.yml
+
+- name: Gate the Kubernetes nodes that ran on the Proxmox host
+  hosts: mw_gate_k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  vars:
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+  tasks:
+    - name: Gate the cluster
+      ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+      vars:
+        k8s_gate_since: 0
+        k8s_gate_retries: 60
+
+- name: Gate the other guests that ran on the Proxmox host
+  hosts: mw_gate_lb:mw_gate_pbs:mw_gate_standalone
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Gate a standalone host
+      ansible.builtin.import_tasks: tasks/maintenance_gates_standalone.yml
+
+    - name: Gate a load balancer
+      ansible.builtin.import_tasks: tasks/maintenance_gates_lb.yml
+      vars:
+        mw_gate_peers_only: false
+      when: inventory_hostname in groups['mw_gate_lb'] | default([])
+
+    - name: Gate a PBS host
+      ansible.builtin.import_tasks: tasks/maintenance_gates_pbs.yml
+      when: inventory_hostname in groups['mw_gate_pbs'] | default([])
+
+- name: Close the maintenance window
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Expire the silences
+      ansible.builtin.uri:
+        url: "{{ maintenance_alertmanager_url }}/api/v2/silence/{{ item.json.silenceID }}"
+        method: DELETE
+        status_code: 200
+        timeout: 15
+      loop: "{{ mw_created.results | default([]) | selectattr('json', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.json.silenceID }}"
+      when: not ansible_check_mode
+
+    - name: Say the window is closed
+      ansible.builtin.debug:
+        msg: "Window {{ mw.name }}, run {{ mw_run_id }}, finished. {{ mw_affected | join(', ') }} passed their gates."

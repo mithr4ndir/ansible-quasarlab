@@ -1,0 +1,20 @@
+[Unit]
+Description=Ansible maintenance window %i (patch, reboot if needed, gates)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ ansible_user }}
+Group={{ ansible_user }}
+# Own ControlPath directory, for the reason given in ansible-security.service:
+# a oneshot's cgroup kill must only ever reap its own ssh masters.
+RuntimeDirectory=ansible-cp-maintenance-%i
+Environment=ANSIBLE_SSH_CONTROL_PATH_DIR=/run/ansible-cp-maintenance-%i
+ExecStart={{ ansible_automation_repo_path }}/scripts/run-maintenance-window.sh %i
+WorkingDirectory={{ ansible_automation_repo_path }}
+Environment=ANSIBLE_CONFIG={{ ansible_automation_repo_path }}/ansible.cfg
+Environment=HOME=/home/{{ ansible_user }}
+# The longest window plus 15 minutes. Each run also stops at its own window's
+# end in practice, because its silences end then.
+TimeoutStartSec={{ (maintenance_windows | map(attribute='duration_minutes') | max) * 60 + 900 }}

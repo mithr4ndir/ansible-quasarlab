@@ -49,7 +49,8 @@ def play_targets() -> set[str]:
         for play in yaml.safe_load(playbook.read_text()):
             if "hosts" in play:
                 targets |= {t.lstrip("!&") for t in re.split(r"[:,]", play["hosts"])}
-    return targets
+    # Groups that playbooks/maintenance-window.yml builds with add_host at run time.
+    return {t for t in targets if not t.startswith("mw_")}
 
 
 def test_every_declared_collection_is_pinned_for_ci_at_or_above_its_floor():

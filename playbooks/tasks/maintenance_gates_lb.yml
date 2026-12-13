@@ -1,0 +1,60 @@
+---
+# Gates for the HAProxy and keepalived pair in front of the Kubernetes API.
+#
+#   mw_gate_peers_only  true before a load balancer is touched: check the
+#                       others, which must carry the VIP while it is down.
+#                       false after: check every load balancer.
+#
+# Read-only, so it also runs in check mode.
+
+# The systemd module without a state only reads the unit.
+- name: Check HAProxy and keepalived on the load balancers
+  ansible.builtin.systemd:
+    name: "{{ item.1 }}"
+  delegate_to: "{{ item.0 }}"
+  loop: >-
+    {{ (groups['lb'] | difference([inventory_hostname]) if mw_gate_peers_only | bool else groups['lb'])
+       | product(['haproxy', 'keepalived']) | list }}
+  loop_control:
+    label: "{{ item.0 }} {{ item.1 }}"
+  register: mw_lb_units
+  changed_when: false
+  check_mode: false
+  until: mw_lb_units.status.ActiveState == 'active'
+  retries: 30
+  delay: 10
+
+- name: Check that exactly one load balancer holds the VIP
+  ansible.builtin.command: ip -4 -o addr show
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['lb'] }}"
+  register: mw_lb_addrs
+  changed_when: false
+  check_mode: false
+
+- name: Gate on the VIP held once
+  ansible.builtin.assert:
+    that: >-
+      mw_lb_addrs.results | map(attribute='stdout') | select('search', ' ' ~ (vip_address | regex_escape) ~ '/')
+      | list | length == 1
+    fail_msg: "The VIP {{ vip_address }} is held by none or by more than one load balancer."
+    quiet: true
+
+- name: Gate on the Kubernetes API answering through the VIP
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+      - "--request-timeout=10s"
+      - "--server=https://{{ vip_address }}:6443"
+      - get
+      - --raw
+      - /readyz
+  delegate_to: localhost
+  become: false
+  register: mw_vip_readyz
+  changed_when: false
+  check_mode: false
+  until: mw_vip_readyz.rc == 0 and mw_vip_readyz.stdout == 'ok'
+  retries: 30
+  delay: 10

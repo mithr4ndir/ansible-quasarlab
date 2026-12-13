@@ -90,6 +90,13 @@ ara_tag_run security
 # Resolve inventory with fallback to cache
 source "${REPO_DIR}/scripts/resolve-inventory.sh"
 
+# Leave out the hosts of a maintenance window that is running now. Read once,
+# so every playbook of this run sees the same set. See lib/maintenance-window.sh.
+# shellcheck source=lib/maintenance-window.sh
+source "${REPO_DIR}/scripts/lib/maintenance-window.sh"
+MAINTENANCE_LIMIT="$(maintenance_limit_args)"
+[[ -n "$MAINTENANCE_LIMIT" ]] && echo "Maintenance window active, running with ${MAINTENANCE_LIMIT}" >> "$LOGFILE"
+
 start_time=$(date +%s)
 exit_code=0
 declare -A playbook_results
@@ -100,7 +107,8 @@ declare -A playbook_total_changed
 for playbook in wazuh.yml crowdsec.yml; do
     echo "=== Running ${playbook} ===" >> "$LOGFILE"
     tmpfile=$(mktemp)
-    ansible-playbook "playbooks/${playbook}" $INVENTORY_ARGS --diff > "$tmpfile" 2>&1
+    # shellcheck disable=SC2086  # INVENTORY_ARGS is a word list by design
+    ansible-playbook "playbooks/${playbook}" $INVENTORY_ARGS ${MAINTENANCE_LIMIT:+"$MAINTENANCE_LIMIT"} --diff > "$tmpfile" 2>&1
     rc=$?
     cat "$tmpfile" >> "$LOGFILE"
     playbook_results["${playbook}"]=$rc

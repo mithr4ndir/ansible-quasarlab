@@ -72,8 +72,11 @@ def test_ordinary_security_updates_still_install() -> None:
     assert not any(is_held(p, entries) for p in ["libc6", "openssl", "dbus"])
 
 
-@pytest.mark.parametrize(("host", "time"), [("nginx1", "03:00"), ("nginx2", "04:00")])
-def test_load_balancers_keep_their_staggered_reboot(host: str, time: str) -> None:
+@pytest.mark.parametrize("host", ["nginx1", "nginx2"])
+def test_load_balancers_no_longer_reboot_themselves(host: str) -> None:
+    # They used to reboot at 03:00 and 04:00. Their reboots now happen in their
+    # own maintenance windows, on different slots (group_vars/all/
+    # maintenance_windows.yml, tests/test_maintenance_windows.py).
     conf = render("lb", host)
-    assert 'Unattended-Upgrade::Automatic-Reboot "true";' in conf
-    assert f'Unattended-Upgrade::Automatic-Reboot-Time "{time}";' in conf
+    assert 'Unattended-Upgrade::Automatic-Reboot "false";' in conf
+    assert "Automatic-Reboot-Time" not in conf

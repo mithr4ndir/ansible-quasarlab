@@ -1,0 +1,23 @@
+---
+# The PBS datastore is mounted and PBS lists it. Backups land on the datastore,
+# so a PBS that boots without the disk accepts nothing. Read-only.
+
+- name: Gate on the datastore mount
+  ansible.builtin.command: "findmnt --noheadings --target {{ pbs_datastore_mount | default('/mnt/datastore/lab') }} --output TARGET"
+  register: mw_pbs_mount
+  changed_when: false
+  check_mode: false
+  until: mw_pbs_mount.stdout | trim == pbs_datastore_mount | default('/mnt/datastore/lab')
+  retries: 30
+  delay: 10
+
+- name: Gate on PBS serving the datastore
+  ansible.builtin.command: proxmox-backup-manager datastore list --output-format json
+  register: mw_pbs_datastores
+  changed_when: false
+  check_mode: false
+  until:
+    - mw_pbs_datastores.rc == 0
+    - pbs_datastore_name | default('lab') in (mw_pbs_datastores.stdout | from_json | map(attribute='name') | list)
+  retries: 30
+  delay: 10
