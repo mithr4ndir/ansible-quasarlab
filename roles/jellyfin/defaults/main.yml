@@ -46,12 +46,6 @@ jellyfin_ffmpeg_path: /usr/lib/jellyfin-ffmpeg/ffmpeg
 jellyfin_enable_segment_deletion: true
 jellyfin_segment_keep_seconds: 720
 
-# Rotated logs above this size are treated as NVRM-spam fallout and dropped.
-jellyfin_oversized_log_bytes: 104857600
-jellyfin_oversized_log_candidates:
-  - /var/log/kern.log.1
-  - /var/log/syslog.1
-
 # Monitoring
 node_exporter_textfile_dir: /var/lib/node_exporter/textfiles
 jellyfin_monitoring_api_key: ""

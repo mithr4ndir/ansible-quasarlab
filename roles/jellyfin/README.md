@@ -50,6 +50,10 @@ hand. To upgrade:
 4. Once the timer has written the new pin, upgrade the packages on the VM while
    nothing is streaming. The role installs with `state: present`, so it never
    upgrades them itself.
+5. Compare `/etc/jellyfin/encoding.xml` with `encoding.xml.j2`. Jellyfin rewrites
+   the file at startup and adds any option the template lacks. The next run then
+   removes it and restarts Jellyfin, and this repeats on every run. Add new
+   options to the template and refresh `tests/fixtures/jellyfin/encoding.xml`.
 
 ## Important Notes
 - **Never copy `migrations.xml`** when upgrading — causes ObjectDisposedException on startup.
