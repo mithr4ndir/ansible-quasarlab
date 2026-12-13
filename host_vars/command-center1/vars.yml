@@ -5,6 +5,12 @@ unattended_upgrades_blacklist:
   - kubectl
   - kubernetes-cni
 
+# The textfile collector directory is owned by ladino here: op quota and
+# killswitch, ansible run and security, herdr, agent command audit, memory
+# sync, etcd maintenance, pfSense versions and the TrueNAS config backup all
+# write as ladino (system units with User=ladino and lingered user units).
+node_exporter_textfile_dir_owner: ladino
+
 # Systemd service monitoring
 node_exporter_systemd_enabled: true
 node_exporter_systemd_units:

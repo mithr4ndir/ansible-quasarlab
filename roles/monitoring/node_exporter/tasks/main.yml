@@ -73,9 +73,10 @@
   ansible.builtin.file:
     path: "{{ node_exporter_textfile_dir }}"
     state: directory
-    owner: root
+    # Not world-writable: see node_exporter_textfile_dir_owner in group_vars/all.
+    owner: "{{ node_exporter_textfile_dir_owner | default('root') }}"
     group: root
-    mode: '1777'
+    mode: "{{ node_exporter_textfile_dir_mode | default('1755') }}"
 
 - name: Create systemd service
   ansible.builtin.template:

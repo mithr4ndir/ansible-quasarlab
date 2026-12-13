@@ -14,7 +14,11 @@
   ansible.builtin.file:
     path: "{{ node_exporter_textfile_dir }}"
     state: directory
-    mode: '0755'
+    # Same owner and mode as the node_exporter role. This said 0755 while that
+    # role said 1777, so each run flipped the mode back and forth.
+    owner: "{{ node_exporter_textfile_dir_owner | default('root') }}"
+    group: root
+    mode: "{{ node_exporter_textfile_dir_mode | default('1755') }}"
 
 - name: Deploy Wazuh Indexer metrics collector
   ansible.builtin.template:
