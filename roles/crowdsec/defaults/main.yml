@@ -4,6 +4,14 @@ crowdsec_image: "crowdsecurity/crowdsec:latest"
 crowdsec_config_dir: /opt/crowdsec/config
 crowdsec_data_dir: /opt/crowdsec/data
 
+# Compose v2 CLI plugin. docker-compose-v2 is Ubuntu's package for hosts on
+# Ubuntu's docker.io, like npm; a host on Docker's own repo needs
+# docker-compose-plugin instead (the two conflict).
+crowdsec_compose_package: docker-compose-v2
+# The project name docker-compose v1 derived from crowdsec_config_dir, kept so
+# the running container is adopted rather than duplicated.
+crowdsec_compose_project: config
+
 npm_log_dir: /opt/npm/data/logs
 npm_docker_network: npm_default
 
