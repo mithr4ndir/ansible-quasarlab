@@ -32,6 +32,23 @@ systemctl status crowdsec-firewall-bouncer
 iptables -S DOCKER-USER   # expect: -A DOCKER-USER -j CROWDSEC_CHAIN
 ```
 
+## Rotating the bouncer key
+The role creates the key itself. It is not in 1Password. On the NPM host:
+
+```bash
+docker exec crowdsec cscli bouncers delete firewall-bouncer
+```
+
+The next `crowdsec.yml` run registers the bouncer again, saves the new key to
+`/opt/crowdsec/config/.bouncer_key` and restarts the bouncer. Do not run
+`cscli bouncers add` by hand: the role skips registration when the name exists
+and would put the old saved key back. Until that run finishes the bouncer cannot
+fetch new bans. Afterwards `docker exec crowdsec cscli bouncers list` should show
+a recent API pull.
+
+Tasks that touch the key, or any line of the bouncer config, must not print their
+output. `tests/test_secret_output_masking.py` enforces that.
+
 ## Safety
 Internal CIDRs are whitelisted before the bouncer is enabled. Verify
 with `docker exec crowdsec cscli parsers list | grep whitelist`.

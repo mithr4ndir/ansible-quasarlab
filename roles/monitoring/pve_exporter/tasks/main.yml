@@ -24,6 +24,7 @@
     src: pve.yml.j2
     dest: /etc/pve_exporter/pve.yml
     mode: '0600'
+  no_log: true  # the diff would print the Proxmox API token
   notify: Restart pve_exporter
 
 - name: Create systemd service

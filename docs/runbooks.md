@@ -136,6 +136,10 @@ systemctl list-timers 'ansible-*'
 # View latest log
 ls -t /var/log/ansible-quasarlab/ansible-*.log | head -1 | xargs cat
 
+# If that is denied, you are not in the adm group. The directory is 0750 and the
+# files 0640, group adm, because a task that prints a secret prints it here.
+# Vector ships these files to Loki and is in adm for the same reason.
+
 # Trigger a manual run
 systemctl start ansible-proxmox.service
 
