@@ -357,7 +357,7 @@ def test_the_way_back_uses_the_return_storage_map():
     ("live", "", ["qm", "migrate", "105", "pve", "--online"]),
 ])
 def test_the_migrate_command(mode, storage, expected):
-    migrate = task(load("maintenance_migrate.yml"), "Migrate {{ mw_mig_name }} to {{ mw_mig_to }}")
+    migrate = task(load("maintenance_migrate.yml"), "Migrate to the other host: {{ mw_mig_name }}")
     vmid = 105 if expected[2] == "105" else 111
     argv = template(migrate["ansible.builtin.command"]["argv"],
                     {"mw_mig_vmid": vmid, "mw_mig_to": "pve", "mw_mig_mode": mode, "mw_mig_storage": storage})
@@ -366,10 +366,10 @@ def test_the_migrate_command(mode, storage, expected):
 
 def test_the_migration_survives_the_control_node_losing_its_session():
     tasks = load("maintenance_migrate.yml")
-    migrate = task(tasks, "Migrate {{ mw_mig_name }} to {{ mw_mig_to }}")
+    migrate = task(tasks, "Migrate to the other host: {{ mw_mig_name }}")
     assert migrate["async"] >= 3600 and migrate["poll"] == 0
     assert migrate["delegate_to"] == "{{ mw_mig_from }}"
-    wait = task(tasks, "Wait for the migration of {{ mw_mig_name }}")
+    wait = task(tasks, "Wait for the migration: {{ mw_mig_name }}")
     assert "ansible.builtin.async_status" in wait and wait["delegate_to"] == "{{ mw_mig_from }}"
     assert wait["retries"] * wait["delay"] >= 3600
 
