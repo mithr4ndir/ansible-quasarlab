@@ -23,6 +23,32 @@
       field_manager: ansible-argocd
       force_conflicts: true
 
+# The upstream HA haproxy Deployment runs 3 replicas with required pod
+# anti-affinity per hostname, and this cluster has exactly 3 nodes. The default
+# 25% rolling update rounds to maxSurge 1 and maxUnavailable 0, so the surge pod
+# can never schedule and no old pod is ever removed: the 3.1.16 rollout on
+# 2026-12-13 stuck that way. Every Argo CD upgrade changes this Deployment
+# (its init container runs the argocd image), so each one would deadlock.
+# Replace one pod at a time instead. Upstream sets only strategy.type, so the
+# install task above never takes these fields back. Run after the install, so a
+# rollout already stuck under the old strategy also resumes.
+- name: Let the haproxy Deployment roll on a cluster with exactly 3 nodes
+  kubernetes.core.k8s:
+    state: patched
+    kind: Deployment
+    api_version: apps/v1
+    name: argocd-redis-ha-haproxy
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      spec:
+        strategy:
+          type: RollingUpdate
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 1
+    kubeconfig: "{{ kubeconfig_path }}"
+
 - name: Patch Argo CD Server service to LoadBalancer
   kubernetes.core.k8s:
     state: patched
