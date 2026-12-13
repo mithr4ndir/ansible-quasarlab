@@ -45,6 +45,16 @@ including failed ones:
 If cron cannot start the script at all, nothing is written. An alert therefore
 needs both a staleness check on the last success and an `absent()` check.
 
+## Server metrics
+
+`prometheus-postgres-exporter` (the Ubuntu package) listens on port 9187. It
+runs as the system user `prometheus` and logs in to the `postgres` database over
+the local socket with peer authentication, so there is no password. The database
+role has only `pg_monitor` and CONNECT on `postgres`.
+
+`--tags postgresql_exporter` applies `pg_hba.conf` and the exporter. It skips the
+tasks that need database passwords and reloads PostgreSQL but does not restart it.
+
 ## Deploying only the backup
 
 `--tags postgresql_backup` applies the mount, script, log file, cron job and log
