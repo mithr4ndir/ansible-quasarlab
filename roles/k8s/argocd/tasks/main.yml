@@ -6,12 +6,22 @@
     state: present
     kubeconfig: "{{ kubeconfig_path }}"
 
+# Server-side apply with force_conflicts is the upgrade method upstream requires
+# from 3.3 on: the ApplicationSet CRD is over 256 KiB from 3.3, too big for the
+# last-applied annotation that client-side apply writes. force_conflicts takes
+# over fields that the earlier kubectl client-side apply (2026-03-15) owns.
+# Fields the manifest does not set, such as the LoadBalancer type patched below,
+# are left alone.
 - name: Install Argo CD HA manifests
   kubernetes.core.k8s:
     state: present
     src: "https://raw.githubusercontent.com/argoproj/argo-cd/{{ argocd_version }}/manifests/ha/install.yaml"
     namespace: "{{ argocd_namespace }}"
     kubeconfig: "{{ kubeconfig_path }}"
+    apply: true
+    server_side_apply:
+      field_manager: ansible-argocd
+      force_conflicts: true
 
 - name: Patch Argo CD Server service to LoadBalancer
   kubernetes.core.k8s:

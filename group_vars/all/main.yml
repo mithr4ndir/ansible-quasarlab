@@ -19,7 +19,7 @@ kube_version: "1.33.11-1.1"
 
 # Argo CD configuration
 argocd_git_repo: "https://github.com/mithr4ndir/k8s-argocd.git"
-argocd_version: "v3.0.23"
+argocd_version: "v3.1.16"
 argocd_namespace: "argocd"
 argocd_server_service_type: "LoadBalancer"
 

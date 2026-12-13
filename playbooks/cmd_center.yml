@@ -6,6 +6,8 @@
     - cmd_center
     - onepassword_cli
     - k8s/cni
-    - k8s/argocd
+    # Tagged so an Argo CD upgrade can run alone: --tags argocd
+    - role: k8s/argocd
+      tags: [argocd]
     - k8s_maintenance
     - op_ratelimit_collector
