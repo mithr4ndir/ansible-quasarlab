@@ -1,0 +1,195 @@
+---
+# Serve etcd metrics on every interface (port 2381) so Prometheus can scrape
+# them (k8s-argocd #244). kubeadm binds them to 127.0.0.1:2381, which nothing
+# off the node can reach, so etcd has never been monitored: leader changes and
+# disk latency were only visible in pod logs.
+#
+# Port 2381 is etcd's metrics-only listener: /metrics, /health, /livez and
+# /readyz, plain HTTP, no keys and no client API. The client API stays on 2379
+# with mutual TLS. node_exporter already serves metrics on the LAN the same way.
+#
+# Changing the static pod manifest makes the kubelet restart that etcd member,
+# so this runs one node at a time behind the same health gates as
+# k8s_rolling_reboot.yml, and waits for the restarted member to be ready and
+# its metrics to answer before moving on. The last play writes the flag into
+# the kubeadm-config ConfigMap, so the next `kubeadm upgrade` regenerates the
+# manifest with it instead of quietly reverting it.
+#
+# Run from command-center1 as the user who owns ~/.kube/config, with the same
+# inventory as k8s_rolling_reboot.yml (docs/runbooks.md). No timer runs it.
+#
+#   ansible-playbook playbooks/k8s_etcd_metrics.yml --check   # gates, shows the edit
+#   ansible-playbook playbooks/k8s_etcd_metrics.yml
+#
+# Merge the k8s-argocd change that turns on the etcd scrape only after this has
+# run: the stock etcdMembersDown alert fires on targets that cannot be scraped.
+
+- name: Serve etcd metrics on every interface, one member at a time
+  hosts: k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  vars:
+    k8s_etcd_metrics_url: "http://0.0.0.0:2381"
+    k8s_etcd_manifest: /etc/kubernetes/manifests/etcd.yaml
+    # Attempts, 10 seconds apart, for each wait after the member restarts.
+    k8s_etcd_metrics_retries: 60
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+
+  tasks:
+    - name: Check that the inventory is complete
+      ansible.builtin.assert:
+        that:
+          - groups['k8s'] | length >= 3
+          - groups['lb'] | length >= 1
+        fail_msg: The k8s or lb group is short, so the gates cannot be trusted. {{ inventory_hostname }} was not touched.
+        quiet: true
+
+    - name: Gate the cluster before touching this member
+      ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+      vars:
+        k8s_gate_since: 0
+        k8s_gate_retries: 3
+
+    - name: Read this member's etcd manifest
+      ansible.builtin.slurp:
+        src: "{{ k8s_etcd_manifest }}"
+      register: k8s_etcd_manifest_raw
+      become: true
+
+    - name: Check the manifest has exactly one metrics flag to change
+      ansible.builtin.assert:
+        that: flags | length == 1
+        fail_msg: >-
+          Expected one --listen-metrics-urls line in {{ k8s_etcd_manifest }}, found {{ flags }}.
+          {{ inventory_hostname }} was not touched.
+        quiet: true
+      vars:
+        flags: "{{ k8s_etcd_manifest_raw.content | b64decode | regex_findall('(?m)^\\s*- --listen-metrics-urls=.*$') }}"
+
+    - name: Record when the edit starts
+      ansible.builtin.command: date +%s
+      register: k8s_etcd_edit_started
+      changed_when: false
+      check_mode: false
+
+    # Copy kept outside the manifests directory on purpose: the kubelet runs
+    # every file in /etc/kubernetes/manifests as a static pod, so a backup there
+    # would start a second etcd on the same data directory.
+    - name: Keep a copy of the manifest outside the manifests directory
+      ansible.builtin.copy:
+        src: "{{ k8s_etcd_manifest }}"
+        dest: /root/etcd.yaml.before-metrics-listen
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+      become: true
+
+    - name: Serve etcd metrics on every interface
+      ansible.builtin.replace:
+        path: "{{ k8s_etcd_manifest }}"
+        regexp: '^(\s*- --listen-metrics-urls=).*$'
+        replace: '\g<1>{{ k8s_etcd_metrics_url }}'
+        backup: false
+      register: k8s_etcd_metrics_edit
+      become: true
+
+    # Columns: ready, started. Only a container started after the edit counts,
+    # because the API server can still show the old one as ready for a while.
+    - name: Wait for the kubelet to restart this etcd member, and for it to be ready
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['--request-timeout=20s', 'get', 'pod', '-n', 'kube-system',
+             'etcd-' ~ inventory_hostname, '--no-headers', '-o', columns] }}
+      delegate_to: localhost
+      register: k8s_etcd_pod
+      changed_when: false
+      vars:
+        columns: custom-columns=READY:.status.containerStatuses[0].ready,STARTED:.status.containerStatuses[0].state.running.startedAt
+        since: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(k8s_etcd_edit_started.stdout | int, utc=true) }}"
+      until:
+        - k8s_etcd_pod.rc == 0
+        - k8s_etcd_pod.stdout.split() | length == 2
+        - k8s_etcd_pod.stdout.split()[0] == 'true'
+        # ISO 8601 UTC timestamps sort as text.
+        - k8s_etcd_pod.stdout.split()[1] >= since
+      retries: "{{ k8s_etcd_metrics_retries | int }}"
+      delay: 10
+      when: k8s_etcd_metrics_edit is changed and not ansible_check_mode
+
+    # From the control node, the way Prometheus will reach it.
+    - name: Check the metrics answer on the node address
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:2381/metrics"
+        return_content: true
+        timeout: 10
+      delegate_to: localhost
+      register: k8s_etcd_metrics_probe
+      until:
+        - k8s_etcd_metrics_probe.status == 200
+        - "'etcd_server_has_leader 1' in k8s_etcd_metrics_probe.content"
+      retries: "{{ k8s_etcd_metrics_retries | int }}"
+      delay: 10
+      when: not ansible_check_mode
+
+    - name: Gate the cluster before the next member
+      ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+      vars:
+        k8s_gate_since: 0
+        k8s_gate_retries: "{{ k8s_etcd_metrics_retries }}"
+
+- name: Keep the flag across kubeadm upgrades
+  hosts: localhost
+  gather_facts: false
+  become: false
+  vars:
+    k8s_etcd_metrics_url: "http://0.0.0.0:2381"
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+    k8s_cluster_config: "{{ k8s_kubeadm_config.stdout | from_yaml }}"
+    # v1beta4 extraArgs is a list of {name, value}; keep every other argument.
+    k8s_etcd_extra_args: >-
+      {{ (k8s_cluster_config.etcd.local.extraArgs | default([])
+          | rejectattr('name', 'equalto', 'listen-metrics-urls') | list)
+         + [{'name': 'listen-metrics-urls', 'value': k8s_etcd_metrics_url}] }}
+    k8s_cluster_config_new: >-
+      {{ k8s_cluster_config | combine({'etcd': {'local': {'extraArgs': k8s_etcd_extra_args}}}, recursive=True) }}
+
+  tasks:
+    - name: Read the ClusterConfiguration kubeadm upgrades from
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['--request-timeout=20s', 'get', 'configmap', '-n', 'kube-system',
+             'kubeadm-config', '-o', 'jsonpath={.data.ClusterConfiguration}'] }}
+      register: k8s_kubeadm_config
+      changed_when: false
+      check_mode: false
+
+    - name: Check it is the format this play writes
+      ansible.builtin.assert:
+        that:
+          - k8s_cluster_config.apiVersion == 'kubeadm.k8s.io/v1beta4'
+          - k8s_cluster_config.etcd.local is defined
+        fail_msg: >-
+          kubeadm-config is {{ k8s_cluster_config.apiVersion | default('unknown') }} or has no local etcd;
+          this play only knows the v1beta4 list form of extraArgs. Nothing was written.
+        quiet: true
+
+    - name: Write the metrics flag into kubeadm-config
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: patched
+        api_version: v1
+        kind: ConfigMap
+        namespace: kube-system
+        name: kubeadm-config
+        definition:
+          data:
+            ClusterConfiguration: "{{ k8s_cluster_config_new | to_nice_yaml(indent=2) }}"
+      when: k8s_cluster_config.etcd.local.extraArgs | default([]) != k8s_etcd_extra_args
