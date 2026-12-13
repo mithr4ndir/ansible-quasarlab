@@ -26,7 +26,7 @@
     # No module runs a benchmark binary. One invocation, output captured, no
     # state left behind, so there is nothing for check mode to do and nothing
     # to call changed.
-    - name: Run llama-bench ({{ llm_backend }}, pp{{ llm_bench_prompt_tokens }} tg{{ llm_bench_gen_tokens }})
+    - name: Run llama-bench ( , pp tg ) {{ llm_backend }} {{ llm_bench_prompt_tokens }} {{ llm_bench_gen_tokens }}
       ansible.builtin.command:
         argv: "{{ llm_bench_argv }}"
       become: true
