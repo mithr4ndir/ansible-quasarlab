@@ -3,7 +3,7 @@
 wazuh.herro.me published the Wazuh dashboard to the internet with no access
 list: 138 external IPs in 21 days, probing known exploit paths. The
 npm_access_log role's two include files now answer 403 to anyone outside the
-LAN and VPN for the hosts in npm_lan_only_hosts, except on the ACME path.
+LAN and VPN for the hosts in npm_access_log_lan_only_hosts, except on the ACME path.
 
 Behaviour was rehearsed separately on openresty 1.25.3.2 (NPM 2.12.3's nginx)
 with a copy of proxy host 8's server block: LAN 200; outside 403 on every path,
@@ -41,11 +41,11 @@ def block(text: str, header: str) -> list[str]:
 
 
 def test_wazuh_dashboard_is_lan_only():
-    assert "wazuh.herro.me" in defaults()["npm_lan_only_hosts"]
+    assert "wazuh.herro.me" in defaults()["npm_access_log_lan_only_hosts"]
 
 
 def test_sources_are_exactly_lan_openvpn_wireguard():
-    assert defaults()["npm_lan_only_sources"] == [
+    assert defaults()["npm_access_log_lan_only_sources"] == [
         "192.168.1.0/24",
         "192.168.2.0/24",
         "192.168.3.0/24",
@@ -54,14 +54,14 @@ def test_sources_are_exactly_lan_openvpn_wireguard():
 
 def test_sources_are_private_networks_only():
     """A public range here would reopen the host to that range."""
-    for src in defaults()["npm_lan_only_sources"]:
+    for src in defaults()["npm_access_log_lan_only_sources"]:
         net = ipaddress.ip_network(src)
         assert net.is_private and net.prefixlen >= 16, src
 
 
 def test_hostnames_are_lowercase():
     """nginx lowercases $host, so an upper-case entry would never match."""
-    for host in defaults()["npm_lan_only_hosts"]:
+    for host in defaults()["npm_access_log_lan_only_hosts"]:
         assert host == host.lower(), host
 
 
@@ -89,7 +89,7 @@ def test_deny_only_lan_only_host_from_outside_and_not_acme():
 
 
 def test_empty_host_list_denies_nothing():
-    text = render("http_top.conf", npm_lan_only_hosts=[])
+    text = render("http_top.conf", npm_access_log_lan_only_hosts=[])
     assert block(text, "map $host $ql_lan_only_host") == ["default 0;"]
 
 

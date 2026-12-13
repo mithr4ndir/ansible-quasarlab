@@ -11,8 +11,8 @@ It writes two files that NPM includes by itself:
 
 The text logs NPM writes are unchanged. CrowdSec parses those.
 
-The same two files also make some proxy hosts LAN-only: `npm_lan_only_hosts`
-answer 403 to any client outside `npm_lan_only_sources` (LAN, OpenVPN,
+The same two files also make some proxy hosts LAN-only: `npm_access_log_lan_only_hosts`
+answer 403 to any client outside `npm_access_log_lan_only_sources` (LAN, OpenVPN,
 WireGuard), except on `/.well-known/acme-challenge/` so certificates still
 renew. This is the code equivalent of an NPM access list, which would otherwise
 live only in NPM's database. `wazuh.herro.me` is the first (issue #243).
