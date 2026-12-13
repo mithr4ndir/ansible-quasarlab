@@ -576,6 +576,71 @@ If the run stops, no further node is touched and the message says whether the
 node is still cordoned. Any cordoned node fails the next run's first gate, so
 once the node is healthy run `kubectl uncordon <node>` before starting again.
 
+### Upgrading Calico
+
+Calico comes from the upstream `manifests/calico.yaml`, applied by
+`roles/k8s/cni` (in `playbooks/cmd_center.yml`, tag `calico`). There is no
+operator and no Argo CD app. The version and the manifest sha256 are pinned in
+`group_vars/all/main.yml`. No timer runs `cmd_center.yml`, so a merge changes
+nothing until the run below.
+
+The role replaces every object (`force: true`) instead of patching or
+server-side applying it. The first install in 2025-07 was a kubectl client-side
+apply, and that field manager still owns the old list entries, so a patch or a
+server-side apply keeps entries the new manifest dropped (in 3.32 the init
+container `mount-bpffs` was renamed `ebpf-bootstrap`; a server-side apply keeps
+both, the old one on the old image).
+
+Order matters: 3.32 is tested on Kubernetes 1.34 to 1.36 and 3.33 on 1.35 to
+1.37, and 3.33 accepts upgrades only from 3.31 or 3.32. So: 3.30 to 3.32 before
+the cluster goes to 1.36, then 3.32 to 3.33 before 1.37.
+
+```bash
+# 1. Gates: 3 nodes Ready, etcd 3/3 healthy, all Argo CD apps Healthy.
+kubectl get nodes
+kubectl -n kube-system get ds calico-node deploy/calico-kube-controllers -o wide
+
+# 2. Verify the pinned manifest and dry-run it on the API server. Expect
+#    "replaced (server dry run)" for every object and one NotFound for any CRD
+#    the new version adds (3.32: clusternetworkpolicies.policy.networking.k8s.io).
+V=$(awk -F'"' '/^calico_version:/{print $2}' group_vars/all/main.yml)
+S=$(awk -F'"' '/^calico_manifest_sha256:/{print $2}' group_vars/all/main.yml)
+curl -sfLo /tmp/calico-$V.yaml \
+  https://raw.githubusercontent.com/projectcalico/calico/$V/manifests/calico.yaml
+echo "$S  /tmp/calico-$V.yaml" | sha256sum -c
+kubectl replace --dry-run=server -f /tmp/calico-$V.yaml
+
+# 3. Take an etcd snapshot (same procedure as before a Kubernetes minor).
+
+# 4. Apply. calico-node rolls one node at a time; the task waits up to 15 min.
+ansible-playbook playbooks/cmd_center.yml --tags calico
+```
+
+Verify:
+
+- `kubectl -n kube-system get ds calico-node -o jsonpath='{.spec.template.spec.initContainers[*].name}'`
+  lists exactly `upgrade-ipam install-cni ebpf-bootstrap`, and every image is
+  the new tag (`quay.io/calico/...` from 3.32 on; it was `docker.io` before).
+- calico-node 3/3 Ready and calico-kube-controllers 1/1 Ready, no restarts
+  after the rollout.
+- On each node `/etc/cni/net.d/10-calico.conflist` has `"cniVersion": "1.0.0"`
+  (it was 0.3.1 in 3.30; containerd 2.2 supports CNI 1.0).
+- A new pod on each node gets an address in 10.244.0.0/16 and reaches a pod on
+  another node and a ClusterIP service.
+- An existing deny NetworkPolicy still blocks (Calico enforces them).
+- All Argo CD apps Healthy, MetalLB LoadBalancer IPs unchanged.
+
+Rollback: set `calico_version` back to the previous tag and its manifest sha256
+(v3.30.2 is `76f763d9d6ae4d3f13552a67cf805883831e5a6a40f1a0cbf3693798d90a0854`)
+and rerun step 4. The replace restores the old objects exactly. A CRD the new
+version added stays behind, empty and harmless. Upstream does not document
+downgrades, so prefer fixing forward once pods have been scheduled on the new
+version for a while.
+
+After 3.32, the `adminnetworkpolicies` and `baselineadminnetworkpolicies` CRDs
+(`policy.networking.k8s.io`) are no longer in the manifest. The replace leaves
+them in place. They held no objects on 2026-12-13; deleting them is optional.
+
 ### Rebooting a Proxmox node
 
 A PVE host reboot is planned maintenance, never a quick fix for a
