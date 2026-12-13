@@ -58,8 +58,9 @@ excepted, 30 minutes apart), the Proxmox hosts never in the same week, no start 
 `scripts/run-maintenance-window.sh <window>`, from `ansible-maintenance@<window>.service`,
 runs `playbooks/maintenance-window.yml -e maintenance_window=<window>`:
 
-1. **Refuse** unless the window exists. For a Proxmox host, read `qm list` and refuse if it
-   runs two members of a cluster or runs command-center1.
+1. **Refuse** unless the window exists. For a Proxmox host, plan the evacuation (below),
+   refuse if it cannot be done safely, then refuse if the guests that stay still include two
+   members of a cluster or command-center1.
 2. **Silence** each host it will touch (guests of a Proxmox host included), one silence per
    label, because Alertmanager ANDs the matchers of a silence:
    - `instance =~ "<host>(:[0-9]+)?"`: node_exporter targets use the inventory name.
@@ -73,9 +74,9 @@ runs `playbooks/maintenance-window.yml -e maintenance_window=<window>`:
    running one. One host at a time.
    - k8s: patch only, then `k8s_rolling_reboot.yml` (gate, cordon, drain, reboot, gate,
      uncordon, `serial: 1`), unchanged from #266.
-   - proxmox: quorum and both nodes online first, then HA maintenance mode on, wait for HA
+   - proxmox: evacuate (below), then quorum and both nodes online, HA maintenance mode on, wait for HA
      guests to leave, reboot, wait for every guest that was running to run again, HA
-     maintenance mode off (always, even on failure).
+     maintenance mode off (always, even on failure), gate, then bring the evacuated guests back.
 4. **Gate** every touched host, guests included:
 
    | Class | Gate |
@@ -93,8 +94,60 @@ broken host stays muted for at most the window's length. The failure itself is r
 the runner writes `ansible_playbook_success{playbook="maintenance-window.yml:<window>"}`,
 which `AnsiblePlaybookFailed` reads and no silence matches.
 
-`--check` runs every read (placement, quorum, gates, pending packages) and changes nothing:
-no silence, no package, no reboot, no HA maintenance mode.
+`--check` runs every read (placement, quorum, gates, pending packages, the evacuation plan)
+and changes nothing: no silence, no package, no reboot, no HA maintenance mode, no migration.
+
+## Evacuating a Proxmox host
+
+A host reboot stops every guest on it. Before patching, the window moves off the host every
+control-plane member beyond the first (in `maintenance_clusters` order) and command-center1,
+and brings them back after the host passes its gates. Planned by
+`playbooks/filter_plugins/mw_evacuation.py`, settings `maintenance_evacuate_*` in
+`group_vars/all/maintenance_windows.yml`.
+
+Order: shut down sheddable guests on the target if memory is short, move command-center1,
+move each control-plane member (`serial: 1`), patch and reboot, then the members back
+(`serial: 1`), command-center1 back, and the shed guests started.
+
+Per control-plane move: gates from `k8s_reboot_gates.yml`, then a soak of
+`maintenance_evacuate_soak_seconds` (300) in which `/readyz` through the VIP must answer
+every 10 seconds without a single miss.
+
+**Live or offline.** pve is an Intel Xeon E5-2678 v3, pve2 an AMD Ryzen 9 5950X, and the VMs
+use cpu type `host`. Proxmox: "Live migrations between Intel and AMD host CPUs have no
+guarantee to work", and QEMU stops a guest whose CPU flags vanish. So a VM moves live only
+between same-vendor hosts, or when its cpu type is in `maintenance_evacuate_cross_vendor_cpu_types`
+and `maintenance_evacuate_cross_vendor_live` is true. Otherwise:
+- a control-plane member moves offline: cordon, SQLite apps off, drain, shut down, migrate,
+  start, gates with the boot-ID proof, uncordon, soak. One etcd member is down for a few
+  minutes, as in a rolling reboot.
+- command-center1 cannot, because shutting it down kills the run: the window refuses.
+
+**Disks.** Disks on `maintenance_evacuate_shared_storages` stay put. Node-local disks move with
+`--with-local-disks --targetstorage`, mapped by `maintenance_evacuate_local_storage_map`, and
+return to the storage they came from. command-center1's 250G root disk is on `nvme_1tb` and
+the k8cluster2/3 etcd disks on `ssd_1`/`ssd_2`, all local to pve2: about 179G and 8G of data
+over the 10G migration network (10.10.12.0/24, shared with iSCSI).
+
+**Memory.** The target must keep `maintenance_evacuate_reserve_gib` (8) free after the moved
+guests arrive, counted at their full memory (balloon is off). If not, guests in
+`maintenance_evacuate_sheddable` (llm1) on the target are shut down for the window, only as
+many as needed; if that is still not enough, the window refuses before changing anything.
+
+**command-center1 moving itself.** The migration runs with `async` on the source Proxmox host
+and is polled from there, so the `qm migrate` process does not depend on the SSH session that
+started it. A live migration keeps the VM running and its TCP connections survive the
+switchover pause. The remaining risk: a poll that lands in the pause and fails after the
+SSH retries stops the run. The migration still finishes on the Proxmox side; the silences
+stay until the window ends, and the operator finishes by hand. Not tested on this cluster yet,
+because it has never been live-migrated across vendors.
+
+**Failure.** A failed move stops the run and says where the VM is, whether the node is
+cordoned and whether SQLite apps were left at 0. Nothing is moved back automatically. If the
+host fails its gates, the moved guests stay running on the other host.
+
+**HA resources** (jellyfin, vm:115) and guests with a passed-through device are refused:
+`qm migrate` on an HA resource hands off to the HA stack and returns before the move ends.
 
 ## Timers and the other runs
 
@@ -116,9 +169,13 @@ no silence, no package, no reboot, no HA maintenance mode.
 
 Checked read-only on 2026-12-13:
 
-- **pve2 window refuses.** pve2 runs k8cluster2 and k8cluster3, and command-center1.
-  Migrate one control-plane node and command-center1 to pve first (terraform-quasarlab and
-  k8s-core's call).
+- **pve2 window refuses on command-center1.** k8cluster3 would move offline, but
+  command-center1 has cpu type `host` and would have to move live from AMD to Intel. Either
+  move it to pve by hand before the window (it stays down a few minutes), or give it a portable
+  cpu type (terraform-quasarlab, cold reboot), test a cross-vendor live migration on a throwaway
+  VM with the same type, and only then set `maintenance_evacuate_cross_vendor_live: true`.
+  With command-center1 out of the way, pve2's plan is: k8cluster3 offline to pve (its etcd disk
+  ssd_2 to SSD1), and back after.
 - **k8s window stops at the placement check** in `k8s_rolling_reboot.yml`, for the same
   reason. Rebooting the guests one at a time is still safe, so the operator can run it by
   hand with `-e k8s_rolling_reboot_ack_shared_host=pve2`, as #266 designed. The timer does

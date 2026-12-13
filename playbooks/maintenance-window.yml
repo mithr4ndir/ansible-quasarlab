@@ -13,12 +13,18 @@
 # changes nothing: no silence, no package, no reboot, no HA maintenance mode.
 #
 # Order:
-#   1. Refuse unless the window exists and, for a Proxmox host, no cluster has
-#      two members running on it.
+#   1. Refuse unless the window exists. For a Proxmox host, plan which guests
+#      move to the other host first (tasks/maintenance_evacuate_plan.yml), and
+#      refuse if that cannot be done safely, or if a guest that stays would
+#      still leave two members of a cluster, or the control node, on the host.
 #   2. One Alertmanager silence per host and label (instance, node, and the
 #      guest name PveGuestDown uses), lasting the window's length.
 #   3. Patch, then reboot only when the host needs it, one host at a time.
 #      Kubernetes nodes go through playbooks/k8s_rolling_reboot.yml.
+#      A Proxmox host is evacuated first: sheddable guests on the target shut
+#      down if memory is short, then the control node, then each control-plane
+#      member beyond the first, one at a time with gates and a soak of the API
+#      through the VIP. After the host passes its gates they all come back.
 #   4. Gates for every host the window touched, guests of a Proxmox host too.
 #   5. Expire the silences early.
 #
@@ -78,6 +84,16 @@
           {{ mw_qm_list.results | map(attribute='stdout') | map('regex_findall', '(?m)^\s*\d+\s+(\S+)\s+running\s')
              | flatten | select('in', groups['all']) | list }}
 
+    - name: Start with an empty evacuation plan
+      ansible.builtin.set_fact:
+        mw_evac: {host: "", target: "", moves: [], shed: [], staying: [], refuse: ""}
+        mw_evac_moved: []
+        mw_evac_shed: []
+
+    - name: Plan which guests leave the Proxmox host
+      ansible.builtin.import_tasks: tasks/maintenance_evacuate_plan.yml
+      when: mw.class == 'proxmox'
+
     - name: Refuse while the host runs two members of one cluster
       ansible.builtin.assert:
         that: item.value | intersect(mw_guests) | length <= 1
@@ -102,7 +118,7 @@
 
     - name: Record what the window touches
       ansible.builtin.set_fact:
-        mw_affected: "{{ (mw_hosts + mw_guests) | unique }}"
+        mw_affected: "{{ (mw_hosts + mw_guests + mw_evac_moved + mw_evac_shed) | unique }}"
         mw_run_id: "{{ lookup('ansible.builtin.env', 'MAINTENANCE_RUN_ID') | default('manual', true) }}"
 
     - name: Put each host in the group for its class
@@ -112,7 +128,9 @@
       loop: "{{ mw_hosts }}"
       changed_when: false
 
-    # Guests of a Proxmox host only get the gates of their own class.
+    # Guests of a Proxmox host only get the gates of their own class. Guests
+    # that moved away or were shut down for the window are gated too: they
+    # came back during it.
     - name: Put each guest of the Proxmox host in the group for its gates
       ansible.builtin.add_host:
         name: "{{ item }}"
@@ -121,7 +139,7 @@
              else 'mw_gate_lb' if item in groups['lb'] | default([])
              else 'mw_gate_pbs' if item in groups['pbs'] | default([])
              else 'mw_gate_standalone' }}
-      loop: "{{ mw_guests }}"
+      loop: "{{ mw_guests + mw_evac_moved + mw_evac_shed }}"
       changed_when: false
 
     - name: Read the clock for the silence
@@ -241,6 +259,56 @@
   ansible.builtin.import_playbook: k8s_rolling_reboot.yml
   when: groups['mw_k8s'] | default([]) | length > 0
 
+# The evacuation, for a Proxmox window whose plan moves something. The plan
+# and every refusal came first, in the open play, before any change.
+- name: Make room on the target, then move the control node
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Shut down the guests that make room on the target
+      ansible.builtin.command: "qm shutdown {{ mw_shed.vmid }} --timeout 300"
+      delegate_to: "{{ mw_evac.target }}"
+      become: true
+      loop: "{{ mw_evac.shed }}"
+      loop_control:
+        loop_var: mw_shed
+        label: "{{ mw_shed.name }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Move the control node off the host
+      ansible.builtin.import_tasks: tasks/maintenance_migrate.yml
+      vars:
+        mw_control_move: "{{ mw_evac.moves | selectattr('name', 'equalto', maintenance_control_node) | first }}"
+        mw_mig_name: "{{ maintenance_control_node }}"
+        mw_mig_vmid: "{{ mw_control_move.vmid }}"
+        mw_mig_from: "{{ mw_evac.host }}"
+        mw_mig_to: "{{ mw_evac.target }}"
+        mw_mig_mode: "{{ mw_control_move.mode }}"
+        mw_mig_storage: "{{ mw_control_move.targetstorage }}"
+      when: maintenance_control_node in mw_evac_moved
+
+- name: Move the control-plane members off the Proxmox host, one at a time
+  hosts: mw_evacuate_k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  vars:
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+    mw_evac: "{{ hostvars['localhost'].mw_evac }}"
+  tasks:
+    - name: Move the node to the other host
+      ansible.builtin.import_tasks: tasks/maintenance_move_k8s.yml
+      vars:
+        mw_move: "{{ mw_evac.moves | selectattr('name', 'equalto', inventory_hostname) | first }}"
+        mw_move_from: "{{ mw_evac.host }}"
+        mw_move_to: "{{ mw_evac.target }}"
+        mw_move_storage: "{{ mw_move.targetstorage }}"
+
 - name: Patch and reboot a Proxmox host
   hosts: mw_proxmox
   serial: 1
@@ -338,6 +406,58 @@
 
     - name: Gate the cluster after the host is back
       ansible.builtin.import_tasks: tasks/maintenance_gates_proxmox.yml
+
+# Back the way they came, once the host has passed its gates. A host that
+# failed its gates stops the run before this, which leaves the moved guests
+# running safely on the other host.
+- name: Bring the control-plane members back, one at a time
+  hosts: mw_evacuate_k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  vars:
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+    mw_evac: "{{ hostvars['localhost'].mw_evac }}"
+  tasks:
+    - name: Move the node back to its host
+      ansible.builtin.import_tasks: tasks/maintenance_move_k8s.yml
+      vars:
+        mw_move: "{{ mw_evac.moves | selectattr('name', 'equalto', inventory_hostname) | first }}"
+        mw_move_from: "{{ mw_evac.target }}"
+        mw_move_to: "{{ mw_evac.host }}"
+        mw_move_storage: "{{ mw_move.return_targetstorage }}"
+
+- name: Bring the control node back and start the guests shut down for room
+  hosts: localhost
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Move the control node back to its host
+      ansible.builtin.import_tasks: tasks/maintenance_migrate.yml
+      vars:
+        mw_control_move: "{{ mw_evac.moves | selectattr('name', 'equalto', maintenance_control_node) | first }}"
+        mw_mig_name: "{{ maintenance_control_node }}"
+        mw_mig_vmid: "{{ mw_control_move.vmid }}"
+        mw_mig_from: "{{ mw_evac.target }}"
+        mw_mig_to: "{{ mw_evac.host }}"
+        mw_mig_mode: "{{ mw_control_move.mode }}"
+        mw_mig_storage: "{{ mw_control_move.return_targetstorage }}"
+      when: maintenance_control_node in mw_evac_moved
+
+    # Only now: they were shut down to free the memory the moved guests used.
+    - name: Start the guests that were shut down for room
+      ansible.builtin.command: "qm start {{ mw_shed.vmid }}"
+      delegate_to: "{{ mw_evac.target }}"
+      become: true
+      loop: "{{ mw_evac.shed }}"
+      loop_control:
+        loop_var: mw_shed
+        label: "{{ mw_shed.name }}"
+      changed_when: true
+      when: not ansible_check_mode
 
 - name: Gate the Kubernetes nodes that ran on the Proxmox host
   hosts: mw_gate_k8s

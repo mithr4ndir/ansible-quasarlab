@@ -1,0 +1,86 @@
+---
+# Move one VM between the Proxmox hosts. Imported by the evacuate and return
+# plays of maintenance-window.yml. Inputs:
+#
+#   mw_mig_name     guest name, for messages
+#   mw_mig_vmid     VMID
+#   mw_mig_from     Proxmox host it runs on now
+#   mw_mig_to       Proxmox host it moves to
+#   mw_mig_mode     live     qm migrate --online, the guest keeps running
+#                   offline  the guest is shut down here and started on mw_mig_to
+#   mw_mig_storage  qm migrate --targetstorage map for its node-local disks,
+#                   "" when every disk is on shared storage
+#
+# The caller drains a Kubernetes node first; this file only moves the VM.
+#
+# qm, not community.proxmox.proxmox_kvm: that module needs an API token, which
+# is a 1Password read per run, and every other step here runs qm over SSH.
+#
+# The migration runs with async on mw_mig_from and is polled from there. The
+# qm process is detached from the SSH session that started it, so a dropped
+# connection does not abort it. That matters when the guest is
+# command-center1, which runs this playbook: a live migration keeps it running
+# and its TCP sessions survive the switchover pause, but if a poll lands in
+# that pause and fails, the migration still finishes on the Proxmox side and
+# only the run stops.
+#
+# Every step changes something, so all of it is skipped in check mode.
+
+- name: Shut down {{ mw_mig_name }} for an offline move
+  ansible.builtin.command: "qm shutdown {{ mw_mig_vmid }} --timeout 300"
+  delegate_to: "{{ mw_mig_from }}"
+  become: true
+  changed_when: true
+  when:
+    - mw_mig_mode == 'offline'
+    - not ansible_check_mode
+
+- name: Migrate {{ mw_mig_name }} to {{ mw_mig_to }}
+  ansible.builtin.command:
+    argv: >-
+      {{ ['qm', 'migrate', mw_mig_vmid | string, mw_mig_to]
+         + (['--online'] if mw_mig_mode == 'live' else [])
+         + (['--with-local-disks', '--targetstorage', mw_mig_storage] if mw_mig_storage | length > 0 else []) }}
+  delegate_to: "{{ mw_mig_from }}"
+  become: true
+  async: 3600
+  poll: 0
+  register: mw_mig_job
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Wait for the migration of {{ mw_mig_name }}
+  ansible.builtin.async_status:
+    jid: "{{ mw_mig_job.ansible_job_id }}"
+  delegate_to: "{{ mw_mig_from }}"
+  become: true
+  register: mw_mig_result
+  until: mw_mig_result.finished
+  retries: 360
+  delay: 10
+  when: not ansible_check_mode
+
+- name: Start {{ mw_mig_name }} on {{ mw_mig_to }}
+  ansible.builtin.command: "qm start {{ mw_mig_vmid }}"
+  delegate_to: "{{ mw_mig_to }}"
+  become: true
+  changed_when: true
+  when:
+    - mw_mig_mode == 'offline'
+    - not ansible_check_mode
+
+- name: Check that {{ mw_mig_name }} runs on {{ mw_mig_to }}
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  delegate_to: "{{ mw_mig_to }}"
+  become: true
+  register: mw_mig_where
+  changed_when: false
+  vars:
+    here: "{{ mw_mig_where.stdout | from_json | selectattr('vmid', 'equalto', mw_mig_vmid | int) | first }}"
+  until:
+    - mw_mig_where.rc == 0
+    - here.node == mw_mig_to
+    - here.status == 'running'
+  retries: 30
+  delay: 10
+  when: not ansible_check_mode

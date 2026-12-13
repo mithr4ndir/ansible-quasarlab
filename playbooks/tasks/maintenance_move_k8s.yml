@@ -1,0 +1,135 @@
+---
+# Move one control-plane node between the Proxmox hosts and prove the cluster
+# took it. Imported by the evacuate and return plays of maintenance-window.yml,
+# which run on the Kubernetes node itself (inventory_hostname), serial: 1.
+# Inputs:
+#
+#   mw_move          the node's entry in mw_evac.moves
+#   mw_move_from     Proxmox host it runs on now
+#   mw_move_to       Proxmox host it moves to
+#   mw_move_storage  --targetstorage map for this direction
+#
+# An offline move stops the node, so it is treated as a reboot by
+# k8s_rolling_reboot.yml: cordon, SQLite apps off the node, drain, then after
+# the start the same gates with the same boot-ID proof, then uncordon. A live
+# move keeps the node running and only needs the gates.
+#
+# Then the soak: the API must answer through the VIP every 10 seconds for
+# maintenance_evacuate_soak_seconds without a single miss, before the next
+# control-plane node or the host reboot is touched.
+#
+# kubectl through the VIP, as in k8s_rolling_reboot.yml, which this follows.
+# Skipped whole in check mode; the plan was already shown.
+
+- name: Move the node and gate the cluster
+  when: not ansible_check_mode
+  block:
+    - name: Cordon the node before an offline move
+      ansible.builtin.command:
+        argv: "{{ k8s_kubectl + ['cordon', inventory_hostname] }}"
+      delegate_to: localhost
+      register: mw_move_cordon
+      changed_when: true
+      when: mw_move.mode == 'offline'
+
+    # SQLite apps on NFS go to 0 before the drain, so an eviction cannot run
+    # two copies on one database file (issue #293).
+    - name: Stop the SQLite apps on this node
+      ansible.builtin.import_tasks: k8s_sqlite_apps_stop.yml
+      when: mw_move.mode == 'offline'
+
+    - name: Drain the node before an offline move
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['drain', inventory_hostname, '--ignore-daemonsets', '--delete-emptydir-data',
+             '--timeout=600s'] }}
+      delegate_to: localhost
+      changed_when: true
+      when: mw_move.mode == 'offline'
+
+    - name: Start the SQLite apps on another node
+      ansible.builtin.import_tasks: k8s_sqlite_apps_start.yml
+      when:
+        - mw_move.mode == 'offline'
+        - k8s_sqlite_stopped | default({}) | length > 0
+
+    - name: Record when the move starts
+      ansible.builtin.command: date +%s
+      delegate_to: localhost
+      register: mw_move_started
+      changed_when: false
+
+    - name: Move the VM
+      ansible.builtin.import_tasks: maintenance_migrate.yml
+      vars:
+        mw_mig_name: "{{ inventory_hostname }}"
+        mw_mig_vmid: "{{ mw_move.vmid }}"
+        mw_mig_from: "{{ mw_move_from }}"
+        mw_mig_to: "{{ mw_move_to }}"
+        mw_mig_mode: "{{ mw_move.mode }}"
+        mw_mig_storage: "{{ mw_move_storage }}"
+
+    - name: Gate the cluster after the move
+      ansible.builtin.import_tasks: k8s_reboot_gates.yml
+      vars:
+        # A live move keeps the old etcd and apiserver, so any age will do.
+        k8s_gate_since: "{{ mw_move_started.stdout if mw_move.mode == 'offline' else 0 }}"
+        k8s_gate_retries: 60
+        k8s_gate_cordoned: "{{ [inventory_hostname] if mw_move.mode == 'offline' else [] }}"
+
+    - name: Uncordon the node after an offline move
+      ansible.builtin.command:
+        argv: "{{ k8s_kubectl + ['uncordon', inventory_hostname] }}"
+      delegate_to: localhost
+      changed_when: true
+      when: mw_move.mode == 'offline'
+
+    # A loop with a pause rather than until/retries: until stops at the first
+    # success, and a soak has to see every probe succeed. A miss fails the task
+    # at once, so a flapping API stops the run within 10 seconds.
+    - name: Soak the Kubernetes API through the VIP
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ kubeconfig_path }}"
+          - "--request-timeout=5s"
+          - "--server=https://{{ vip_address }}:6443"
+          - get
+          - --raw
+          - /readyz
+      delegate_to: localhost
+      register: mw_move_soak
+      changed_when: false
+      failed_when: mw_move_soak.rc != 0 or mw_move_soak.stdout != 'ok'
+      loop: "{{ range(0, (maintenance_evacuate_soak_seconds | int) // 10) | list }}"
+      loop_control:
+        loop_var: mw_soak_probe
+        pause: 10
+        label: "probe {{ mw_soak_probe + 1 }}"
+
+  rescue:
+    - name: Read where the node's VM is after a failure
+      ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+      delegate_to: "{{ mw_move_from }}"
+      become: true
+      register: mw_move_where
+      changed_when: false
+      failed_when: false
+
+    # Nothing is moved back automatically: a failure halfway through a move is
+    # exactly when a second move is least likely to be safe.
+    - name: Stop the run and say what state the node is in
+      ansible.builtin.fail:
+        msg: >-
+          {% set vm = (mw_move_where.stdout | default('[]', true) | from_json
+                       | selectattr('vmid', 'equalto', mw_move.vmid) | list + [{}]) | first %}
+          Stopped at "{{ ansible_failed_task.name }}" moving {{ inventory_hostname }} (vm {{ mw_move.vmid }},
+          {{ mw_move.mode }}) from {{ mw_move_from }} to {{ mw_move_to }}. Its VM is now
+          {{ vm.status | default('unknown') }} on {{ vm.node | default('unknown') }}. Nothing was moved back and no
+          further guest or host will be touched.
+          {% if mw_move_cordon is succeeded %}{{ inventory_hostname }} IS LEFT CORDONED: once it and etcd are healthy,
+          kubectl uncordon {{ inventory_hostname }}.{% endif %}
+          {% set stopped = k8s_sqlite_stopped | default({}) %}{% if stopped and not k8s_sqlite_quiesced | default(false) | bool %}
+          SQLite apps {{ stopped.keys() | sort | join(', ') }} were scaled to 0 and are LEFT AT 0: scale each back with
+          kubectl scale once no pod of theirs is left, never rollout restart.{% endif %}
+          The silences stay until the window ends.
