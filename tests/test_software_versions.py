@@ -80,21 +80,36 @@ def test_removed_package_with_config_files_is_not_installed():
     packages = sv.parse_dpkg(text)
     assert "wazuh-agent" not in packages
     software = {s.software: s.version for s in sv.dpkg_series(packages)}
-    assert software == {"wazuh-manager": "4.14.11", "wazuh-indexer": "4.14.11", "wazuh-dashboard": "4.14.11"}
+    assert software == {
+        "wazuh-manager": "4.14.11",
+        "wazuh-indexer": "4.14.11",
+        "wazuh-dashboard": "4.14.11",
+        "vector": "0.56.0",
+    }
 
 
+# These fixtures were captured on the morning of 2026-12-13, when every host
+# ran vector 0.56.0. The first version of the collector missed vector
+# entirely, which is the gap the second version closes.
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
-        ("pve", {"proxmox-ve": "8.4.0", "wazuh-agent": "4.14.11"}),
-        ("pbs1", {"wazuh-agent": "4.14.11"}),
-        ("nginx1", {"haproxy": "2.8.30", "keepalived": "2.2.8", "wazuh-agent": "4.14.11"}),
+        ("pve", {"proxmox-ve": "8.4.0", "wazuh-agent": "4.14.11", "vector": "0.56.0", "freenas-proxmox": "2.4.0"}),
+        ("pbs1", {"wazuh-agent": "4.14.11", "vector": "0.56.0"}),
+        ("nginx1", {"haproxy": "2.8.30", "keepalived": "2.2.8", "wazuh-agent": "4.14.11", "vector": "0.56.0"}),
         (
             "k8cluster1",
-            {"kubeadm": "1.34.13", "kubelet": "1.34.13", "kubectl": "1.34.13", "containerd": "2.2.1", "wazuh-agent": "4.14.11"},
+            {
+                "kubeadm": "1.34.13",
+                "kubelet": "1.34.13",
+                "kubectl": "1.34.13",
+                "containerd": "2.2.1",
+                "wazuh-agent": "4.14.11",
+                "vector": "0.56.0",
+            },
         ),
-        ("jellyfin", {"jellyfin-server": "12.4+ubu2404", "containerd": "2.4.3", "wazuh-agent": "4.14.11"}),
-        ("postgresql", {"wazuh-agent": "4.14.11"}),
+        ("jellyfin", {"jellyfin-server": "12.4+ubu2404", "containerd": "2.4.3", "wazuh-agent": "4.14.11", "vector": "0.56.0"}),
+        ("postgresql", {"wazuh-agent": "4.14.11", "vector": "0.56.0"}),
     ],
 )
 def test_dpkg_series_per_host(host, expected):
@@ -113,6 +128,109 @@ def test_postgresql_package_fallback_picks_newest_major():
     assert sv.postgresql_package_version({"postgresql-15": "15.9-1", "postgresql-16": "16.4-1"}) == "16.4"
     assert sv.postgresql_package_version({"postgresql-common": "262"}) is None
     assert sv.postgresql_package_version(dpkg("nginx1")) is None
+
+
+# --- vector, loki, alertmanager and apt holds (four-field dpkg output) -------
+# *-dpkg-want.tsv: `dpkg-query -W -f DPKG_FORMAT` captured on the evening of
+# 2026-12-13, after vector was repinned to 0.61.0-1 (#297).
+
+
+def want(host: str) -> str:
+    return fx(f"{host}-dpkg-want.tsv")
+
+
+def test_collector_asks_dpkg_for_the_hold_state():
+    assert sv.DPKG_FORMAT == "${Package}\t${Version}\t${db:Status-Status}\t${db:Status-Want}\n"
+
+
+@pytest.mark.parametrize("host", ["pve", "k8cluster1", "nginx1"])
+def test_vector_is_reported_on_every_captured_host(host):
+    software = {s.software: s.version for s in sv.dpkg_series(sv.parse_dpkg(want(host)))}
+    assert software["vector"] == "0.61.0"
+
+
+def test_old_three_field_output_still_parses():
+    assert sv.parse_dpkg(fx("nginx1-dpkg.tsv"))["vector"] == "0.56.0-1"
+    assert sv.parse_dpkg_held(fx("nginx1-dpkg.tsv")) == set()
+
+
+@pytest.mark.parametrize(
+    ("host", "held"),
+    [
+        ("pve", {"freenas-proxmox"}),
+        ("k8cluster1", {"kubeadm", "kubectl", "kubelet"}),
+        ("nginx1", set()),
+    ],
+)
+def test_held_packages_match_apt_mark_showhold(host, held):
+    # `apt-mark showhold` on each host printed exactly these that evening.
+    assert sv.parse_dpkg_held(want(host)) == held
+
+
+def test_held_metric_per_host():
+    k8s = want("k8cluster1")
+    assert sv.dpkg_held(sv.parse_dpkg(k8s), sv.parse_dpkg_held(k8s)) == {
+        "kubeadm": 1,
+        "kubelet": 1,
+        "kubectl": 1,
+        "containerd": 0,
+        "wazuh-agent": 0,
+        "vector": 0,
+    }
+    pve = want("pve")
+    held = sv.dpkg_held(sv.parse_dpkg(pve), sv.parse_dpkg_held(pve))
+    assert held["freenas-proxmox"] == 1
+    # vector is pinned by an apt preference (roles/monitoring/vector), not held.
+    assert held["vector"] == 0
+
+
+def test_a_held_but_removed_package_is_neither_installed_nor_held():
+    text = "vector\t0.61.0-1\tconfig-files\thold\nkubelet\t1.35.12-1.1\tinstalled\thold\n"
+    packages = sv.parse_dpkg(text)
+    assert packages == {"kubelet": "1.35.12-1.1"}
+    assert sv.dpkg_held(packages, sv.parse_dpkg_held(text)) == {"kubelet": 1}
+
+
+@pytest.mark.parametrize(
+    ("package", "software"),
+    [("loki", "loki"), ("prometheus-alertmanager", "alertmanager"), ("alertmanager", "alertmanager")],
+)
+def test_loki_and_alertmanager_host_packages(package, software):
+    # Neither runs as a host package in this lab today (both are in the
+    # cluster); a host that installs one reports it without a code change.
+    text = f"{package}\t1.2.3-1\tinstalled\tinstall\n"
+    assert sv.dpkg_series(sv.parse_dpkg(text)) == [sv.Series(software, "1.2.3")]
+
+
+def test_held_series_render():
+    text = sv.render([sv.Series("kubelet", "1.35.12")], 1, held={"kubelet": 1, "vector": 0, "Bad": 1, "x": 2})
+    _assert_valid_exposition(text)
+    samples = [line for line in text.splitlines() if line.startswith("lab_software_held")]
+    assert samples == ['lab_software_held{software="kubelet"} 1', 'lab_software_held{software="vector"} 0']
+    assert f"# HELP {sv.HELD_METRIC} {sv.HELP[sv.HELD_METRIC]}" in text
+
+
+def test_no_held_family_without_dpkg():
+    assert "lab_software_held" not in sv.render([sv.Series("truenas", "24.10.2.4")], 1, held={})
+
+
+def test_main_writes_the_held_series(monkeypatch, tmp_path):
+    k8s = want("k8cluster1")
+    monkeypatch.setattr(sv, "run", lambda argv, merge_stderr=False: k8s if argv[0] == "dpkg-query" else None)
+    monkeypatch.setattr(sv.shutil, "which", lambda name: None)
+    monkeypatch.setattr(sv, "read_file", lambda path: None)
+    out = tmp_path / "v.prom"
+    assert sv.main(["--output", str(out)]) == 0
+    text = out.read_text()
+    assert 'lab_software_version{software="vector",version="0.61.0"} 1' in text
+    assert 'lab_software_held{software="kubelet"} 1' in text
+    assert 'lab_software_held{software="vector"} 0' in text
+
+
+def test_held_does_not_touch_the_version_label_set():
+    # The dashboard is built on lab_software_version{software, version[, image]}.
+    text = sv.render([sv.Series("vector", "0.61.0")], 1, held={"vector": 0})
+    assert 'lab_software_version{software="vector",version="0.61.0"} 1' in text
 
 
 # ---------------------------------------------------------------------------
