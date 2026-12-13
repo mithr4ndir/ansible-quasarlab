@@ -60,3 +60,24 @@ def test_role_can_run_alone_with_its_tag():
     ]
     assert len(entries) == 1
     assert "argocd" in entries[0].get("tags", [])
+
+
+def test_haproxy_rolls_without_a_surge_pod_after_the_install():
+    # 3 haproxy replicas, required anti-affinity per hostname, 3 nodes: a surge
+    # pod can never schedule, and with the default 25% strategy maxUnavailable
+    # rounds to 0, so the 3.1.16 rollout deadlocked on 2026-12-13.
+    tasks = yaml.safe_load(TASKS.read_text())
+    names = [t.get("name") for t in tasks]
+    matches = [
+        (i, t["kubernetes.core.k8s"]) for i, t in enumerate(tasks)
+        if (t.get("kubernetes.core.k8s") or {}).get("name") == "argocd-redis-ha-haproxy"
+    ]
+    assert len(matches) == 1, "expected exactly one haproxy strategy task"
+    index, args = matches[0]
+    assert index > names.index("Install Argo CD HA manifests"), (
+        "must run after the install so a rollout already stuck also resumes"
+    )
+    assert args["kind"] == "Deployment"
+    rolling = args["definition"]["spec"]["strategy"]["rollingUpdate"]
+    assert rolling["maxSurge"] == 0
+    assert rolling["maxUnavailable"] == 1
