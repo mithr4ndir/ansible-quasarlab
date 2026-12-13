@@ -359,7 +359,11 @@ sinks:
 {% if vector_crowdsec_metrics_endpoints %}
 
   # The agent and the bouncer are scraped here and served as one target. If one
-  # stops, its series disappear after flush_period_secs (60 by default).
+  # stops, its series do NOT disappear: Vector keeps serving the last scraped
+  # values, and flush_period_secs does not change that (tested with Vector
+  # 0.56 on 2026-12-13: unchanged 9 minutes after the endpoint went away, at 60
+  # and at 30). `up` stays 1 as well. Alert on counters that stop moving, never
+  # on absence or up: see crowdsec-alerts in k8s-argocd.
   crowdsec_exporter:
     type: prometheus_exporter
     inputs:
