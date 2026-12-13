@@ -3,8 +3,8 @@
 #
 # Applies all pending apt updates (security + regular + Proxmox repo)
 # across the fleet WITHOUT rebooting. New kernels and libraries stage
-# until the next reboot, which is handled by the unattended_upgrades
-# 03:00 window or a manual maintenance window. This complements the
+# until the next reboot, which happens in the host's maintenance window
+# (playbooks/maintenance-window.yml, docs/maintenance-windows.md). This complements the
 # unattended_upgrades role, which only covers Debian-origin packages and
 # leaves Proxmox-repo packages (kernel, pve-manager) to accumulate.
 #

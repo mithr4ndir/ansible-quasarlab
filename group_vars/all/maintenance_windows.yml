@@ -1,0 +1,98 @@
+---
+# Weekly maintenance windows. Design and reasoning: docs/maintenance-windows.md.
+#
+# Each window patches its hosts, reboots a host only if it needs it, and mutes
+# that host's alerts with an Alertmanager silence for the window's length.
+# playbooks/maintenance-window.yml runs one window, chosen with
+# -e maintenance_window=<name>. scripts/run-maintenance-window.sh runs it on a
+# timer that roles/cmd_center installs, one timer per window.
+#
+# Times are UTC. on_calendar is a systemd OnCalendar expression.
+#
+# Rules, enforced by tests/test_maintenance_windows.py:
+#   - no two members of one cluster (maintenance_clusters) in the same window
+#   - no two windows overlap in time, ever
+#   - a window is no longer than its timer's TimeoutStartSec, and the silence
+#     lasts exactly as long as the window
+#
+# class decides how a host is rebooted and which gates it must pass:
+#   standalone  patch, reboot if needed, wait for SSH, one host at a time
+#   k8s         patch, then playbooks/k8s_rolling_reboot.yml: gate, drain,
+#               reboot, gate, uncordon, one node at a time
+#   lb          as standalone, then HAProxy and keepalived running and the
+#               Kubernetes API answering through the VIP
+#   pbs         as standalone, then the datastore mounted and PBS serving
+#   proxmox     a host reboot stops every guest on it, so the window is also a
+#               window for those guests. Refuses to start if the host runs two
+#               members of any cluster. HA maintenance mode on, reboot,
+#               quorum and guests back, maintenance mode off.
+#
+# Not in any window, on purpose:
+#   command-center1  runs these timers. Reboot it by hand.
+#   truenas          a NAS reboot stops every NFS and iSCSI client in the lab.
+
+maintenance_alertmanager_url: http://192.168.1.233:9093
+
+# Runs the windows. A Proxmox window refuses to start while its host runs it.
+maintenance_control_node: command-center1
+
+# Timers are installed by roles/cmd_center but stay disabled until this is
+# true. The first run of every window is for the operator to start by hand.
+maintenance_windows_timers_enabled: false
+
+maintenance_clusters:
+  k8s_control_plane: [k8cluster1, k8cluster2, k8cluster3]
+  haproxy: [nginx1, nginx2]
+  pbs: [pbs1, pbs2]
+  proxmox: [pve, pve2]
+
+maintenance_windows:
+  - name: standalone
+    class: standalone
+    on_calendar: "Tue *-*-* 11:30:00 UTC"
+    duration_minutes: 150
+    hosts: [authentik, jellyfin, llm1, musicbot, npm, postgresql, timescaleDB, uptime-kuma, wazuh]
+
+  - name: k8s
+    class: k8s
+    on_calendar: "Wed *-*-* 11:30:00 UTC"
+    duration_minutes: 120
+    hosts: [k8cluster1, k8cluster2, k8cluster3]
+
+  - name: nginx1
+    class: lb
+    on_calendar: "Thu *-*-* 11:30:00 UTC"
+    duration_minutes: 60
+    hosts: [nginx1]
+
+  - name: nginx2
+    class: lb
+    on_calendar: "Thu *-*-* 13:00:00 UTC"
+    duration_minutes: 60
+    hosts: [nginx2]
+
+  - name: pbs1
+    class: pbs
+    on_calendar: "Fri *-*-* 11:30:00 UTC"
+    duration_minutes: 60
+    hosts: [pbs1]
+
+  - name: pbs2
+    class: pbs
+    on_calendar: "Sat *-*-* 11:30:00 UTC"
+    duration_minutes: 60
+    hosts: [pbs2]
+
+  # Monthly, not weekly: a host reboot restarts every guest on it. First and
+  # third Sunday, so the two hosts are never patched in the same week.
+  - name: pve
+    class: proxmox
+    on_calendar: "Sun *-*-01..07 11:30:00 UTC"
+    duration_minutes: 120
+    hosts: [pve]
+
+  - name: pve2
+    class: proxmox
+    on_calendar: "Sun *-*-15..21 11:30:00 UTC"
+    duration_minutes: 120
+    hosts: [pve2]

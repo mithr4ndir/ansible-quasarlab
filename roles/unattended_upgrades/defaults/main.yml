@@ -43,8 +43,15 @@ unattended_upgrades_blacklist: []
 # Auto-remove unused dependencies after update
 unattended_upgrades_autoremove: true
 
-# Auto-reboot when required after updates
-unattended_upgrades_auto_reboot: true
+# Never reboot from unattended-upgrades. Packages still install every day, and
+# a host that needs a reboot gets it in its maintenance window, with its alerts
+# silenced and the other members of its cluster up (group_vars/all/
+# maintenance_windows.yml, docs/maintenance-windows.md). Until 2026-12-13 this
+# was true at 03:00 everywhere, so every host that needed a reboot went down at
+# the same minute, and Alertmanager muted the whole catch-all route for half an
+# hour to hide it.
+unattended_upgrades_auto_reboot: false
+# Only read when a host sets unattended_upgrades_auto_reboot: true.
 unattended_upgrades_reboot_time: "03:00"
 
 # Email notifications (disabled by default)
