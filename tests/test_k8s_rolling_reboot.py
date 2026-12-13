@@ -330,7 +330,9 @@ def test_sequence():
     assert names.index("Gate the cluster before touching this node") < names.index(BLOCK["name"])
     assert [t["name"] for t in BLOCK["block"]] == [
         "Cordon the node",
+        "Stop the SQLite apps on this node",
         "Drain the node",
+        "Start the SQLite apps on another node",
         "Record when the reboot starts",
         "Reboot the node and wait for SSH",
         "Gate the cluster after the reboot",
@@ -382,7 +384,7 @@ def test_kubectl_runs_on_the_control_node():
 
 @pytest.mark.parametrize("cordoned", [True, False])
 def test_failure_message_says_whether_the_node_is_left_cordoned(cordoned):
-    item = BLOCK["rescue"][0]
+    item = BLOCK["rescue"][-1]
     text = render(
         item["ansible.builtin.fail"]["msg"],
         item,

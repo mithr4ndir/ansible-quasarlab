@@ -1,0 +1,158 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "metadata": {
+    "name": "bazarr-5f8c5c96fc-2q6cs",
+    "labels": {
+     "app.kubernetes.io/name": "bazarr",
+     "pod-template-hash": "5f8c5c96fc"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "bazarr-5f8c5c96fc"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster3"
+   }
+  },
+  {
+   "metadata": {
+    "name": "jellyseerr-6b9b5d4b9c-zzd7t",
+    "labels": {
+     "app.kubernetes.io/name": "jellyseerr",
+     "pod-template-hash": "6b9b5d4b9c"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "jellyseerr-6b9b5d4b9c"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster3"
+   }
+  },
+  {
+   "metadata": {
+    "name": "media-exporters-6696fdc496-qhx7h",
+    "labels": {
+     "app.kubernetes.io/name": "media-exporters",
+     "pod-template-hash": "6696fdc496"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "media-exporters-6696fdc496"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster3"
+   }
+  },
+  {
+   "metadata": {
+    "name": "prowlarr-7496595bf4-8hdp9",
+    "labels": {
+     "app.kubernetes.io/name": "prowlarr",
+     "pod-template-hash": "7496595bf4"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "prowlarr-7496595bf4"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster3"
+   }
+  },
+  {
+   "metadata": {
+    "name": "qbittorrent-68898c7c47-dnrqk",
+    "labels": {
+     "app.kubernetes.io/name": "qbittorrent",
+     "pod-template-hash": "68898c7c47"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "qbittorrent-68898c7c47"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster3"
+   }
+  },
+  {
+   "metadata": {
+    "name": "radarr-55d4bb944b-xv9hp",
+    "labels": {
+     "app.kubernetes.io/name": "radarr",
+     "pod-template-hash": "55d4bb944b"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "radarr-55d4bb944b"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster1"
+   }
+  },
+  {
+   "metadata": {
+    "name": "release-name-nzbget-7bccc48d84-jfgfb",
+    "labels": {
+     "app.kubernetes.io/name": "nzbget",
+     "pod-template-hash": "7bccc48d84"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "release-name-nzbget-7bccc48d84"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster1"
+   }
+  },
+  {
+   "metadata": {
+    "name": "sonarr-5cfd9fb6f-4wmg6",
+    "labels": {
+     "app.kubernetes.io/name": "sonarr",
+     "pod-template-hash": "5cfd9fb6f"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "apps/v1",
+      "kind": "ReplicaSet",
+      "name": "sonarr-5cfd9fb6f"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "k8cluster3"
+   }
+  }
+ ]
+}

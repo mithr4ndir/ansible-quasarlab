@@ -65,3 +65,75 @@ unattended_upgrades_blacklist:
 # node nor checks that the previous one is back. Reboot one node at a time,
 # drained. The RebootRequired alert shows when one is pending.
 unattended_upgrades_auto_reboot: false
+
+# SQLite apps on NFS (k8s_rolling_reboot.yml, also the k8s class of
+# maintenance-window.yml). A drain evicts a pod, and its ReplicaSet starts the
+# replacement while the old pod is still terminating, so two processes share
+# one SQLite file on NFS for the grace period. Recreate does not prevent it.
+# On 2026-12-13 that gave sonarr SQLITE_PROTOCOL and a "malformed" read
+# (issue #293). So before a drain each of these with a pod on the node is
+# scaled to 0, waited out, and scaled back once the node is cordoned and
+# drained. Never `kubectl rollout restart` them. nzbget and media-exporters
+# keep no SQLite on NFS and are drained normally.
+k8s_sqlite_apps_namespace: media
+k8s_sqlite_apps:
+  - sonarr
+  - radarr
+  - prowlarr
+  - bazarr
+  - jellyseerr
+  - qbittorrent
+# Health once they are back, through the API server's service proxy, so it
+# needs no route into the cluster. An unknown path answers 200 with the web UI
+# on these apps, so the body has to say "OK", not just the status code.
+# Bazarr's /ping is such a path; /api/system/ping is its real one.
+k8s_sqlite_apps_health:
+  sonarr: {port: 8989, path: /ping}
+  radarr: {port: 7878, path: /ping}
+  prowlarr: {port: 9696, path: /ping}
+  bazarr: {port: 6767, path: /api/system/ping}
+# The media Deployments declare replicas: 1 in git and the Argo CD app that
+# owns them (dev, from bootstrap/applicationset.yaml) has selfHeal, so a scale
+# to 0 is reverted within seconds. A deny sync window on the project pauses
+# automated sync, self-heal included, for that app while they are down. Manual
+# sync stays allowed. The window is scheduled for the minute it is added and
+# lasts k8s_sqlite_apps_pause_minutes, so a run killed before it removes the
+# window cannot pause Argo for longer than that.
+k8s_sqlite_apps_argocd_namespace: argocd
+k8s_sqlite_apps_argocd_project: default
+k8s_sqlite_apps_argocd_app: dev
+k8s_sqlite_apps_pause_minutes: 60
+k8s_sqlite_apps_timeout_seconds: 300
+# Deployments owning the pods in k8s_sqlite_pod_listing (parsed `kubectl get
+# pods -o json` output, set by the task that uses this): each pod's ReplicaSet
+# name without its pod-template-hash.
+k8s_sqlite_pod_owners: >-
+  {%- set found = [] -%}
+  {%- for pod in (k8s_sqlite_pod_listing | default({}, true)).get('items', []) -%}
+  {%- set hash = pod.metadata.labels['pod-template-hash'] | default('') -%}
+  {%- for ref in pod.metadata.ownerReferences | default([]) -%}
+  {%- if ref.kind == 'ReplicaSet' and hash and ref.name.endswith('-' ~ hash) -%}
+  {%- set deployment = ref.name[:-(hash | length + 1)] -%}
+  {%- if deployment not in found -%}
+  {%- set _ = found.append(deployment) -%}
+  {%- endif -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ found }}
+# The Argo CD project's sync windows (k8s_sqlite_project, `kubectl get
+# appproject -o json`) minus any this playbook added: a deny window for exactly
+# k8s_sqlite_apps_argocd_app, manualSync true, UTC, k8s_sqlite_apps_pause_minutes
+# long. Anyone else's windows are kept as they are.
+k8s_sqlite_windows_without_ours: >-
+  {%- set keep = [] -%}
+  {%- for window in (k8s_sqlite_project.stdout | from_json).spec.syncWindows | default([]) -%}
+  {%- if not (window.kind | default('') == 'deny'
+              and window.applications | default([]) == [k8s_sqlite_apps_argocd_app]
+              and window.manualSync | default(false)
+              and window.timeZone | default('') == 'UTC'
+              and window.duration | default('') == (k8s_sqlite_apps_pause_minutes | int) ~ 'm') -%}
+  {%- set _ = keep.append(window) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ keep }}

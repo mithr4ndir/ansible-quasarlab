@@ -1,0 +1,168 @@
+---
+# Stop the SQLite-on-NFS apps that have a pod on this node, before the drain.
+# Imported by k8s_rolling_reboot.yml after the cordon. The variables are in
+# group_vars/k8s.yml, with the reason (issue #293).
+#
+# Sets k8s_sqlite_stopped: the Deployments scaled to 0, with the replicas each
+# had, and k8s_sqlite_quiesced once their pods are confirmed gone. The rescue
+# in k8s_rolling_reboot.yml reads both to decide what is safe to undo.
+#
+# kubectl, not kubernetes.core: every other cluster step in this playbook is
+# kubectl with the admin kubeconfig through the VIP, and the json patch below
+# needs a resourceVersion test, which kubernetes.core.k8s_json_patch has no
+# way to express. Each command says whether it changes anything.
+
+- name: Find the SQLite app pods on this node
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['get', 'pods', '--namespace', k8s_sqlite_apps_namespace,
+         '--field-selector', 'spec.nodeName=' ~ inventory_hostname, '--output', 'json'] }}
+  delegate_to: localhost
+  register: k8s_sqlite_pods
+  changed_when: false
+  check_mode: false
+
+- name: Work out which SQLite apps run on this node
+  ansible.builtin.set_fact:
+    k8s_sqlite_on_node: "{{ k8s_sqlite_pod_owners | select('in', k8s_sqlite_apps) | sort }}"
+  vars:
+    k8s_sqlite_pod_listing: "{{ k8s_sqlite_pods.stdout | from_json }}"
+
+- name: Read the replicas of those Deployments
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['get', 'deployment', '--namespace', k8s_sqlite_apps_namespace]
+         + k8s_sqlite_on_node + ['--output', 'json'] }}
+  delegate_to: localhost
+  register: k8s_sqlite_deployments
+  changed_when: false
+  check_mode: false
+  when: k8s_sqlite_on_node | length > 0
+
+# A Deployment someone already scaled to 0 is left alone, here and when the
+# others are scaled back.
+- name: Record what will be stopped
+  ansible.builtin.set_fact:
+    k8s_sqlite_stopped: >-
+      {%- set stopped = {} -%}
+      {%- if k8s_sqlite_on_node | length > 0 -%}
+      {%- set listing = k8s_sqlite_deployments.stdout | from_json -%}
+      {%- for item in listing.get('items', [listing]) -%}
+      {%- if (item.spec.replicas | default(1) | int) > 0 -%}
+      {%- set _ = stopped.update({item.metadata.name: item.spec.replicas | default(1) | int}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ stopped }}
+    k8s_sqlite_quiesced: false
+
+- name: Say which SQLite apps are stopped for the drain
+  ansible.builtin.debug:
+    msg: >-
+      {% if k8s_sqlite_stopped %}{{ inventory_hostname }} runs {{ k8s_sqlite_stopped.keys() | sort | join(', ') }}.
+      {{ 'Check mode: they would be' if ansible_check_mode else 'They are' }} scaled to 0 before the drain,
+      with Argo CD automated sync for {{ k8s_sqlite_apps_argocd_app }} paused, and scaled back once the node is drained.
+      {% else %}No SQLite app runs on {{ inventory_hostname }}; nothing to stop.{% endif %}
+
+- name: Pause Argo CD and stop the SQLite apps
+  when:
+    - k8s_sqlite_stopped | length > 0
+    - not ansible_check_mode
+  block:
+    - name: Read the Argo CD project
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['get', 'appproject', k8s_sqlite_apps_argocd_project,
+             '--namespace', k8s_sqlite_apps_argocd_namespace, '--output', 'json'] }}
+      delegate_to: localhost
+      register: k8s_sqlite_project
+      changed_when: false
+
+    - name: Read the clock
+      ansible.builtin.command: date +%s
+      delegate_to: localhost
+      register: k8s_sqlite_clock
+      changed_when: false
+
+    # The deny window. It is identified later by being exactly this shape, and
+    # any earlier one of the same shape (a run that died) is replaced.
+    - name: Build the sync window
+      ansible.builtin.set_fact:
+        k8s_sqlite_window:
+          kind: deny
+          schedule: >-
+            {{ '%M' | strftime(k8s_sqlite_clock.stdout | int, utc=true) | int }}
+            {{ '%H' | strftime(k8s_sqlite_clock.stdout | int, utc=true) | int }}
+            {{ '%d' | strftime(k8s_sqlite_clock.stdout | int, utc=true) | int }}
+            {{ '%m' | strftime(k8s_sqlite_clock.stdout | int, utc=true) | int }} *
+          duration: "{{ k8s_sqlite_apps_pause_minutes | int }}m"
+          applications: ["{{ k8s_sqlite_apps_argocd_app }}"]
+          manualSync: true
+          timeZone: UTC
+        k8s_sqlite_other_windows: "{{ k8s_sqlite_windows_without_ours }}"
+
+    # The resourceVersion test makes the patch fail rather than overwrite a
+    # change made to the project since it was read.
+    - name: Add the deny sync window
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['patch', 'appproject', k8s_sqlite_apps_argocd_project,
+             '--namespace', k8s_sqlite_apps_argocd_namespace, '--type', 'json', '--patch',
+             [{'op': 'test', 'path': '/metadata/resourceVersion',
+               'value': (k8s_sqlite_project.stdout | from_json).metadata.resourceVersion},
+              {'op': 'add', 'path': '/spec/syncWindows',
+               'value': k8s_sqlite_other_windows + [k8s_sqlite_window]}] | to_json] }}
+      delegate_to: localhost
+      changed_when: true
+
+    # The controller reads the project from its informer; give it a moment
+    # before anything it would self-heal changes.
+    - name: Let Argo CD see the window
+      ansible.builtin.pause:
+        seconds: 15
+
+    - name: Scale the SQLite apps to 0
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['scale', 'deployment', '--namespace', k8s_sqlite_apps_namespace, '--replicas=0']
+             + (k8s_sqlite_stopped.keys() | sort | list) }}
+      delegate_to: localhost
+      changed_when: true
+
+    # Every pod of these apps, on any node, terminating ones included: a
+    # replacement anywhere would share the SQLite file with a pod still
+    # shutting down. Matched by owner, not by label, so a chart that labels its
+    # pods differently cannot make this pass early.
+    - name: Wait until their pods are gone
+      ansible.builtin.command:
+        argv: "{{ k8s_kubectl + ['get', 'pods', '--namespace', k8s_sqlite_apps_namespace, '--output', 'json'] }}"
+      delegate_to: localhost
+      register: k8s_sqlite_left
+      vars:
+        k8s_sqlite_pod_listing: "{{ k8s_sqlite_left.stdout | default('{}', true) | from_json }}"
+      until: >-
+        k8s_sqlite_left.rc == 0
+        and k8s_sqlite_pod_owners | intersect(k8s_sqlite_stopped.keys() | list) | length == 0
+      retries: "{{ (k8s_sqlite_apps_timeout_seconds | int / 5) | round(0, 'ceil') | int }}"
+      delay: 5
+      changed_when: false
+
+    # Proves the window worked: had self-heal put replicas back to 1, a new pod
+    # would already be starting somewhere.
+    - name: Check that nothing scaled them back up
+      ansible.builtin.command:
+        argv: >-
+          {{ k8s_kubectl + ['get', 'deployment', '--namespace', k8s_sqlite_apps_namespace]
+             + (k8s_sqlite_stopped.keys() | sort | list)
+             + ['--output', 'jsonpath={range .items[*]}{.metadata.name}={.spec.replicas}{"\n"}{end}'] }}
+      delegate_to: localhost
+      register: k8s_sqlite_replicas
+      failed_when: >-
+        k8s_sqlite_replicas.rc != 0
+        or (k8s_sqlite_replicas.stdout_lines | sort)
+           != (k8s_sqlite_stopped.keys() | sort | map('regex_replace', '$', '=0') | list)
+      changed_when: false
+
+    - name: Mark the SQLite apps as stopped
+      ansible.builtin.set_fact:
+        k8s_sqlite_quiesced: true

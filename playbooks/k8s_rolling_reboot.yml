@@ -135,7 +135,8 @@
           {{ inventory_hostname }}: reboot-required={{ k8s_reboot_required.stat.exists }},
           force={{ k8s_rolling_reboot_force | bool }}.
           {% if not (k8s_reboot_required.stat.exists or k8s_rolling_reboot_force | bool) %}Skipping it.
-          {% elif ansible_check_mode %}Check mode: it would be cordoned, drained, rebooted, gated and uncordoned.
+          {% elif ansible_check_mode %}Check mode: it would be cordoned, its SQLite apps stopped, drained,
+          the apps started elsewhere, then rebooted, gated and uncordoned.
           {% else %}Cordoning, draining and rebooting it now. If the run stops before the uncordon task,
           the node is still cordoned. Once it is healthy, run: kubectl uncordon {{ inventory_hostname }}
           {% endif %}
@@ -152,6 +153,11 @@
           register: k8s_cordon
           changed_when: true
 
+        # SQLite apps on NFS go to 0 before the drain, so an eviction cannot
+        # run two copies on one database file (issue #293).
+        - name: Stop the SQLite apps on this node
+          ansible.builtin.import_tasks: tasks/k8s_sqlite_apps_stop.yml
+
         # No --force: a pod without a controller would be deleted for good, so
         # drain refuses and the run stops. PodDisruptionBudgets are respected.
         - name: Drain the node
@@ -161,6 +167,10 @@
                  '--timeout=' ~ k8s_rolling_reboot_drain_timeout_seconds ~ 's'] }}
           delegate_to: localhost
           changed_when: true
+
+        - name: Start the SQLite apps on another node
+          ansible.builtin.import_tasks: tasks/k8s_sqlite_apps_start.yml
+          when: k8s_sqlite_stopped | length > 0
 
         - name: Record when the reboot starts
           ansible.builtin.command: date +%s
@@ -193,6 +203,51 @@
             seconds: "{{ k8s_rolling_reboot_settle_seconds }}"
 
       rescue:
+        # Only once their old pods were confirmed gone is it safe to bring the
+        # SQLite apps back: the node is cordoned, so they start elsewhere. If
+        # the wait itself failed, a pod may still be terminating, so they stay
+        # at 0 and the Argo CD window is left to expire on its own.
+        - name: Bring the SQLite apps back after a failure
+          ansible.builtin.command:
+            argv: >-
+              {{ k8s_kubectl + ['scale', 'deployment', item.key, '--namespace', k8s_sqlite_apps_namespace,
+                 '--replicas=' ~ item.value] }}
+          delegate_to: localhost
+          loop: "{{ k8s_sqlite_stopped | default({}) | dict2items | sort(attribute='key') }}"
+          loop_control:
+            label: "{{ item.key }}={{ item.value }}"
+          register: k8s_sqlite_rescue_scale
+          when: k8s_sqlite_quiesced | default(false) | bool
+          failed_when: false
+          changed_when: k8s_sqlite_rescue_scale.rc == 0
+
+        - name: Read the Argo CD project after a failure
+          ansible.builtin.command:
+            argv: >-
+              {{ k8s_kubectl + ['get', 'appproject', k8s_sqlite_apps_argocd_project,
+                 '--namespace', k8s_sqlite_apps_argocd_namespace, '--output', 'json'] }}
+          delegate_to: localhost
+          register: k8s_sqlite_project
+          when:
+            - k8s_sqlite_quiesced | default(false) | bool
+            - k8s_sqlite_rescue_scale.results | default([]) | rejectattr('rc', 'equalto', 0) | list | length == 0
+          failed_when: false
+          changed_when: false
+
+        - name: Remove the deny sync window after a failure
+          ansible.builtin.command:
+            argv: >-
+              {{ k8s_kubectl + ['patch', 'appproject', k8s_sqlite_apps_argocd_project,
+                 '--namespace', k8s_sqlite_apps_argocd_namespace, '--type', 'json', '--patch',
+                 [{'op': 'test', 'path': '/metadata/resourceVersion',
+                   'value': (k8s_sqlite_project.stdout | from_json).metadata.resourceVersion},
+                  {'op': 'add', 'path': '/spec/syncWindows', 'value': k8s_sqlite_windows_without_ours}] | to_json] }}
+          delegate_to: localhost
+          register: k8s_sqlite_rescue_window
+          when: k8s_sqlite_project.rc | default(1) == 0
+          failed_when: false
+          changed_when: k8s_sqlite_rescue_window.rc == 0
+
         - name: Stop the run and say what state the node is in
           ansible.builtin.fail:
             msg: >-
@@ -201,3 +256,14 @@
               check that the node and etcd are healthy, then run: kubectl uncordon {{ inventory_hostname }}
               {% else %}The cordon itself failed, so check the node with: kubectl get nodes
               {% endif %}
+              {% set stopped = k8s_sqlite_stopped | default({}) %}
+              {% if stopped %}SQLite apps {{ stopped.keys() | sort | join(', ') }} were scaled to 0 for the drain.
+              {% if not k8s_sqlite_quiesced | default(false) | bool %}Their old pods were not confirmed gone, so they are LEFT AT 0.
+              Once no pod of theirs is left (kubectl -n {{ k8s_sqlite_apps_namespace }} get pods),
+              scale each back with kubectl scale, never rollout restart.
+              The Argo CD deny window on project {{ k8s_sqlite_apps_argocd_project }} expires by itself within {{ k8s_sqlite_apps_pause_minutes }} minutes.
+              {% elif k8s_sqlite_rescue_window.rc | default(1) == 0 %}They were scaled back and the Argo CD window was removed.
+              {% else %}Scaling them back or removing the Argo CD deny window on project {{ k8s_sqlite_apps_argocd_project }} failed:
+              check them with kubectl -n {{ k8s_sqlite_apps_namespace }} get deploy.
+              The window expires by itself within {{ k8s_sqlite_apps_pause_minutes }} minutes.
+              {% endif %}{% endif %}

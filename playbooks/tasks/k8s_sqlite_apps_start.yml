@@ -1,0 +1,74 @@
+---
+# Bring back the SQLite apps that k8s_sqlite_apps_stop.yml scaled to 0, then
+# lift the Argo CD pause. Imported by k8s_rolling_reboot.yml right after the
+# drain: the node is cordoned, so they start on another node, and their old
+# pods are already confirmed gone, so nothing shares the SQLite file. Doing it
+# here rather than after the reboot keeps media down for a minute instead of
+# the whole reboot, and keeps Argo CD paused for as short a time as possible.
+#
+# Scale and rollout status only. Never `kubectl rollout restart` these.
+
+- name: Scale the SQLite apps back
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['scale', 'deployment', item.key, '--namespace', k8s_sqlite_apps_namespace,
+         '--replicas=' ~ item.value] }}
+  delegate_to: localhost
+  loop: "{{ k8s_sqlite_stopped | dict2items | sort(attribute='key') }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+  changed_when: true
+
+- name: Wait for them to roll out
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['rollout', 'status', 'deployment/' ~ item, '--namespace', k8s_sqlite_apps_namespace,
+         '--timeout=' ~ k8s_sqlite_apps_timeout_seconds ~ 's'] }}
+  delegate_to: localhost
+  loop: "{{ k8s_sqlite_stopped.keys() | sort }}"
+  changed_when: false
+
+# Through the API server's service proxy. The body must report OK: these apps
+# answer an unknown path with 200 and their web UI.
+- name: Wait for their health endpoints
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['get', '--raw',
+         '/api/v1/namespaces/' ~ k8s_sqlite_apps_namespace ~ '/services/' ~ item ~ ':'
+         ~ k8s_sqlite_apps_health[item].port ~ '/proxy' ~ k8s_sqlite_apps_health[item].path] }}
+  delegate_to: localhost
+  loop: "{{ k8s_sqlite_stopped.keys() | select('in', k8s_sqlite_apps_health) | sort }}"
+  register: k8s_sqlite_health
+  until: >-
+    k8s_sqlite_health.rc == 0
+    and k8s_sqlite_health.stdout is search('"status"\s*:\s*"OK"')
+  retries: "{{ (k8s_sqlite_apps_timeout_seconds | int / 10) | round(0, 'ceil') | int }}"
+  delay: 10
+  changed_when: false
+
+- name: Read the Argo CD project again
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['get', 'appproject', k8s_sqlite_apps_argocd_project,
+         '--namespace', k8s_sqlite_apps_argocd_namespace, '--output', 'json'] }}
+  delegate_to: localhost
+  register: k8s_sqlite_project
+  changed_when: false
+
+- name: Remove the deny sync window
+  ansible.builtin.command:
+    argv: >-
+      {{ k8s_kubectl + ['patch', 'appproject', k8s_sqlite_apps_argocd_project,
+         '--namespace', k8s_sqlite_apps_argocd_namespace, '--type', 'json', '--patch',
+         [{'op': 'test', 'path': '/metadata/resourceVersion',
+           'value': (k8s_sqlite_project.stdout | from_json).metadata.resourceVersion},
+          {'op': 'add', 'path': '/spec/syncWindows', 'value': k8s_sqlite_other_windows}] | to_json] }}
+  delegate_to: localhost
+  changed_when: true
+  vars:
+    k8s_sqlite_other_windows: "{{ k8s_sqlite_windows_without_ours }}"
+
+- name: Mark the SQLite apps as running again
+  ansible.builtin.set_fact:
+    k8s_sqlite_stopped: {}
+    k8s_sqlite_quiesced: false
