@@ -39,7 +39,7 @@ def test_the_create_task_is_guarded_on_there_being_no_existing_entry():
 
 
 def test_duplicate_postinit_entries_are_a_hard_failure():
-    t = task("Assert at most one POSTINIT entry runs the watchdog script")
+    t = task("Assert at most one POSTINIT entry runs the watchdog disable")
     that = [str(x) for x in t["ansible.builtin.assert"]["that"]]
     assert any("length <= 1" in x for x in that)
 
@@ -47,7 +47,7 @@ def test_duplicate_postinit_entries_are_a_hard_failure():
 def test_a_disabled_postinit_entry_is_re_enabled():
     """Present in the query, so no duplicate is created, and inert at boot.
     Without this task that state is invisible and permanent."""
-    t = task("Re-enable the watchdog POSTINIT entry if it was switched off")
+    t = task("Converge the watchdog POSTINIT entry to the inline command, enabled")
     conds = [str(c) for c in t["when"]]
     assert any("enabled" in c for c in conds)
 

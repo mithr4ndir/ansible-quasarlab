@@ -97,3 +97,25 @@ truenas_wdt_service: ugreen-wdt-disable.service
 # installs boot-time mechanisms rather than doing the write itself.
 truenas_wdt_postinit_comment: "Disable UGREEN IT8613 watchdog (box runs TrueNAS not UGOS)"
 truenas_wdt_postinit_timeout: 30
+
+# The POSTINIT entry carries the register write INLINE rather than pointing at
+# truenas_wdt_script, because that file lives in /var, and /var is a per-boot-
+# environment dataset (boot-pool/ROOT/<version>/var). A TrueNAS version upgrade
+# boots a fresh BE without it, so an entry that runs the file fails on exactly
+# the boot it exists for, the unit in /etc is gone too, and the box resets at
+# ~161s into every boot of the new version. That is the 2026-09-20 loop, on
+# each of the three upgrade hops to TrueNAS 27. The inline command has no file
+# dependency, so the config DB alone is enough.
+#
+# It is the same protocol as files/ugreen-wdt-disable.py, keeps its chip guard
+# and its read-back, and tests/test_ugreen_watchdog_inline.py runs both against
+# the same stub Super I/O. Middleware runs it as `sh -c <command>`, so the
+# Python must not contain a double quote, $, backtick or backslash; the test
+# asserts that too. Measured on the current boot: ix-postinit.service ran 35s
+# after the kernel started, well inside the 161s deadline.
+truenas_wdt_postinit_command: >-
+  python3 -c "import os,sys;f=os.open('/dev/port',os.O_RDWR);o=lambda v,p:os.pwrite(f,bytes([v]),p);
+  r=lambda g:(o(g,46),os.pread(f,1,47)[0])[1];w=lambda g,v:(o(g,46),o(v,47));q=lambda:(o(2,46),o(2,47));[o(b,46) for b in (135,1,85,85)];
+  c=r(32)<<8|r(33);c==34323 or (q(),sys.exit('ugreen-wdt: refusing to write, expected chip 0x8613, found 0x%04x'%c));o(7,46);o(7,47);b=r(115);
+  w(115,0);w(116,0);a=r(115);q();print('ugreen-wdt: chip 0x%04x timeout 0x%02x -> 0x%02x'%(c,b,a));
+  sys.exit(0 if a==0 else 'ugreen-wdt: FAILED, timeout register did not clear')"

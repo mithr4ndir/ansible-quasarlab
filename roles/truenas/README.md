@@ -161,7 +161,7 @@ The script and the systemd units live under `/var/lib/node_exporter` and
 boot environment**. A TrueNAS version upgrade creates a new BE and they will not
 carry over. `node_exporter` itself already has exactly this exposure, which is
 why this role sits alongside it: one `monitoring.yml` run after an upgrade
-restores both. The syslog setting is in the config DB and is not affected.
+restores both. The syslog setting is in the config DB and is not affected, but its shape changes in 25.04 (a `syslogservers` list), so the role sends whichever shape the live config has. Upgrade procedure: `docs/upgrades/truenas27.md`.
 
 ## The UGREEN IT8613 watchdog
 
@@ -189,7 +189,7 @@ disable must run every boot.
 | layer | why it alone is not enough |
 |---|---|
 | `ugreen-wdt-disable.service` | runs early enough to beat the ~161s deadline, but lives in `/etc`, which a TrueNAS version upgrade wipes |
-| TrueNAS POSTINIT entry | lives in the config database and survives upgrades, but is not what makes the early deadline |
+| TrueNAS POSTINIT entry | lives in the config database and survives upgrades. It carries the register write inline (`truenas_wdt_postinit_command`), because a command that ran the script in `/var` would fail on the first boot of a new version: `/var` is per boot environment. On the current boot it ran 35s after the kernel, inside the 161s deadline |
 
 The role installs boot-time mechanisms rather than performing the register
 write itself. If Ansible never runs again the NAS still has to disarm its own
