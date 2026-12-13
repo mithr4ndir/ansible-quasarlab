@@ -14,16 +14,24 @@ loki_endpoint: "http://192.168.1.231:3100"
 # still on 0.56.0 purely by luck, so any blanket `apt upgrade` would have taken
 # out log shipping fleet-wide the same way.
 #
-# Moved forward on 2026-12-13; 0.63.0 was tried first but apt.vector.dev stable
-# only carries up to 0.61.0-1 for amd64 (apt-cache madison vector), and the
-# hourly run failed on every host with no installation candidate. Vector 0.58.0 exempted Loki label
+# Moved forward to 0.63.0 on 2026-12-13. Vector 0.58.0 exempted Loki label
 # and structured metadata values from template confinement (vectordotdev/vector
 # #26176), so the unchanged sink is accepted again with the same label values.
 # Checked with `vector validate --skip-healthchecks` on the rendered config for
 # a Proxmox host, a k8s node, the Wazuh host, NPM and a plain host: all five
-# fail on 0.57.0 with the error above and pass on 0.56.0 and 0.63.0; 0.61.0 is the newest the repo offers. Keep the
+# fail on 0.57.0 with the error above and pass on 0.56.0 and 0.63.0. Keep the
 # pin and move it deliberately: run that check before every bump.
-vector_version: "0.61.0-1"
+#
+# apt.vector.dev does carry 0.63.0-1. The first attempt failed with "no
+# installation candidate" because every host held a stale index that apt
+# refused to replace (see "Check that the cached apt index offers the pinned
+# Vector version" in tasks/main.yml), and #297 pinned 0.61.0-1 meanwhile.
+vector_version: "0.63.0-1"
+
+# Matches the pinned version as a whole column of `apt-cache madison vector`
+# ("    vector |   0.63.0-1 | https://apt.vector.dev ..."), so 0.63.0-1 is not
+# satisfied by 0.63.0-10. Single-quoted so YAML leaves the backslashes alone.
+vector_madison_version_pattern: '\|\s*{{ vector_version | regex_escape }}\s*\|'
 
 # Prometheus exporter for counters derived from dropped log lines. Only
 # rendered on Proxmox hosts, where it counts the QEMU iSCSI GET_LBA_STATUS
