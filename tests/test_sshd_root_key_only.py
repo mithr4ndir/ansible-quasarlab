@@ -24,7 +24,9 @@ def load(path: Path):
     return yaml.safe_load(path.read_text())
 
 
-BLOCK = load(ROLE / "tasks" / "main.yml")[0]
+BLOCK = next(
+    t for t in load(ROLE / "tasks" / "main.yml") if t["name"] == "Require a key for root SSH logins"
+)
 DROPIN = BLOCK["block"][0]["ansible.builtin.copy"]
 
 

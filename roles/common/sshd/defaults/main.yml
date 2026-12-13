@@ -3,3 +3,8 @@
 # group and musicbot. It stops root logging in over SSH with a password. Root
 # keys keep working, and PasswordAuthentication for other users is not touched.
 sshd_root_key_only: false
+
+# Opt-in, set for the proxmox group only. Installs the operator keys from
+# vm_baseline_authorized_keys in /root/.ssh/authorized_keys2 on the local disk.
+# See the task for why.
+sshd_root_break_glass_keys: false
