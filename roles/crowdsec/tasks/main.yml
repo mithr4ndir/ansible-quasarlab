@@ -37,11 +37,48 @@
     mode: '0644'
   notify: Restart crowdsec container
 
-- name: Start CrowdSec container
-  community.docker.docker_compose:
-    project_src: "{{ crowdsec_config_dir }}"
+# Compose v2, the docker CLI plugin, not docker-compose 1.29.2. Since Docker 25
+# the engine no longer returns ContainerConfig for an image, and v1 reads it on
+# every recreate: on 2026-12-13 a compose file change made v1 rename the running
+# container, stop it, then die with KeyError 'ContainerConfig', which left
+# CrowdSec down. v2 never reads that field. On Ubuntu with docker.io the plugin
+# is the docker-compose-v2 package; v1 stays installed for anything else on the
+# host that still calls it.
+- name: Install the docker compose plugin
+  ansible.builtin.apt:
+    name: "{{ crowdsec_compose_package }}"
     state: present
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+
+- name: Prove `docker compose` works before relying on it
+  ansible.builtin.command: docker compose version --short
+  register: crowdsec_compose_version
+  changed_when: false
+  check_mode: false
+  # community.docker.docker_compose_v2 needs at least 2.18.
+  failed_when: >-
+    crowdsec_compose_version.rc != 0
+    or not (crowdsec_compose_version.stdout | trim
+            is match('^v?(2[.](1[89]|[2-9][0-9])|[3-9]|[1-9][0-9]+)[.]'))
+  # Under --check the plugin is only simulated as installed.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# project_name pins the label v1 gave the project (the directory name), so v2
+# adopts the existing container instead of starting a second CrowdSec next to
+# it. The first v2 run recreates it once, because the two compose versions hash
+# the config differently. A container left renamed by a failed v1 recreate
+# still carries the project labels, so v2 replaces it the same way.
+- name: Start CrowdSec container
+  community.docker.docker_compose_v2:
+    project_src: "{{ crowdsec_config_dir }}"
+    project_name: "{{ crowdsec_compose_project }}"
+    state: present
+    pull: missing
   register: crowdsec_compose
+  changed_when: >-
+    crowdsec_compose.actions | default([])
+    | rejectattr("status", "in", ["Waiting", "Running", "Healthy"]) | list | length > 0
 
 - name: Wait for CrowdSec to be ready
   ansible.builtin.pause:

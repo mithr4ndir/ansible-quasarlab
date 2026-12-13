@@ -1,9 +1,9 @@
 ---
 - name: Restart crowdsec container
-  community.docker.docker_compose:
+  community.docker.docker_compose_v2:
     project_src: "{{ crowdsec_config_dir }}"
-    state: present
-    restarted: true
+    project_name: "{{ crowdsec_compose_project }}"
+    state: restarted
 
 - name: Restart crowdsec bouncer
   ansible.builtin.systemd:
