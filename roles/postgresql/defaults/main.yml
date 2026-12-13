@@ -36,6 +36,9 @@ postgresql_log_min_duration_statement: 1000
 # stronger enforcement; pg_hba narrowing is defense-in-depth.
 postgresql_hba_entries:
   - { type: local, database: all, user: postgres, method: peer }
+  # postgres_exporter logs in over the socket as its own system user, so it has
+  # no password. Must stay above the "local all all" rule, first match wins.
+  - { type: local, database: postgres, user: prometheus, method: peer }
   - { type: local, database: all, user: all, method: "{{ postgresql_auth_method }}" }
   - { type: host, database: all, user: all, address: "127.0.0.1/32", method: "{{ postgresql_auth_method }}" }
   - { type: host, database: all, user: all, address: "::1/128", method: "{{ postgresql_auth_method }}" }
@@ -92,3 +95,6 @@ postgresql_backup_schedule: "0 2 * * *"
 # Read by node_exporter. The directory is created mode 1777 by
 # roles/monitoring/node_exporter, so postgres can write its own file there.
 postgresql_backup_metrics_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/postgresql_backup.prom"
+
+# postgres_exporter (Ubuntu package), scraped by Prometheus from the cluster
+postgresql_exporter_port: 9187
