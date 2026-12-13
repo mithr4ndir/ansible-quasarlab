@@ -19,6 +19,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import jinja2
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -70,6 +71,68 @@ class ProxmoxHaNoise(unittest.TestCase):
         syscheck = text[text.index("<syscheck>"): text.index("</syscheck>")]
         self.assertIn('<ignore type="sregex">/lrm_status</ignore>', syscheck)
         self.assertIn(">/etc/pve/nodes</directories>", syscheck)
+
+
+    def test_rule_overlay_silences_only_lrm_status(self):
+        """Backstop for an agent without the ignore. VM config edits must survive it."""
+        rule = rules()["100042"]
+        self.assertEqual(rule.get("level"), "0")
+        self.assertEqual(rule.findtext("if_sid"), "100041")
+        match = rule.find("match")
+        self.assertEqual(match.get("type"), "pcre2")
+        node = "/etc/pve/nodes/pve2"
+        for path, silenced in (
+            (f"{node}/lrm_status", True),
+            (f"{node}/lrm_status.tmp.4242", True),
+            (f"{node}/qemu-server/116.conf", False),
+            (f"{node}/qemu-server/lrm_status.conf", False),
+            (f"{node}/lrm_status.conf", False),
+            ("/etc/pve/user.cfg", False),
+        ):
+            with self.subTest(path=path):
+                # First line of a real syscheck event from the manager.
+                event = f"File '{path}' modified\nMode: realtime\n"
+                self.assertEqual(bool(re.search(match.text, event)), silenced)
+
+
+class ManagerConfig(unittest.TestCase):
+    """Render ossec.conf with the role defaults and check what Wazuh will read."""
+
+    def setUp(self):
+        self.defaults = yaml.safe_load((MGR / "defaults" / "main.yml").read_text())
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        text = env.from_string((MGR / "templates" / "ossec.conf.j2").read_text()).render(**self.defaults)
+        self.conf = ET.fromstring(text)
+
+    def test_integration_targets_the_real_alertmanager(self):
+        """#235: the hook pointed at Prometheus (.230), so every send was refused."""
+        hooks = self.conf.findall("integration")
+        self.assertEqual(len(hooks), 1)
+        pve = yaml.safe_load((REPO / "roles/pve/notifications/defaults/main.yml").read_text())
+        # The script appends /api/v2/alerts itself, the PVE webhook carries it.
+        self.assertEqual(hooks[0].findtext("hook_url") + "/api/v2/alerts",
+                         pve["pve_notifications_alertmanager_url"])
+
+    def test_only_high_and_critical_levels_are_forwarded(self):
+        level = int(self.conf.findtext("integration/level"))
+        self.assertGreaterEqual(level, 12, "level 10 forwarded ~19k alerts a day")
+        # Critical CVEs are rule 23506 at level 13 and must still get through.
+        self.assertLessEqual(level, 13)
+
+    def test_vulnerability_detection_uses_the_current_block(self):
+        """With only the pre-4.8 block the scanner logs 'Missing enabled field'."""
+        self.assertIsNone(self.conf.find("vulnerability-detector"))
+        self.assertEqual(self.conf.findtext("vulnerability-detection/enabled"), "yes")
+        self.assertEqual(self.conf.findtext("vulnerability-detection/index-status"), "yes")
+
+    def test_indexer_connector_can_authenticate(self):
+        idx = self.conf.find("indexer")
+        self.assertEqual(idx.findtext("enabled"), "yes")
+        # The certificate SAN is 127.0.0.1, the packaged 0.0.0.0 never verifies.
+        self.assertEqual([h.text for h in idx.findall("hosts/host")], ["https://127.0.0.1:9200"])
+        self.assertEqual(idx.findtext("ssl/certificate"), self.defaults["wazuh_indexer_admin_cert"])
+        self.assertEqual(idx.findtext("ssl/key"), self.defaults["wazuh_indexer_admin_key"])
+        self.assertEqual(idx.findtext("ssl/certificate_authorities/ca"), self.defaults["wazuh_indexer_ca_cert"])
 
 
 class IndexerHeap(unittest.TestCase):

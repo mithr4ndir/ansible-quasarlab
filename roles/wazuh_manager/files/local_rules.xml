@@ -78,6 +78,17 @@
     <group>syscheck,proxmox,</group>
   </rule>
 
+  <!-- Proxmox HA rewrites /etc/pve/nodes/NODE/lrm_status every few seconds,
+       which raised rule 100041 about 1,080 times an hour. Agents ignore the
+       file since #255; this covers an agent that has not picked up that config,
+       such as a rebuilt or newly added Proxmox host. Every other file under
+       /etc/pve/nodes still raises 100041. -->
+  <rule id="100042" level="0">
+    <if_sid>100041</if_sid>
+    <match type="pcre2">/etc/pve/nodes/[^/]+/lrm_status(\.tmp\.\d+)?' </match>
+    <description>Proxmox HA rewrote its lrm_status heartbeat file (routine)</description>
+  </rule>
+
   <!-- Automation noise from sudo (2026-12-12). Every Ansible task runs sudo,
        and each sudo raised three alerts: 5402 "sudo to ROOT" (keeps the
        command), the session-opened line escalated to 17101/17102 "login
