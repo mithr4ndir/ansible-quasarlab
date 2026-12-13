@@ -14,12 +14,14 @@ loki_endpoint: "http://192.168.1.231:3100"
 # still on 0.56.0 purely by luck, so any blanket `apt upgrade` would have taken
 # out log shipping fleet-wide the same way.
 #
-# Pinning is the stopgap that restores service and stops the bleeding. The real
-# fix is to make the Loki sink templates 0.57-compatible and then move the pin
-# forward deliberately, which is deliberately not bundled with an incident fix
-# because it changes label values in Loki and would break existing queries and
-# dashboards if done carelessly.
-vector_version: "0.56.0-1"
+# Moved forward to 0.63.0 on 2026-12-13. Vector 0.58.0 exempted Loki label
+# and structured metadata values from template confinement (vectordotdev/vector
+# #26176), so the unchanged sink is accepted again with the same label values.
+# Checked with `vector validate --skip-healthchecks` on the rendered config for
+# a Proxmox host, a k8s node, the Wazuh host, NPM and a plain host: all five
+# fail on 0.57.0 with the error above and pass on 0.56.0 and 0.63.0. Keep the
+# pin and move it deliberately: run that check before every bump.
+vector_version: "0.63.0-1"
 
 # Prometheus exporter for counters derived from dropped log lines. Only
 # rendered on Proxmox hosts, where it counts the QEMU iSCSI GET_LBA_STATUS
