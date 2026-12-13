@@ -38,3 +38,8 @@ cmd_center_changelog_enabled: true
 # with scripts/op-secret-refresh.sh discord_cmds_webhook_url.0a56862b6fa353e3.
 cmd_center_cmd_audit_enabled: true
 cmd_center_cmd_audit_op_reference: "op://Infrastructure/lekwjyvwbl5witcrz2pnqyjpgy/webhook_url"
+
+# pfSense version into lab_software_version{host="core.home.arpa"}
+# (roles/monitoring/node_exporter/tasks/software_versions.yml). Here because
+# the secret cache with pfsense_api_key lives on this host.
+node_exporter_software_versions_pfsense_enabled: true

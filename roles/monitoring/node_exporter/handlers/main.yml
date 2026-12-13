@@ -4,3 +4,19 @@
     name: node_exporter
     state: restarted
     daemon_reload: true
+
+- name: Reload systemd for node_exporter
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+# A oneshot that is not running is started, which runs it once now, so a new
+# or changed collector writes its file without waiting for the timer.
+- name: Run the software version collector
+  ansible.builtin.systemd:
+    name: lab-software-versions.service
+    state: started
+
+- name: Run the pfSense version reader
+  ansible.builtin.systemd:
+    name: lab-software-versions-pfsense.service
+    state: started

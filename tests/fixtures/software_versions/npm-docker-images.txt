@@ -1,0 +1,2 @@
+sha256:042a240517b7e8a1f8c7b5550204e3056ef6fc9ccd55a6e0a1bdb0e65be56e51 ["crowdsecurity/crowdsec:latest"] ["crowdsecurity/crowdsec@sha256:63b595fef92de1778573b375897a45dd226637ee9a3d3db9f57ac7355c369493"]
+sha256:1e836ffe2bd60e4942f08239ae80bcb75a87a1cb2186995ba9d4c90d793112dd ["jc21/nginx-proxy-manager:latest"] ["jc21/nginx-proxy-manager@sha256:02c15b64d464491d09e6d04959f26689d31aec1e02236a1675c1b85d6942c103"]

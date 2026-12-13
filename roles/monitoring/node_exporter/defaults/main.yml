@@ -37,3 +37,25 @@ node_exporter_systemd_units_baseline:
   - apt-daily-upgrade.service
   - vector.service
   - wazuh-agent.service
+
+# Software version textfile collector (lab_software_version). Every host gets
+# it; what it reports is detected on the host, not listed here.
+node_exporter_software_versions_enabled: true
+node_exporter_software_versions_script: "{{ node_exporter_install_dir }}/lab-software-versions"
+node_exporter_software_versions_calendar: "*-*-* *:00/30:00"
+
+# pfSense is read from the API by one host, the command center. Turned on in
+# host_vars/command-center1, because that is where the secret cache lives.
+node_exporter_software_versions_pfsense_enabled: false
+# The unit runs as the owner of the secret cache (mode 0700 directory).
+node_exporter_software_versions_pfsense_user: ladino
+node_exporter_software_versions_pfsense_op_cache_lib: /var/lib/ansible-quasarlab/repo/scripts/lib/op-secret-cache.sh
+node_exporter_software_versions_pfsense_host: core.home.arpa
+node_exporter_software_versions_pfsense_api_address: 192.168.1.1
+# The webConfigurator certificate is self-signed and its only SAN is this
+# name, so the API is called by this name and pinned to files/
+# pfsense-webconfigurator.pem. It expires 2027-01-17. When pfSense gets a new
+# certificate, replace that file: until then the collector fails closed
+# (lab_software_remote_check_success 0) rather than skipping verification.
+node_exporter_software_versions_pfsense_api_name: pfSense-6472a30d900a2
+node_exporter_software_versions_pfsense_ca: /etc/lab-software-versions/pfsense-webconfigurator.pem

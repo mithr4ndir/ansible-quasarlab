@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh lab_software_version every 30 minutes
+
+[Timer]
+OnCalendar={{ node_exporter_software_versions_calendar }}
+# Spreads the fleet's docker and dpkg calls instead of firing all at once.
+RandomizedDelaySec=5min
+Persistent=true
+Unit=lab-software-versions.service
+
+[Install]
+WantedBy=timers.target
