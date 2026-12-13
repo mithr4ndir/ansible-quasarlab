@@ -166,7 +166,12 @@
   ansible.builtin.set_fact:
     truenas_advanced: "{{ truenas_advanced_raw.stdout | from_json }}"
 
-- name: Point syslog at the vector aggregator
+# TrueNAS 24.10 keeps one remote target in flat fields. 25.04 and later hold a
+# list, `syslogservers` (up to two entries of host, transport, tls_certificate),
+# and the flat names are gone. Sending the flat names to a 25.x middleware is
+# rejected, which would fail monitoring.yml on the NAS every hour after the
+# upgrade, so the payload follows whichever shape the live config has.
+- name: Point syslog at the vector aggregator (TrueNAS 24.10, flat fields)
   ansible.builtin.command:
     # argv for the same reason as the autotrim task below: a `cmd` string is
     # shlex-split, which would strip the quotes out of this payload and break
@@ -181,9 +186,29 @@
              'sysloglevel': truenas_syslog_level} | to_json }}"
   become: true
   when: >-
-    truenas_advanced.syslogserver | default('') != truenas_syslog_server
-    or truenas_advanced.syslog_transport | default('') != truenas_syslog_transport
-    or truenas_advanced.sysloglevel | default('') != truenas_syslog_level
+    'syslogservers' not in truenas_advanced
+    and (truenas_advanced.syslogserver | default('') != truenas_syslog_server
+         or truenas_advanced.syslog_transport | default('') != truenas_syslog_transport
+         or truenas_advanced.sysloglevel | default('') != truenas_syslog_level)
+  changed_when: true
+
+- name: Point syslog at the vector aggregator (TrueNAS 25.04 and later, list)
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - system.advanced.update
+      - "{{ {'syslogservers': [{'host': truenas_syslog_server,
+                                'transport': truenas_syslog_transport}],
+             'sysloglevel': truenas_syslog_level} | to_json }}"
+  become: true
+  when: >-
+    'syslogservers' in truenas_advanced
+    and (truenas_advanced.syslogservers
+           | map(attribute='host') | list != [truenas_syslog_server]
+         or truenas_advanced.syslogservers
+           | map(attribute='transport') | list != [truenas_syslog_transport]
+         or truenas_advanced.sysloglevel | default('') != truenas_syslog_level)
   changed_when: true
 
 # ---------------------------------------------------------------------------
@@ -324,12 +349,15 @@
   check_mode: false
   when: truenas_wdt_disable_enabled | bool
 
-- name: Identify the POSTINIT entries that run the watchdog script
+# Matches the current inline command and the legacy entry that ran
+# truenas_wdt_script, so the legacy entry is converted in place below instead
+# of a second entry being added next to it.
+- name: Identify the POSTINIT entries that run the watchdog disable
   ansible.builtin.set_fact:
     truenas_wdt_postinit: >-
       {{ (truenas_initscripts_raw.stdout | from_json)
          | selectattr('when', 'equalto', 'POSTINIT')
-         | selectattr('command', 'equalto', truenas_wdt_script)
+         | selectattr('command', 'in', [truenas_wdt_postinit_command, truenas_wdt_script])
          | list }}
   when: truenas_wdt_disable_enabled | bool
 
@@ -337,13 +365,13 @@
 # an unguarded task would add one entry per run and the hourly timer would
 # accumulate them forever, each one executing on every boot. Duplicates are
 # also the reason this asserts rather than silently using the first match.
-- name: Assert at most one POSTINIT entry runs the watchdog script
+- name: Assert at most one POSTINIT entry runs the watchdog disable
   ansible.builtin.assert:
     that:
       - truenas_wdt_postinit | length <= 1
     fail_msg: >-
-      {{ truenas_wdt_postinit | length }} POSTINIT entries already run
-      {{ truenas_wdt_script }} (ids
+      {{ truenas_wdt_postinit | length }} POSTINIT entries already run the
+      watchdog disable (ids
       {{ truenas_wdt_postinit | map(attribute='id') | list | join(', ') }}).
       initshutdownscript.create appends without checking, so duplicates
       accumulate silently and every one of them runs at boot. Remove the
@@ -362,7 +390,7 @@
       - call
       - initshutdownscript.create
       - "{{ {'type': 'COMMAND',
-             'command': truenas_wdt_script,
+             'command': truenas_wdt_postinit_command,
              'when': 'POSTINIT',
              'enabled': true,
              'timeout': truenas_wdt_postinit_timeout,
@@ -373,19 +401,26 @@
     - truenas_wdt_postinit | length == 0
   changed_when: true
 
-# An entry that exists but is disabled is the failure this would otherwise
-# miss: present in the query, so no duplicate is created, and inert at boot.
-- name: Re-enable the watchdog POSTINIT entry if it was switched off
+# Two states this would otherwise miss. An entry that exists but is disabled
+# is present in the query, so no duplicate is created, and inert at boot. And
+# the legacy entry that runs truenas_wdt_script works today but fails on the
+# first boot after a version upgrade (see truenas_wdt_postinit_command).
+- name: Converge the watchdog POSTINIT entry to the inline command, enabled
   ansible.builtin.command:
     argv:
       - midclt
       - call
       - initshutdownscript.update
       - "{{ truenas_wdt_postinit[0].id | string }}"
-      - "{{ {'enabled': true} | to_json }}"
+      - "{{ {'command': truenas_wdt_postinit_command,
+             'enabled': true,
+             'timeout': truenas_wdt_postinit_timeout} | to_json }}"
   become: true
   when:
     - truenas_wdt_disable_enabled | bool
     - truenas_wdt_postinit | length == 1
-    - not (truenas_wdt_postinit[0].enabled | default(false) | bool)
+    - >-
+      truenas_wdt_postinit[0].command != truenas_wdt_postinit_command
+      or not (truenas_wdt_postinit[0].enabled | default(false) | bool)
+      or truenas_wdt_postinit[0].timeout | default(0) | int != truenas_wdt_postinit_timeout | int
   changed_when: true
