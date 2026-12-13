@@ -641,6 +641,40 @@ After 3.32, the `adminnetworkpolicies` and `baselineadminnetworkpolicies` CRDs
 (`policy.networking.k8s.io`) are no longer in the manifest. The replace leaves
 them in place. They held no objects on 2026-12-13; deleting them is optional.
 
+### Switching the kube-proxy mode
+
+Decision and background: `docs/decisions/2026-12-13-kube-proxy-nftables.md`.
+Needs Calico 3.32 or later first ("Upgrading Calico" above). The playbook
+refuses nftables otherwise. No timer runs it.
+
+```bash
+# 1. Gates: 3 nodes Ready, etcd 3/3 healthy, all Argo CD apps Healthy, and
+#    calico-node on v3.32 or later.
+kubectl -n kube-system get ds calico-node -o wide
+
+# 2. Dry run: checks the Calico version and the ConfigMap, shows the change.
+ansible-playbook playbooks/k8s_kube_proxy_mode.yml --check
+
+# 3. For real: patches the mode line, rolls kube-proxy one node at a time, then
+#    checks on every node that kube-ipvs0 is gone and nft has table ip kube-proxy.
+ansible-playbook playbooks/k8s_kube_proxy_mode.yml
+```
+
+Verify:
+
+- The play's node checks passed on all three nodes, kube-proxy is 3/3 Ready,
+  and its logs (`kubectl -n kube-system logs -l k8s-app=kube-proxy`) show no
+  errors since the restart.
+- Services answer: the API through the VIP, a ClusterIP and a MetalLB IP
+  (for example Grafana and Argo CD), and DNS from a pod.
+- k8s-argocd#204: from a pod with the lab-scout labels and policy, 30 or more
+  attempts to `10.96.0.1:443` should all be blocked, while `api.github.com:443`
+  stays open.
+- calico-node logs show it moved to nftables mode (it restarts itself on the
+  change), and all calico-node pods are Ready.
+
+Rollback: `ansible-playbook playbooks/k8s_kube_proxy_mode.yml -e k8s_kube_proxy_mode=ipvs`.
+
 ### Rebooting a Proxmox node
 
 A PVE host reboot is planned maintenance, never a quick fix for a
