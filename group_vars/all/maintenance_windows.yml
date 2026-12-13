@@ -31,7 +31,7 @@
 #   command-center1  runs these timers. Reboot it by hand.
 #   truenas          a NAS reboot stops every NFS and iSCSI client in the lab.
 
-maintenance_alertmanager_url: http://192.168.1.233:9093
+maintenance_alertmanager_url: "{{ alertmanager_url }}"
 
 # Runs the windows. A Proxmox window refuses to start while its host runs it.
 maintenance_control_node: command-center1

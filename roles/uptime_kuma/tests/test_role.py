@@ -65,7 +65,9 @@ def defaults() -> dict[str, Any]:
 
 
 def host_vars(**extra: Any) -> dict[str, Any]:
-    variables = defaults()
+    # group_vars/all applies to vm117 too and supplies alertmanager_url.
+    variables = yaml.safe_load((ROLE.parents[1] / "group_vars" / "all" / "main.yml").read_text())
+    variables.update(defaults())
     variables.update({
         "ansible_host": "192.168.1.129",
         "ansible_check_mode": False,

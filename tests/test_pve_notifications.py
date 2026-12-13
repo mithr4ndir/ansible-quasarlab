@@ -44,8 +44,18 @@ def _lookup(kind: str, name: str) -> str:
     return (ROLE / "files" / name).read_text().rstrip("\n")
 
 
+def resolved_defaults() -> dict:
+    """Role defaults resolved the way a play resolves them, group_vars/all included."""
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar
+    variables = yaml.safe_load((REPO / "group_vars" / "all" / "main.yml").read_text())
+    variables.update(yaml.safe_load(DEFAULTS.read_text()))
+    templar = Templar(loader=DataLoader(), variables=variables)
+    return {k: templar.template(v) for k, v in yaml.safe_load(DEFAULTS.read_text()).items()}
+
+
 def render(**overrides) -> str:
-    variables = yaml.safe_load(DEFAULTS.read_text())
+    variables = resolved_defaults()
     variables.update(overrides)
     variables["ansible_managed"] = "Ansible managed"
     # trim_blocks matches ansible.builtin.template's default.
