@@ -37,11 +37,19 @@
     state: started
   when: qdevice_status.stdout == 'configured'
 
+# PVE 9 replaces HA groups with HA rules. Once every node runs 9, the CRM
+# migrates gpu-vms to a node-affinity rule plus `failback 0` on vm:115, deletes
+# groups.cfg, and from then on every group command dies with "ha groups have
+# been migrated to rules". That is the expected end state, not an error, so the
+# group tasks below stand down instead of failing deploy-ha every hour.
 - name: Check existing HA groups
   ansible.builtin.command:
     cmd: ha-manager groupconfig
   register: ha_groups
   changed_when: false
+  failed_when:
+    - ha_groups.rc != 0
+    - "'migrated to rules' not in ha_groups.stderr"
   when: inventory_hostname == 'pve'
 
 - name: Create HA group for GPU VMs (prefer pve2)
@@ -49,6 +57,7 @@
     cmd: ha-manager groupadd gpu-vms --nodes pve2,pve --nofailback 1
   when:
     - inventory_hostname == 'pve'
+    - "'migrated to rules' not in ha_groups.stderr"
     - "'gpu-vms' not in ha_groups.stdout"
 
 - name: Check existing HA resources
@@ -60,7 +69,9 @@
 
 - name: Add jellyfin VM to HA
   ansible.builtin.command:
-    cmd: ha-manager add vm:115 --state started --group gpu-vms --max_restart 3 --max_relocate 2
+    cmd: >-
+      ha-manager add vm:115 --state started --max_restart 3 --max_relocate 2
+      {{ '--failback 0' if 'migrated to rules' in ha_groups.stderr else '--group gpu-vms' }}
   when:
     - inventory_hostname == 'pve'
     - "'vm:115' not in ha_status.stdout"

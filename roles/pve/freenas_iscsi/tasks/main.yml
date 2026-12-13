@@ -1,146 +1,25 @@
 ---
-# This role manages the freenas-proxmox package which patches Proxmox
-# to support ZFS-over-iSCSI with TrueNAS. The patches break on every
-# PVE upgrade because the patched files get replaced by new versions.
-#
-# The package uses dpkg triggers to auto-repatch, but sometimes the
-# triggers fail (patch doesn't apply cleanly to new version).
-# This role ensures the package and repo are properly configured,
-# and can re-apply patches when needed.
+# The freenas-proxmox v2 plugin (tasks in plugin_v2.yml) only works on PVE 8.
+# PVE 9 is the end of it: the package bundles no 9.x patch, its dpkg trigger
+# fails the dist-upgrade, and v3 and later are a different package that cannot
+# be installed next to it (truenas-proxmox Breaks freenas-proxmox << 3.0.0).
+# docs/upgrades/pve9.md moves every disk off the v2 storage first, then sets
+# pve_freenas_v2_plugin: false so this role stops reinstalling the package.
+- name: Refuse the v2 plugin on anything but PVE 8 (Debian bookworm)
+  ansible.builtin.assert:
+    that:
+      - not pve_freenas_v2_plugin or ansible_facts['distribution_release'] == 'bookworm'
+    fail_msg: >-
+      freenas-proxmox v2 cannot run on {{ ansible_facts['distribution_release'] }}.
+      Set pve_freenas_v2_plugin to false for this host; see docs/upgrades/pve9.md.
+    quiet: true
 
-- name: Install prerequisites
-  ansible.builtin.apt:
-    name:
-      - git
-      - patch
-    state: present
+- name: Manage the freenas-proxmox v2 plugin
+  ansible.builtin.include_tasks: plugin_v2.yml
+  when: pve_freenas_v2_plugin
 
-- name: Add KSATechnologies GPG key
-  ansible.builtin.shell: |
-    curl -fsSL {{ freenas_proxmox_keyring_url }} | gpg --dearmor -o /usr/share/keyrings/ksatechnologies-truenas-proxmox-keyring.gpg
-  args:
-    creates: /usr/share/keyrings/ksatechnologies-truenas-proxmox-keyring.gpg
-
-- name: Configure KSATechnologies APT repository
-  ansible.builtin.copy:
-    dest: /etc/apt/sources.list.d/ksatechnologies-repo.list
-    content: |
-      # Source: KSATechnologies
-      # Site: https://cloudsmith.io
-      # Repository: KSATechnologies / truenas-proxmox
-      # Description: TrueNAS plugin for Proxmox VE - Production
-      {{ freenas_proxmox_repo }}
-    owner: root
-    group: root
-    mode: '0644'
-  register: repo_changed
-
-- name: Update APT cache after repo change
-  ansible.builtin.apt:
-    update_cache: true
-  when: repo_changed.changed
-
-# Exit 1 means dpkg has never heard of the package, which is a fresh node. The
-# status is part of the output because a removed package keeps its version.
-- name: Read the installed freenas-proxmox version
-  ansible.builtin.command:
-    argv:
-      - dpkg-query
-      - --show
-      - --showformat=${db:Status-Status} ${Version}
-      - freenas-proxmox
-  register: freenas_proxmox_installed
-  changed_when: false
-  failed_when: freenas_proxmox_installed.rc not in [0, 1]
-  check_mode: false
-
-# The package is held (see below), so moving the pin has to override the hold.
-# allow_change_held_packages does that for this one transaction. This used to be
-# an unconditional unhold here and a re-hold below, which reported two changes
-# per node per hour, opened a window every run where a blanket upgrade could
-# replace the plugin, and left the package unheld if the install failed.
-- name: Install freenas-proxmox package
-  ansible.builtin.apt:
-    name: "freenas-proxmox={{ freenas_proxmox_version }}"
-    state: present
-    allow_downgrade: true
-    allow_change_held_packages: true
-    update_cache: true
-  when: freenas_proxmox_installed.stdout != 'installed ' ~ freenas_proxmox_version
-
-# Codifying a hold that already existed by hand on both nodes and earned its
-# keep on 2026-08-23: a manual `apt upgrade` on pve pulled 64 packages including
-# pve-manager 8.4.19 -> 8.4.21, and this hold is why the storage plugin was not
-# replaced along with them. unattended-upgrades cannot reach this package anyway
-# (it is o=cloudsmith, not an allowed origin), but a human running apt upgrade
-# can, and that is exactly the path that hit us.
-- name: Hold freenas-proxmox against blanket apt upgrades
-  ansible.builtin.dpkg_selections:
-    name: freenas-proxmox
-    selection: hold
-
-- name: Ensure freenas-proxmox git repo exists
-  ansible.builtin.git:
-    repo: "{{ freenas_git_repo }}"
-    dest: "{{ freenas_git_local_path }}"
-    version: "{{ freenas_git_branch }}"
-    force: true
-
-- name: Check if ZFSPlugin.pm is patched (contains 'freenas')
-  ansible.builtin.shell: grep -c "freenas" /usr/share/perl5/PVE/Storage/ZFSPlugin.pm
-  register: zfsplugin_patched
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Check if pvemanagerlib.js is patched (contains 'freenas')
-  ansible.builtin.shell: grep -c "freenas" /usr/share/pve-manager/js/pvemanagerlib.js
-  register: pvemanager_patched
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Check if apidoc.js is patched (contains 'freenas')
-  ansible.builtin.shell: grep -c "freenas" /usr/share/pve-docs/api-viewer/apidoc.js
-  register: apidoc_patched
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Patch ZFSPlugin.pm
-  ansible.builtin.shell: >
-    patch -s -b --ignore-whitespace
-    /usr/share/perl5/PVE/Storage/ZFSPlugin.pm
-    < {{ freenas_git_local_path }}/perl5/PVE/Storage/ZFSPlugin.pm.patch
-  when: zfsplugin_patched.stdout | default("0") == "0"
-  notify: Restart PVE services
-
-- name: Patch pvemanagerlib.js
-  ansible.builtin.shell: >
-    patch -s -b --ignore-whitespace
-    /usr/share/pve-manager/js/pvemanagerlib.js
-    < {{ freenas_git_local_path }}/pve-manager/js/pvemanagerlib.js.patch
-  when: pvemanager_patched.stdout | default("0") == "0"
-  notify: Restart PVE services
-
-- name: Patch apidoc.js
-  ansible.builtin.shell: >
-    patch -s -b --ignore-whitespace
-    /usr/share/pve-docs/api-viewer/apidoc.js
-    < {{ freenas_git_local_path }}/pve-docs/api-viewer/apidoc.js.patch
-  when: apidoc_patched.stdout | default("0") == "0"
-  notify: Restart PVE services
-
-- name: Install FreeNAS.pm LunCmd module
-  ansible.builtin.copy:
-    src: "{{ freenas_module_src }}"
-    dest: "{{ freenas_module_dest }}"
-    remote_src: true
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Restart PVE services
-
+# The boot gate below stays either way: it holds pve-guests until the TrueNAS
+# API answers, and the NFS storage the disks move to is on the same box.
 - name: Install wait-truenas-api helper script
   ansible.builtin.copy:
     src: wait-truenas-api.sh

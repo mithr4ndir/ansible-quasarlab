@@ -1,4 +1,9 @@
 ---
+# Whether this role installs, holds and patches the freenas-proxmox v2 plugin.
+# true only on PVE 8. Turned off per node during the PVE 9 upgrade, after no
+# disk is left on the v2 storage; the role refuses true on PVE 9.
+pve_freenas_v2_plugin: true
+
 # KSATechnologies freenas-proxmox package
 # Must match what is actually installed on the nodes. This pin sat at 2.2.0-1
 # while both nodes ran 2.4.0-1 (held), so `apt` was asked to downgrade a held

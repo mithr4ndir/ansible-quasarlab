@@ -72,9 +72,10 @@ roles/pve/common/tasks/main.yml command-instead-of-module
 roles/pve/common/tasks/main.yml fqcn[canonical]
 roles/pve/freenas_iscsi/defaults/main.yml var-naming[no-role-prefix]
 roles/pve/freenas_iscsi/defaults/main.yml yaml[line-length]
-roles/pve/freenas_iscsi/tasks/main.yml command-instead-of-module
 roles/pve/freenas_iscsi/tasks/main.yml no-handler
-roles/pve/freenas_iscsi/tasks/main.yml risky-shell-pipe
+roles/pve/freenas_iscsi/tasks/plugin_v2.yml command-instead-of-module
+roles/pve/freenas_iscsi/tasks/plugin_v2.yml no-handler
+roles/pve/freenas_iscsi/tasks/plugin_v2.yml risky-shell-pipe
 roles/pve/gpu_passthrough/tasks/main.yml command-instead-of-module
 roles/pve/gpu_passthrough/tasks/main.yml fqcn[canonical]
 roles/pve/ha/defaults/main.yml var-naming[no-role-prefix]
