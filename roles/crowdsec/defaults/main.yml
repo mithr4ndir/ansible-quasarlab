@@ -1,8 +1,9 @@
 ---
 # Images are pinned by tag and digest, never :latest, so a run only changes
-# what runs on npm when this file changes. Renovate tracks each pin through
-# the comment line directly above it (datasource and depName), keep the two
-# lines together. tests/test_npm_image_pins.py checks the format.
+# what runs on npm when this file changes. Renovate tracks any
+# `*_image: "repo:tag@sha256:..."` line in role defaults (customManagers in
+# renovate.json5), so keep that exact shape. The `# renovate:` lines are
+# documentation only. tests/test_npm_image_pins.py checks the format.
 # renovate: datasource=docker depName=crowdsecurity/crowdsec
 crowdsec_image: "crowdsecurity/crowdsec:v1.7.6@sha256:63b595fef92de1778573b375897a45dd226637ee9a3d3db9f57ac7355c369493"
 

@@ -23,11 +23,12 @@ DEFAULTS = yaml.safe_load(DEFAULTS_TEXT)
 TASKS = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
 V2 = "community.docker.docker_compose_v2"
 
-# The customManagers regex offered to the Renovate config (expert-gitops). If the
-# Renovate side settles on another convention, change both together.
+# The "Container images in role defaults" customManagers regex from the Renovate
+# config (ansible-quasarlab #287), with RE2's (?<name>) written as Python's
+# (?P<name>). If renovate.json5 changes that pattern, change this one too.
 RENOVATE_REGEX = re.compile(
-    r"# renovate: datasource=(?P<datasource>\S+) depName=(?P<depName>\S+)\n"
-    r"[a-z_]+: \"[^:\"]+:(?P<currentValue>[^@\"]+)@(?P<currentDigest>sha256:[a-f0-9]{64})\""
+    r'\n[a-z0-9_]+_image:\s*"(?P<depName>[^:"@\s]+):(?P<currentValue>[^@"\s]+)'
+    r'(?:@(?P<currentDigest>sha256:[a-f0-9]{64}))?"'
 )
 PIN = re.compile(r"^(?P<repo>[a-z0-9./_-]+):(?P<tag>[A-Za-z0-9._-]+)@sha256:[a-f0-9]{64}$")
 
@@ -97,7 +98,7 @@ class RenovateCanTrackThePins(unittest.TestCase):
             with self.subTest(var=var):
                 self.assertIn(repo, found)
                 m = found[repo]
-                self.assertEqual(m["datasource"], "docker")
+                self.assertIsNotNone(m["currentDigest"], "the digest must be inside the matched pin")
                 self.assertIn(f'{var}: "{repo}:{m["currentValue"]}@{m["currentDigest"]}"', DEFAULTS_TEXT)
 
     def test_no_image_reference_in_the_role_bypasses_the_pins(self):
