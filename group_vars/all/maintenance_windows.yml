@@ -38,7 +38,7 @@ maintenance_control_node: command-center1
 
 # Timers are installed by roles/cmd_center but stay disabled until this is
 # true. The first run of every window is for the operator to start by hand.
-maintenance_windows_timers_enabled: false
+maintenance_windows_timers_enabled: true
 
 maintenance_clusters:
   k8s_control_plane: [k8cluster1, k8cluster2, k8cluster3]

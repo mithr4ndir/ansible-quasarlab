@@ -216,8 +216,8 @@ def test_each_calendar_parses_and_is_utc(window):
     occurrences(window["on_calendar"], count=2)
 
 
-def test_the_timers_are_off_until_the_operator_turns_them_on():
-    assert SCHEDULE["maintenance_windows_timers_enabled"] is False
+def test_the_timers_are_on_after_the_first_by_hand_runs():
+    assert SCHEDULE["maintenance_windows_timers_enabled"] is True
     tasks = yaml.safe_load((REPO / "roles/cmd_center/tasks/ansible_timers.yml").read_text())
     switch = next(t for t in tasks if t.get("name") == "Enable or disable the maintenance window timers")
     assert switch["ansible.builtin.systemd"]["enabled"] == "{{ maintenance_windows_timers_enabled | bool }}"
