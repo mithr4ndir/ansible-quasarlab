@@ -27,22 +27,51 @@
   when: key_format_check.rc == 0
   become: true
 
-- name: Add the Kubernetes APT repository
-  ansible.builtin.apt_repository:
-    repo: >-
-      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
-      https://pkgs.k8s.io/core:/stable:/v{{ kubectl_short_version }}/deb/ /
-    filename: kubernetes
-    state: present
-    update_cache: true
+# The whole file, not ansible.builtin.apt_repository: that module adds a line
+# per channel and never removes the old one, so the 1.33 to 1.35 pin on
+# 2026-12-14 left both channels in kubernetes.list. Owning the file means a
+# channel change replaces the old line. kubectl and kube_pkg write the same
+# file the same way.
+- name: Point the Kubernetes APT repository at the pinned channel only
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    content: |
+      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ kubectl_short_version }}/deb/ /
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
   register: repo_added
+
+# Not a handler: the lists must be fresh for the very next task, and a
+# flush_handlers here would also flush other roles' pending handlers (k8s_init
+# runs containerd before this).
+- name: Refresh the apt lists after a channel change  # noqa: no-handler
+  ansible.builtin.apt:
+    update_cache: true
+  become: true
+  when: repo_added is changed
+
+# Under --check the repository task above only reports the channel change; the
+# sources file and apt's lists stay on the old channel, so apt cannot see the
+# new version and both the guard and the install would fail with "Version ...
+# was not found" (2026-12-14, the 1.33 to 1.35 pin). A check run says so and
+# skips them; the real run changes the channel first and always runs the guard.
+- name: Note that the channel change hides the new version from a check run
+  ansible.builtin.debug:
+    msg: >-
+      check mode: the apt channel would change to v{{ kubectl_short_version }},
+      which is not applied under --check, so kubectl={{ kube_version }} is not
+      visible to apt yet. The held-package guard and the install are skipped
+      here and run for real after the channel change.
+  when: ansible_check_mode and repo_added is changed
 
 # kubectl is held (and kubeadm/kubelet too, on hosts that carry those marks), so
 # a version change needs --allow-change-held-packages. That flag is not scoped to
 # the named package: if apt ever decided a dependency change was needed, it would
 # silently move other held packages too. Simulate first and refuse unless kubectl
 # is the only package apt would install, remove or purge. Read-only, so it also
-# runs under --check.
+# runs under --check, unless the channel is changing (see the note task above).
 - name: Refuse unless kubectl is the only package the pinned install would change
   ansible.builtin.shell: |
     set -o pipefail
@@ -57,6 +86,7 @@
   changed_when: false
   check_mode: false
   become: true
+  when: not (ansible_check_mode and repo_added is changed)
 
 - name: Install kubectl at the pinned cluster version
   become: true
@@ -68,6 +98,7 @@
         state: present
         allow_change_held_packages: true
         update_cache: false
+      when: not (ansible_check_mode and repo_added is changed)
   always:
     # In `always` so the hold is reasserted even if the install fails part way.
     # kubeadm and kubelet holds are deliberately left alone.
