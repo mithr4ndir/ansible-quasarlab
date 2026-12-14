@@ -1,0 +1,108 @@
+"""LAN-only NPM proxy hosts (issue #243).
+
+wazuh.herro.me published the Wazuh dashboard to the internet with no access
+list: 138 external IPs in 21 days, probing known exploit paths. The
+npm_access_log role's two include files now answer 403 to anyone outside the
+LAN and VPN for the hosts in npm_access_log_lan_only_hosts, except on the ACME path.
+
+Behaviour was rehearsed separately on openresty 1.25.3.2 (NPM 2.12.3's nginx)
+with a copy of proxy host 8's server block: LAN 200; outside 403 on every path,
+upper-case Host and ACME traversal attempts; ACME 200; other hosts untouched.
+These tests pin the rendered configuration that behaviour depends on.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from pathlib import Path
+
+import jinja2
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+ROLE = REPO / "roles" / "npm_access_log"
+
+
+def defaults() -> dict:
+    return yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+
+
+def render(name: str, **overrides) -> str:
+    # trim_blocks matches Ansible's template module default.
+    env = jinja2.Environment(trim_blocks=True, undefined=jinja2.StrictUndefined)
+    src = (ROLE / "templates" / f"{name}.j2").read_text()
+    return env.from_string(src).render(**{**defaults(), **overrides})
+
+
+def block(text: str, header: str) -> list[str]:
+    body = text.split(header + " {", 1)[1].split("}", 1)[0]
+    return [line.strip() for line in body.strip().splitlines() if line.strip()]
+
+
+def test_wazuh_dashboard_is_lan_only():
+    assert "wazuh.herro.me" in defaults()["npm_access_log_lan_only_hosts"]
+
+
+def test_sources_are_exactly_lan_openvpn_wireguard():
+    assert defaults()["npm_access_log_lan_only_sources"] == [
+        "192.168.1.0/24",
+        "192.168.2.0/24",
+        "192.168.3.0/24",
+    ]
+
+
+def test_sources_are_private_networks_only():
+    """A public range here would reopen the host to that range."""
+    for src in defaults()["npm_access_log_lan_only_sources"]:
+        net = ipaddress.ip_network(src)
+        assert net.is_private and net.prefixlen >= 16, src
+
+
+def test_hostnames_are_lowercase():
+    """nginx lowercases $host, so an upper-case entry would never match."""
+    for host in defaults()["npm_access_log_lan_only_hosts"]:
+        assert host == host.lower(), host
+
+
+def test_geo_and_host_maps_render_every_entry():
+    text = render("http_top.conf")
+    assert block(text, "geo $ql_from_lan") == [
+        "default 0;",
+        "192.168.1.0/24 1;",
+        "192.168.2.0/24 1;",
+        "192.168.3.0/24 1;",
+    ]
+    assert block(text, "map $host $ql_lan_only_host") == ["default 0;", "wazuh.herro.me 1;"]
+
+
+def test_deny_only_lan_only_host_from_outside_and_not_acme():
+    text = render("http_top.conf")
+    assert block(text, 'map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge" $ql_lan_only_deny') == [
+        "default 0;",
+        '"100" 1;',
+    ]
+    assert block(text, "map $uri $ql_acme_challenge") == [
+        "default 0;",
+        '"~^/\\.well-known/acme-challenge/" 1;',
+    ]
+
+
+def test_empty_host_list_denies_nothing():
+    text = render("http_top.conf", npm_access_log_lan_only_hosts=[])
+    assert block(text, "map $host $ql_lan_only_host") == ["default 0;"]
+
+
+def test_every_proxy_host_enforces_the_deny():
+    text = render("server_proxy.conf")
+    assert re.search(r"if \(\$ql_lan_only_deny\) \{\s*return 403;\s*\}", text)
+    # The JSON access log is still there: this role's original job.
+    assert "access_log /data/logs/json/access.log ql_json;" in text
+
+
+def test_maps_are_in_http_top_which_is_templated_before_server_proxy():
+    """server_proxy uses $ql_lan_only_deny, so the file defining it goes first."""
+    tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+    blk = next(t for t in tasks if "block" in t)
+    loop = blk["block"][0]["loop"]
+    assert loop == ["http_top.conf", "server_proxy.conf"]

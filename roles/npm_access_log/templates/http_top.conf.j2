@@ -29,3 +29,31 @@ log_format ql_json escape=json
     '"upstream_header_time":"$upstream_header_time",'
     '"user_agent":"$http_user_agent"'
     '}';
+
+# LAN-only proxy hosts (npm_access_log_lan_only_hosts, issue #243). The 403 itself is in
+# server_proxy.conf, which every proxy host includes. NPM access lists do the
+# same per host, but they live only in NPM's database; this is in code.
+geo $ql_from_lan {
+    default 0;
+{% for src in npm_access_log_lan_only_sources %}
+    {{ src }} 1;
+{% endfor %}
+}
+
+map $host $ql_lan_only_host {
+    default 0;
+{% for host in npm_access_log_lan_only_hosts %}
+    {{ host }} 1;
+{% endfor %}
+}
+
+map $uri $ql_acme_challenge {
+    default 0;
+    "~^/\.well-known/acme-challenge/" 1;
+}
+
+# Deny only a LAN-only host (1), from outside (0), not an ACME check (0).
+map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge" $ql_lan_only_deny {
+    default 0;
+    "100" 1;
+}
