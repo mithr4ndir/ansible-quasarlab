@@ -1,0 +1,45 @@
+# Self-hosted Renovate. The Renovate GitHub App (Mend) is not installed on
+# mithr4ndir, so Renovate runs here once a week and reads .github/renovate.json5.
+#
+# Needs one repository secret, RENOVATE_TOKEN: a fine-grained personal access
+# token scoped to this repository only, with
+#   Contents: read and write        (branches and commits)
+#   Pull requests: read and write   (open and update PRs)
+#   Issues: read and write          (the Dependency Dashboard issue, labels)
+#   Workflows: read and write       (bump action pins under .github/workflows)
+#   Metadata: read                  (mandatory)
+# GITHUB_TOKEN is not used for this: PRs opened with it do not trigger CI.
+name: renovate
+
+on:
+  schedule:
+    # Saturday 07:17 UTC, inside the config's weekend-morning schedule.
+    - cron: '17 7 * * 6'
+  # Run by hand after ticking a box on the Dependency Dashboard.
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Renovate
+        uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
+        with:
+          token: ${{ secrets.RENOVATE_TOKEN }}
+          renovate-version: '45.35.0'
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          # The config is already committed; never open an onboarding PR, and
+          # do nothing if the config file is ever removed.
+          RENOVATE_ONBOARDING: 'false'
+          RENOVATE_REQUIRE_CONFIG: required
+          RENOVATE_PLATFORM: github
+          LOG_LEVEL: info

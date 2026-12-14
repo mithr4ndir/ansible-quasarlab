@@ -1,13 +1,15 @@
-// Renovate for ansible-quasarlab. Read by the Renovate GitHub App (Mend hosted).
-// Policy shared by all three lab repos: weekly, minor and patch grouped per
+// Renovate for ansible-quasarlab. Run by .github/workflows/renovate.yml
+// (self-hosted: the Renovate GitHub App is not installed on mithr4ndir).
+// Policy shared by all three lab repos: weekend mornings UTC, minor and patch grouped per
 // directory (one role is one app here), majors on their own, labelled, never
 // merged automatically. A merge to main deploys within the hour (AGENTS.md).
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: ['config:recommended', ':dependencyDashboard'],
-  timezone: 'America/Los_Angeles',
-  schedule: ['* 0-5 * * 1'],
-  labels: ['dependencies', 'renovate'],
+  timezone: 'UTC',
+  // Weekend mornings UTC. The workflow runs Saturday 07:17 UTC, inside this.
+  schedule: ['* 6-11 * * 0,6'],
+  labels: ['renovate', 'area/ansible'],
   automerge: false,
   platformAutomerge: false,
   prConcurrentLimit: 10,
@@ -48,9 +50,22 @@
       customType: 'regex',
       description: 'Annotated version pins in role defaults and group_vars',
       managerFilePatterns: ['/(^|/)roles/.+/defaults/main\\.ya?ml$/', '/(^|/)group_vars/.+\\.ya?ml$/'],
+      // Optional keys, in this order: versioning, extractVersion, registryUrl.
       matchStrings: [
-        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\n[a-z0-9_]+_version:\\s*"?(?<currentValue>[^"\\s]+)"?',
+        '# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?(?: registryUrl=(?<registryUrl>\\S+))?\\n[a-z0-9_]+_version:\\s*"?(?<currentValue>[^"\\s]+)"?',
       ],
+    },
+    {
+      // kube_version is the apt version of kubeadm, kubelet and kubectl
+      // (pkgs.k8s.io), "1.35.12-1.1". Only the upstream part is matched, so the
+      // package revision suffix stays as it is.
+      customType: 'regex',
+      description: 'Kubernetes packages (kubeadm, kubelet, kubectl) from kube_version',
+      managerFilePatterns: ['/(^|/)group_vars/all/main\\.yml$/'],
+      matchStrings: ['\\nkube_version:\\s*"(?<currentValue>\\d+\\.\\d+\\.\\d+)-[^"]+"'],
+      depNameTemplate: 'kubernetes/kubernetes',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^v(?<version>.+)$',
     },
   ],
   packageRules: [
@@ -80,6 +95,71 @@
     {
       matchManagers: ['ansible-galaxy'],
       dependencyDashboardApproval: true,
+    },
+    {
+      // kubeadm upgrades one minor at a time, and kubelet and kubectl support one
+      // minor of skew. allowedVersions caps proposals at the cluster's minor + 1;
+      // tests/test_renovate_config.py fails until the cap moves with kube_version,
+      // so the PR that takes the cluster to the next minor also moves the cap.
+      description: 'Kubernetes packages: patches grouped, a minor only on approval, never past the next minor, never a major',
+      matchDepNames: ['kubernetes/kubernetes'],
+      allowedVersions: '<1.37.0',
+      separateMultipleMinor: true,
+      groupName: 'kubernetes packages',
+      addLabels: ['area/k8s'],
+      prBodyNotes: [
+        'kube_version drives kubeadm, kubelet and kubectl. Merging does not upgrade the cluster: nodes move through the k8s upgrade playbooks, one minor at a time, control plane first. Check that pkgs.k8s.io publishes this version with the same package revision before merging.',
+      ],
+    },
+    {
+      matchDepNames: ['kubernetes/kubernetes'],
+      matchUpdateTypes: ['minor'],
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchDepNames: ['kubernetes/kubernetes'],
+      matchUpdateTypes: ['major'],
+      enabled: false,
+    },
+    {
+      description: 'Argo CD: one minor per PR, on approval, as in the 3.0 to 3.6 upgrade (one PR and one verified run per minor)',
+      matchDepNames: ['argoproj/argo-cd'],
+      groupName: 'argo-cd',
+      separateMultipleMinor: true,
+      dependencyDashboardApproval: true,
+      addLabels: ['area/k8s'],
+      prBodyNotes: [
+        'Not on a timer: after merge the operator runs `scripts/run-cmd-center.sh --tags argocd`. Check the tested Kubernetes range for this minor in docs/operator-manual/tested-kubernetes-versions.md first.',
+      ],
+    },
+    {
+      description: 'Calico: on approval; each minor supports a fixed Kubernetes range, and the manifest hash must move with it',
+      matchDepNames: ['projectcalico/calico'],
+      groupName: 'calico',
+      separateMultipleMinor: true,
+      dependencyDashboardApproval: true,
+      addLabels: ['area/k8s', 'needs-sha256'],
+      prBodyNotes: [
+        'Set calico_manifest_sha256 to the sha256 of manifests/calico.yaml at the new tag in this PR, and check the Kubernetes range in the comment above calico_version.',
+      ],
+    },
+    {
+      matchDepNames: ['prometheus/node_exporter'],
+      addLabels: ['area/monitoring', 'needs-sha256'],
+      prBodyNotes: [
+        'Set node_exporter_tarball_sha256 to the linux-amd64 tarball sha256 from the release sha256sums.txt in this PR.',
+      ],
+    },
+    {
+      description: 'freenas-proxmox patches the PVE storage plugin and must match what the nodes run; 3.x is for PVE 9 and the role refuses v2 there',
+      matchDepNames: ['freenas-proxmox'],
+      dependencyDashboardApproval: true,
+      addLabels: ['area/proxmox'],
+    },
+    {
+      description: 'Never OPNsense firmware: it is upgraded on the firewall, and opnsense_min_version is a floor, not a pin',
+      matchPackageNames: ['opnsense/**', '/^opnsense[-/_]?(core|firmware)$/'],
+      enabled: false,
     },
   ],
 }

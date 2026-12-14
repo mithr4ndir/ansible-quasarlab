@@ -29,6 +29,8 @@ opnsense_reload: true
 
 # Oldest firmware the role runs against. The 26.7 release web server breaks
 # large API responses; 26.7.11p1 is the first version verified to work.
+# Deliberately not tracked by Renovate: OPNsense firmware is upgraded on the
+# firewall itself, and this is a floor the role checks, not a pin it installs.
 opnsense_min_version: 26.7.11
 
 # Hostname stays core.home.arpa: the Loki stream {host="core.home.arpa"},
