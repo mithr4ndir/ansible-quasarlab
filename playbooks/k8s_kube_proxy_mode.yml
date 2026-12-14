@@ -1,0 +1,178 @@
+---
+# Set the kube-proxy mode (default: nftables) and roll kube-proxy, then check
+# every node really left the old mode. No timer runs this; run it by hand from
+# command-center1 as the user who owns ~/.kube/config. Steps and the decision
+# behind it: docs/decisions/2026-12-13-kube-proxy-nftables.md and
+# docs/runbooks.md, "Switching the kube-proxy mode".
+#
+#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini --check   # gates, diff
+#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini           # for real
+#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini -e k8s_kube_proxy_mode=ipvs   # rollback
+#
+# Why: IPVS mode is deprecated since 1.35 and gated off in 1.40. It also lets
+# pods slip past Calico egress policy (k8s-argocd#204): in IPVS mode Calico
+# checks egress for service traffic in cali-OUTPUT, and a connection IPVS hands
+# to the node's own address is delivered locally without passing OUTPUT.
+#
+# Calico before 3.32 does not follow kube-proxy into nftables mode (its
+# nftablesMode defaults to Disabled, and 3.30 on iptables next to kube-proxy
+# nftables is unsupported). From 3.32 the default is Auto. So the first play
+# refuses nftables while calico-node runs anything older.
+#
+# The mode was set to ipvs by hand on the live ConfigMap; nothing in IaC set it.
+# kubeadm upgrade keeps the ConfigMap's settings, so this edit persists across
+# upgrades. Only the mode line changes: every other setting, including
+# ipvs.strictARP (which only matters in IPVS mode), stays as it is.
+
+- name: Set the kube-proxy mode and roll kube-proxy
+  hosts: cmd_center
+  gather_facts: false
+  become: false
+  vars:
+    k8s_kube_proxy_mode: nftables
+    k8s_kube_proxy_modes: [nftables, ipvs, iptables]
+    k8s_kube_proxy_min_calico: "3.32.0"
+    k8s_kube_proxy_rollout_timeout: 600
+    k8s_kube_proxy_calico_tag: >-
+      {{ (k8s_kube_proxy_calico.resources | first).spec.template.spec.containers
+         | selectattr('name', 'equalto', 'calico-node') | map(attribute='image')
+         | first | split(':') | last }}
+    k8s_kube_proxy_calico_ok: >-
+      {{ k8s_kube_proxy_mode != 'nftables'
+         or (k8s_kube_proxy_calico_tag | regex_replace('^v', ''))
+            is version(k8s_kube_proxy_min_calico, '>=') }}
+    k8s_kube_proxy_config: "{{ (k8s_kube_proxy_cm.resources | first).data['config.conf'] }}"
+    k8s_kube_proxy_current: "{{ (k8s_kube_proxy_config | from_yaml).mode }}"
+    k8s_kube_proxy_new_config: >-
+      {{ k8s_kube_proxy_config
+         | regex_replace('(?m)^mode: .*$', 'mode: ' ~ k8s_kube_proxy_mode) }}
+
+  tasks:
+    - name: Check the requested mode
+      ansible.builtin.assert:
+        that:
+          - k8s_kube_proxy_mode in k8s_kube_proxy_modes
+        fail_msg: "k8s_kube_proxy_mode must be one of {{ k8s_kube_proxy_modes }}"
+
+    - name: Read the calico-node DaemonSet
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ kubeconfig_path }}"
+        kind: DaemonSet
+        namespace: kube-system
+        name: calico-node
+      register: k8s_kube_proxy_calico
+
+    - name: Refuse nftables mode before Calico 3.32
+      ansible.builtin.assert:
+        that:
+          - k8s_kube_proxy_calico.resources | length == 1
+          - k8s_kube_proxy_calico_ok | bool
+        fail_msg: >-
+          calico-node runs {{ k8s_kube_proxy_calico_tag | default('nothing') }}.
+          Upgrade Calico to {{ k8s_kube_proxy_min_calico }} or later first
+          (playbooks/cmd_center.yml --tags calico).
+
+    - name: Read the kube-proxy ConfigMap
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ kubeconfig_path }}"
+        kind: ConfigMap
+        namespace: kube-system
+        name: kube-proxy
+      register: k8s_kube_proxy_cm
+
+    # The replacement below rewrites one line, so it needs exactly one top-level
+    # mode key to rewrite.
+    - name: Check the ConfigMap has exactly one mode line
+      ansible.builtin.assert:
+        that:
+          - k8s_kube_proxy_cm.resources | length == 1
+          - k8s_kube_proxy_config | regex_findall('(?m)^mode: .*$') | length == 1
+          - (k8s_kube_proxy_new_config | from_yaml).mode == k8s_kube_proxy_mode
+
+    - name: Show the change
+      ansible.builtin.debug:
+        msg: "kube-proxy mode {{ k8s_kube_proxy_current }} -> {{ k8s_kube_proxy_mode }}"
+
+    - name: Set the mode in the kube-proxy ConfigMap
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: patched
+        kind: ConfigMap
+        api_version: v1
+        namespace: kube-system
+        name: kube-proxy
+        merge_type: merge
+        definition:
+          data:
+            config.conf: "{{ k8s_kube_proxy_new_config }}"
+      when: k8s_kube_proxy_current != k8s_kube_proxy_mode
+      notify: Restart kube-proxy one node at a time
+
+    # Roll kube-proxy now, before the node checks in the next play.
+    - name: Restart kube-proxy if the mode changed
+      ansible.builtin.meta: flush_handlers
+
+  handlers:
+    # kube-proxy reads its config only at start. The DaemonSet rolls one node at
+    # a time (maxUnavailable 1, maxSurge 0). On start in the new mode kube-proxy
+    # removes the old mode's rules and, leaving IPVS, the kube-ipvs0 interface.
+    - name: Restart kube-proxy one node at a time
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: patched
+        kind: DaemonSet
+        api_version: apps/v1
+        namespace: kube-system
+        name: kube-proxy
+        definition:
+          spec:
+            template:
+              metadata:
+                annotations:
+                  kubectl.kubernetes.io/restartedAt: "{{ now(utc=true).isoformat() }}"
+        wait: true
+        wait_timeout: "{{ k8s_kube_proxy_rollout_timeout }}"
+
+# kube-proxy skips the IPVS cleanup without an error if it cannot load ip_vs,
+# and Calico keeps its IPVS handling while kube-ipvs0 exists, which keeps the
+# #204 bypass. So check each node rather than trusting the rollout.
+- name: Check every node left the old mode
+  hosts: k8s
+  gather_facts: false
+  become: true
+  vars:
+    k8s_kube_proxy_mode: nftables
+  tasks:
+    - name: Look for the kube-ipvs0 interface
+      ansible.builtin.command: ip -o link show kube-ipvs0
+      register: k8s_kube_proxy_ipvs_link
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look for the kube-proxy nftables tables
+      ansible.builtin.command: nft list tables
+      register: k8s_kube_proxy_nft
+      changed_when: false
+      check_mode: false
+
+    - name: Check the node left IPVS for nftables
+      ansible.builtin.assert:
+        that:
+          - k8s_kube_proxy_ipvs_link.rc != 0
+          - "'table ip kube-proxy' in k8s_kube_proxy_nft.stdout_lines"
+        fail_msg: >-
+          {{ inventory_hostname }}: kube-ipvs0 still present or no kube-proxy
+          nftables table ({{ k8s_kube_proxy_nft.stdout_lines }})
+      when:
+        - not ansible_check_mode
+        - k8s_kube_proxy_mode == 'nftables'
+
+    - name: Check the node is back in IPVS mode
+      ansible.builtin.assert:
+        that:
+          - k8s_kube_proxy_ipvs_link.rc == 0
+        fail_msg: "{{ inventory_hostname }}: no kube-ipvs0 interface"
+      when:
+        - not ansible_check_mode
+        - k8s_kube_proxy_mode == 'ipvs'
