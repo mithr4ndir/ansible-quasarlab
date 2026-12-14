@@ -17,6 +17,15 @@ nginx_lb_key:  "/etc/nginx/certs/tls.key"
 # 1.33.11 cluster.
 kube_version: "1.33.11-1.1"
 
+# Alertmanager base URL, the single source for everything that posts to it or
+# probes it: the Wazuh integration (wazuh_alertmanager_url), PVE notifications
+# (pve_notifications_alertmanager_url), maintenance-window silences
+# (maintenance_alertmanager_url) and the Uptime Kuma probe. This is the MetalLB
+# address of Service monitoring/alertmanager-external in k8s-argocd. The Wazuh
+# hook once carried its own literal, 192.168.1.230 (Prometheus), and every
+# high-severity alert was refused for months (#235). No trailing slash.
+alertmanager_url: "http://192.168.1.233:9093"
+
 # Argo CD configuration
 argocd_git_repo: "https://github.com/mithr4ndir/k8s-argocd.git"
 argocd_version: "v3.6.6"

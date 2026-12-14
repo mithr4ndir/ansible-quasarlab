@@ -45,10 +45,11 @@ wazuh_indexer_admin_cert: /etc/wazuh-indexer/certs/admin.pem
 wazuh_indexer_admin_key: /etc/wazuh-indexer/certs/admin-key.pem
 wazuh_indexer_ca_cert: /etc/wazuh-indexer/certs/root-ca.pem
 
-# Alertmanager, through its MetalLB address (Service alertmanager-external). The
-# role used to post to 192.168.1.230, which is Prometheus, so nothing sent from
-# here ever arrived (#235). Same address as pve_notifications_alertmanager_url.
-wazuh_alertmanager_url: "http://192.168.1.233:9093"
+# Alertmanager base URL; the integration script appends /api/v2/alerts. Comes
+# from alertmanager_url in group_vars/all/main.yml. The role used to carry its
+# own literal, 192.168.1.230, which is Prometheus, so nothing sent from here
+# ever arrived (#235).
+wazuh_alertmanager_url: "{{ alertmanager_url }}"
 
 # Lowest rule level sent to Alertmanager, and from there to Discord. Level 12 is
 # where Wazuh's own scale starts calling an alert high. At level 10 the 24 hours

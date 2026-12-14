@@ -111,7 +111,7 @@ uptime_kuma_http_monitors:
     url: http://192.168.1.230:9090/-/ready
   - id: alertmanager
     name: Alertmanager
-    url: http://192.168.1.233:9093/-/ready
+    url: "{{ alertmanager_url }}/-/ready"
   - id: grafana
     name: Grafana
     url: http://192.168.1.229/api/health

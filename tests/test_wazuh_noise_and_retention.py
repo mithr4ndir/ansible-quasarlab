@@ -99,7 +99,12 @@ class ManagerConfig(unittest.TestCase):
     """Render ossec.conf with the role defaults and check what Wazuh will read."""
 
     def setUp(self):
-        self.defaults = yaml.safe_load((MGR / "defaults" / "main.yml").read_text())
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.template import Templar
+        raw = yaml.safe_load((MGR / "defaults" / "main.yml").read_text())
+        self.group_all = yaml.safe_load((REPO / "group_vars" / "all" / "main.yml").read_text())
+        templar = Templar(loader=DataLoader(), variables={**self.group_all, **raw})
+        self.defaults = {k: templar.template(v) for k, v in raw.items()}
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
         text = env.from_string((MGR / "templates" / "ossec.conf.j2").read_text()).render(**self.defaults)
         self.conf = ET.fromstring(text)
@@ -108,10 +113,10 @@ class ManagerConfig(unittest.TestCase):
         """#235: the hook pointed at Prometheus (.230), so every send was refused."""
         hooks = self.conf.findall("integration")
         self.assertEqual(len(hooks), 1)
-        pve = yaml.safe_load((REPO / "roles/pve/notifications/defaults/main.yml").read_text())
-        # The script appends /api/v2/alerts itself, the PVE webhook carries it.
-        self.assertEqual(hooks[0].findtext("hook_url") + "/api/v2/alerts",
-                         pve["pve_notifications_alertmanager_url"])
+        # One address for every Alertmanager client (group_vars/all/main.yml);
+        # the script appends /api/v2/alerts itself.
+        self.assertEqual(hooks[0].findtext("hook_url"), self.group_all["alertmanager_url"])
+        self.assertNotIn("192.168.1.230", hooks[0].findtext("hook_url"))
 
     def test_only_high_and_critical_levels_are_forwarded(self):
         level = int(self.conf.findtext("integration/level"))

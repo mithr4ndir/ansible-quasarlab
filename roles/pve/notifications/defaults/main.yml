@@ -1,9 +1,10 @@
 ---
-# Alertmanager v2 alerts endpoint, reachable from the PVE hosts. This is the
-# MetalLB address of the monitoring/alertmanager-external Service (the same
-# one uptime_kuma probes). Alertmanager has no auth, so the webhook needs no
-# secret and /etc/pve/priv/notifications.cfg stays untouched.
-pve_notifications_alertmanager_url: "http://192.168.1.233:9093/api/v2/alerts"
+# Alertmanager v2 alerts endpoint, reachable from the PVE hosts. The base URL
+# is alertmanager_url in group_vars/all/main.yml, shared with the Wazuh
+# integration, the maintenance windows and uptime_kuma. Alertmanager has no
+# auth, so the webhook needs no secret and /etc/pve/priv/notifications.cfg
+# stays untouched.
+pve_notifications_alertmanager_url: "{{ alertmanager_url }}/api/v2/alerts"
 
 # PVE severities forwarded to Alertmanager. Successful backups are `info`
 # (hourly, 24 a day), so they never leave the node.
