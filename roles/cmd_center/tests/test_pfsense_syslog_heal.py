@@ -346,3 +346,97 @@ def test_main_imports_the_tasks_behind_the_gate():
     main = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
     entry = next(t for t in main if t.get("ansible.builtin.import_tasks") == "pfsense_syslog_heal.yml")
     assert entry["when"] == "cmd_center_pfsense_syslog_heal_enabled | bool"
+
+
+# ---------------------------------------------------------------------------
+# Check mode: the template tasks write nothing under --check, and the systemd
+# module fails on a missing unit even in check mode, so the enable task and the
+# restart handler are skipped exactly when --check meets a host without the
+# unit. The when lists go through Ansible's own evaluator.
+# ---------------------------------------------------------------------------
+
+EVALUATE_WHEN = r"""
+import json, sys
+from ansible.parsing.dataloader import DataLoader
+from ansible.playbook.conditional import Conditional
+from ansible.plugins.loader import init_plugin_loader
+from ansible.template import Templar
+init_plugin_loader()
+data = json.load(sys.stdin)
+cond = Conditional(loader=DataLoader())
+cond.when = data["when"]
+print(json.dumps(cond.evaluate_conditional(Templar(loader=DataLoader()), data["vars"])))
+"""
+STAT = "Check whether the pfsense-syslog-heal timer unit is installed"
+NOTE = "Note that check mode cannot enable a timer it has not written"
+ENABLE = "Enable and start pfsense-syslog-heal timer"
+HANDLER = "Restart pfsense-syslog-heal timer"
+
+
+def _evaluate_when(when, variables: dict, tmp_path: Path) -> bool:
+    import sys
+
+    (tmp_path / "ansible.cfg").write_text("[defaults]\n")
+    proc = subprocess.run(
+        [sys.executable, "-c", EVALUATE_WHEN],
+        input=json.dumps({"when": when if isinstance(when, list) else [when], "vars": variables}),
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+             "ANSIBLE_CONFIG": str(tmp_path / "ansible.cfg"),
+             "ANSIBLE_LOCAL_TEMP": str(tmp_path / "ansible-tmp")},
+        capture_output=True, text=True, check=False, cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def _heal_tasks() -> list[dict]:
+    return yaml.safe_load((ROLE / "tasks" / "pfsense_syslog_heal.yml").read_text())
+
+
+def _task(name: str) -> dict:
+    return next(t for t in _heal_tasks() if t["name"] == name)
+
+
+def _handler() -> dict:
+    handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text())
+    return next(h for h in handlers if h["name"] == HANDLER)
+
+
+# (check mode, unit on disk, enable and handler run, debug note runs)
+CHECK_CASES = [
+    pytest.param(True, False, False, True, id="check-fresh-host"),
+    pytest.param(True, True, True, False, id="check-installed"),
+    pytest.param(False, False, True, False, id="apply-fresh-host"),
+    pytest.param(False, True, True, False, id="apply-installed"),
+]
+
+
+@pytest.mark.parametrize("check_mode,exists,expect_enable,expect_note", CHECK_CASES)
+def test_enable_and_handler_skip_only_in_check_mode_without_the_unit(
+    check_mode, exists, expect_enable, expect_note, tmp_path
+):
+    register = _task(STAT)["register"]
+    variables = {"ansible_check_mode": check_mode, register: {"stat": {"exists": exists}}}
+    assert _evaluate_when(_task(ENABLE)["when"], variables, tmp_path) is expect_enable
+    assert _evaluate_when(_handler()["when"], variables, tmp_path) is expect_enable
+    assert _evaluate_when(_task(NOTE)["when"], variables, tmp_path) is expect_note
+
+
+@pytest.mark.parametrize("check_mode", [True, False])
+def test_handler_still_runs_if_the_stat_never_registered(check_mode, tmp_path):
+    # e.g. a later task in the role notifies it under a tag that skipped the stat.
+    assert _evaluate_when(_handler()["when"], {"ansible_check_mode": check_mode}, tmp_path) is True
+
+
+def test_stat_reads_the_timer_path_before_the_enable_and_runs_under_check():
+    names = [t["name"] for t in _heal_tasks()]
+    assert names.index("Deploy pfsense-syslog-heal systemd units") < names.index(STAT) < names.index(ENABLE)
+    stat = _task(STAT)
+    assert stat["ansible.builtin.stat"]["path"] == "/etc/systemd/system/pfsense-syslog-heal.timer"
+    assert stat.get("check_mode") is not True  # stat must really run under --check
+    # The writing tasks must keep honouring --check.
+    for t in _heal_tasks():
+        if any(k in t for k in ("ansible.builtin.copy", "ansible.builtin.template", "ansible.builtin.file")):
+            assert "check_mode" not in t, t["name"]
+    for t in (stat, _task(NOTE), _task(ENABLE)):
+        assert "pfsense_syslog_heal" in t["tags"]
