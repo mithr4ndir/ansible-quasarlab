@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Daily etcd snapshot, managed by Ansible (roles/k8s/etcd_snapshot).
+# Runs as root from etcd-snapshot.timer. See the role README for restoring.
+#
+# Every run, including one that fails early, ends in write_metrics, so a broken
+# backup is visible as a metric.
+set -uo pipefail
+cd / || exit 1
+
+# The snapshot holds every Kubernetes Secret in clear text.
+umask 077
+
+BACKUP_DIR="{{ etcd_snapshot_mount_point }}"
+HOST_DIR="${BACKUP_DIR}/{{ etcd_snapshot_subdir }}/$(hostname -s)"
+RETENTION_DAYS={{ etcd_snapshot_retention_days }}
+WORK_DIR="{{ etcd_snapshot_work_dir }}"
+METRICS_FILE="{{ etcd_snapshot_metrics_file }}"
+CERT_FILE="{{ etcd_snapshot_cert_file }}"
+PKI_DIR="{{ etcd_snapshot_pki_dir }}"
+MANIFEST="{{ etcd_snapshot_manifest }}"
+CONTAINER="etcd-snapshot"
+
+SNAPSHOT="${WORK_DIR}/snapshot.db"
+ENCRYPTED="${WORK_DIR}/snapshot.db.cms"
+final="${HOST_DIR}/etcd_$(date -u +%Y%m%d_%H%M%S).db.cms"
+
+success=0
+size=0
+files=0
+
+log() { echo "$*"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+write_metrics() {
+    local now last_success tmp
+    now=$(date +%s)
+    if [[ $success -eq 1 ]]; then
+        last_success=$now
+    else
+        # Keep the previous value, so a failing backup ages instead of resetting.
+        last_success=$(awk '$1 == "etcd_snapshot_last_success_timestamp_seconds" {print $2}' \
+            "$METRICS_FILE" 2>/dev/null)
+    fi
+    # Same directory as the target, so the mv is an atomic rename. The name does
+    # not end in .prom, so node_exporter never reads a half-written file.
+    tmp="${METRICS_FILE}.$$"
+    if ! cat > "$tmp" <<METRICS
+# HELP etcd_snapshot_last_success_timestamp_seconds Unix time the last fully successful snapshot run finished (0 = never).
+# TYPE etcd_snapshot_last_success_timestamp_seconds gauge
+etcd_snapshot_last_success_timestamp_seconds ${last_success:-0}
+# HELP etcd_snapshot_last_run_timestamp_seconds Unix time the last snapshot run finished, successful or not.
+# TYPE etcd_snapshot_last_run_timestamp_seconds gauge
+etcd_snapshot_last_run_timestamp_seconds ${now}
+# HELP etcd_snapshot_last_run_success Whether the last run saved, verified, encrypted, copied and pruned (1=success, 0=failure).
+# TYPE etcd_snapshot_last_run_success gauge
+etcd_snapshot_last_run_success ${success}
+# HELP etcd_snapshot_size_bytes Size of the verified snapshot from the last run before encryption (0 = none).
+# TYPE etcd_snapshot_size_bytes gauge
+etcd_snapshot_size_bytes ${size}
+# HELP etcd_snapshot_files Snapshots from this node on the backup target after the last run.
+# TYPE etcd_snapshot_files gauge
+etcd_snapshot_files ${files}
+METRICS
+    then
+        echo "ERROR: cannot write metrics to ${METRICS_FILE}" >&2
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 0644 "$tmp" && mv -f "$tmp" "$METRICS_FILE"
+}
+
+# The container is a child of containerd, not of this script, so an interrupted
+# run could leave it behind and block the next one on its name.
+remove_container() {
+    ctr -n k8s.io tasks rm --force "$CONTAINER" >/dev/null 2>&1
+    ctr -n k8s.io containers rm "$CONTAINER" >/dev/null 2>&1
+    return 0
+}
+
+finish() {
+    remove_container
+    rm -f "$SNAPSHOT" "${SNAPSHOT}.part" "$ENCRYPTED" "${final}.partial"
+    write_metrics
+}
+trap finish EXIT
+# Turn a stop from systemd into a normal exit, so the trap above runs once.
+trap 'exit 143' TERM INT
+
+# Runs a tool from the etcd image already on this node. Certificates are mounted
+# read-only and the only writable path is the work directory.
+etcd_tool() {
+    timeout --kill-after=30 600 ctr -n k8s.io run --rm --net-host --read-only \
+        --mount "type=bind,src=${PKI_DIR},dst=/pki,options=rbind:ro" \
+        --mount "type=bind,src=${WORK_DIR},dst=/work,options=rbind:rw" \
+        "$image" "$CONTAINER" "$@"
+}
+
+# Without this check a missing mount would fill the root disk with snapshots that
+# look like backups.
+mountpoint -q "$BACKUP_DIR" || die "${BACKUP_DIR} is not mounted"
+[[ -s "$CERT_FILE" ]] || die "no recipient certificate at ${CERT_FILE}, refusing to store clear text"
+mkdir -p "$WORK_DIR" "$HOST_DIR" || die "cannot create ${WORK_DIR} or ${HOST_DIR}"
+
+image=$(awk '$1 == "image:" {print $2; exit}' "$MANIFEST")
+[[ -n "$image" ]] || die "no etcd image in ${MANIFEST}"
+
+remove_container
+rm -f "$SNAPSHOT" "${SNAPSHOT}.part" "$ENCRYPTED"
+
+log "Saving snapshot with ${image}"
+etcd_tool etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/pki/ca.crt \
+    --cert=/pki/healthcheck-client.crt --key=/pki/healthcheck-client.key \
+    snapshot save /work/snapshot.db || die "snapshot save failed"
+[[ -s "$SNAPSHOT" ]] || die "snapshot save left no file"
+
+status=$(etcd_tool etcdutl snapshot status /work/snapshot.db -w json) || die "snapshot status failed"
+log "Snapshot status: ${status}"
+keys=$(sed -n 's/.*"totalKey":\([0-9]*\).*/\1/p' <<< "$status")
+[[ "${keys:-0}" -gt 0 ]] || die "the snapshot holds no keys"
+size=$(stat -c %s "$SNAPSHOT")
+
+# AES-256-GCM is authenticated, so decrypting a damaged file fails.
+openssl cms -encrypt -binary -stream -outform DER -aes-256-gcm \
+    -in "$SNAPSHOT" -out "$ENCRYPTED" \
+    -recip "$CERT_FILE" -keyopt rsa_padding_mode:oaep || die "encryption failed"
+[[ $(stat -c %s "$ENCRYPTED") -gt $size ]] || die "the encrypted file is shorter than the snapshot"
+
+# The final name appears only once the whole file is on the share.
+cp "$ENCRYPTED" "${final}.partial" || die "copy to ${HOST_DIR} failed"
+sync "${final}.partial" || die "flush to ${HOST_DIR} failed"
+cmp -s "$ENCRYPTED" "${final}.partial" || die "the copy on ${HOST_DIR} differs"
+mv "${final}.partial" "$final" || die "rename on ${HOST_DIR} failed"
+
+# Reached only after a good snapshot, so a backup that keeps failing never
+# deletes the last good copies.
+find "$HOST_DIR" -maxdepth 1 -type f \( -name 'etcd_*.db.cms' -o -name 'etcd_*.partial' \) \
+    -mtime "+${RETENTION_DAYS}" -delete || die "pruning failed"
+files=$(find "$HOST_DIR" -maxdepth 1 -type f -name 'etcd_*.db.cms' | wc -l)
+
+success=1
+log "Stored ${final}, ${keys} keys, ${size} bytes, ${files} snapshot(s) kept"

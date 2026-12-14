@@ -1,0 +1,34 @@
+---
+# PEM certificate that snapshots are encrypted to. Public, so it can live in
+# group_vars/k8s.yml. Its private key must never be on a node or in this repo.
+#
+# Empty means the role installs nothing. An etcd snapshot holds every Kubernetes
+# Secret in clear text (the API server has no encryption at rest configured),
+# and file modes do not protect it on an NFS share other clients can mount. So
+# there is deliberately no unencrypted mode. See README.md to create the pair.
+etcd_snapshot_recipient_cert: ""
+
+# The share roles/postgresql dumps to. Snapshots get their own subdirectory,
+# which that role never lists or prunes.
+etcd_snapshot_nfs_server: "192.168.1.15"
+etcd_snapshot_nfs_path: "/mnt/tank/files/postgresql"
+etcd_snapshot_mount_point: "/mnt/etcd_backup"
+# `systemd-escape -p --suffix=mount` of the mount point.
+etcd_snapshot_mount_unit: "mnt-etcd_backup.mount"
+etcd_snapshot_subdir: "etcd"
+etcd_snapshot_retention_days: 14
+
+# One node at a time: the first k8s host in sort order runs at this hour (UTC),
+# the next an hour later, and so on.
+etcd_snapshot_first_hour: 5
+etcd_snapshot_minute: 15
+
+etcd_snapshot_pki_dir: "/etc/kubernetes/pki/etcd"
+# etcdctl and etcdutl come from the image this static pod runs, which is already
+# on the node, so they always match the server version.
+etcd_snapshot_manifest: "/etc/kubernetes/manifests/etcd.yaml"
+# Holds the clear-text snapshot while a run is in progress. On the root disk, not
+# the etcd disk, so a run cannot fill the volume etcd writes to.
+etcd_snapshot_work_dir: "/var/lib/etcd-snapshot"
+etcd_snapshot_cert_file: "/etc/etcd-snapshot-recipient.pem"
+etcd_snapshot_metrics_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/etcd_snapshot.prom"
