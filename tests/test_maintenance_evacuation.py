@@ -1,0 +1,419 @@
+"""Maintenance windows: moving guests off a Proxmox host before it reboots.
+
+The pve2 window refused because k8cluster2 and k8cluster3 (two of three etcd
+members) and command-center1 (which runs the window) all live on pve2. The
+evacuation step moves every control-plane member beyond the first, and the
+control node, to the other host, and back after the host passes its gates.
+
+Two facts shape it, both in the fixture, read with pvesh on 2026-12-13:
+  - pve is an Intel Xeon E5-2678 v3, pve2 an AMD Ryzen 9 5950X, and the VMs
+    use cpu type host, so a live move between them is not safe.
+  - command-center1's root disk and the k8cluster2/3 etcd disks are on storage
+    local to pve2, so a move must carry them (--targetstorage).
+
+No playbook is run. The planner is called directly on the fixture, and the
+playbook's expressions go through Ansible's own templating.
+
+Run from the repo root:
+    uv run --with pytest --with pyyaml --with jinja2 --with "ansible-core==2.16.3" \\
+        pytest -rs tests/test_maintenance_evacuation.py
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+SCHEDULE = yaml.safe_load((REPO / "group_vars/all/maintenance_windows.yml").read_text())
+PLAYBOOK = yaml.safe_load((REPO / "playbooks/maintenance-window.yml").read_text())
+TASKS = REPO / "playbooks/tasks"
+FIXTURE = json.loads((REPO / "tests/fixtures/maintenance_evacuation_2026-12-13.json").read_text())
+
+_spec = importlib.util.spec_from_file_location(
+    "mw_evacuation", REPO / "playbooks/filter_plugins/mw_evacuation.py")
+mw_evacuation = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mw_evacuation)
+
+SETTINGS = {k[len("maintenance_evacuate_"):]: v for k, v in SCHEDULE.items()
+            if k.startswith("maintenance_evacuate_")}
+INVENTORY = [r["name"] for r in FIXTURE["resources"] if r.get("type") == "qemu"]
+
+
+def plan(host: str, fixture: dict | None = None, **overrides) -> dict:
+    fixture = fixture or FIXTURE
+    settings = {**SETTINGS, **overrides}
+    return mw_evacuation.mw_evacuation_plan(
+        fixture["resources"], fixture["configs"], fixture["node_models"], host, settings,
+        SCHEDULE["maintenance_clusters"], SCHEDULE["maintenance_control_node"], INVENTORY,
+        fixture["ha_resources"])
+
+
+def with_cpu(vmid: int, cpu: str) -> dict:
+    fixture = copy.deepcopy(FIXTURE)
+    fixture["configs"][str(vmid)]["cpu"] = cpu
+    return fixture
+
+
+def node(fixture: dict, name: str) -> dict:
+    return next(r for r in fixture["resources"] if r.get("type") == "node" and r["node"] == name)
+
+
+# --- the fixture is the cluster the brief describes ------------------------------
+
+def test_the_fixture_has_the_facts_the_design_rests_on():
+    assert "Intel" in FIXTURE["node_models"]["pve"]
+    assert "AMD" in FIXTURE["node_models"]["pve2"]
+    for vmid in ("105", "109", "111"):
+        assert FIXTURE["configs"][vmid]["cpu"] == "host"
+    assert FIXTURE["configs"]["105"]["scsi0"].startswith("nvme_1tb:")
+    assert FIXTURE["configs"]["109"]["scsi1"].startswith("ssd_1:")
+    assert FIXTURE["configs"]["111"]["scsi1"].startswith("ssd_2:")
+    on_pve2 = {r["name"] for r in FIXTURE["resources"]
+               if r.get("type") == "qemu" and r["node"] == "pve2" and r["status"] == "running"}
+    assert {"command-center1", "k8cluster2", "k8cluster3"} <= on_pve2
+
+
+# --- today's cluster ------------------------------------------------------------
+
+def test_pve2_today_refuses_on_the_control_node_and_changes_nothing():
+    result = plan("pve2")
+    assert result["moves"] == [] and result["shed"] == []
+    assert result["refuse"].startswith("command-center1 runs this playbook and would have to move live")
+    assert "cpu type is host" in result["refuse"]
+    assert "cross_vendor_live is false" in result["refuse"]
+    assert result["refuse"].endswith("Nothing was changed.")
+    # Everything stays, so the existing gates see the host exactly as before.
+    assert result["staying"] == ["command-center1", "k8cluster2", "k8cluster3", "nginx2", "wazuh",
+                                 "authentik", "pbs2"]
+
+
+def test_pve_today_moves_nothing():
+    result = plan("pve")
+    assert result["refuse"] == ""
+    assert result["target"] == "pve2"
+    assert result["moves"] == [] and result["shed"] == []
+    assert "k8cluster1" in result["staying"]  # the first member stays and goes down alone
+
+
+def test_pve2_without_the_control_node_moves_k8cluster3_offline_with_its_etcd_disk():
+    result = plan("pve2", control_node=False)
+    assert result["refuse"] == ""
+    assert result["moves"] == [{
+        "name": "k8cluster3", "vmid": 111, "cluster": "k8s_control_plane", "mode": "offline",
+        "why": "cpu host across AMD Ryzen 9 5950X 16-Core Processor and Intel(R) Xeon(R) CPU E5-2678 v3 @ 2.50GHz",
+        "maxmem_gib": 16.0, "targetstorage": "ssd_2:SSD1", "return_targetstorage": "SSD1:ssd_2",
+    }]
+    assert "k8cluster2" in result["staying"] and "command-center1" in result["staying"]
+    assert result["shed"] == []  # 16 GiB fits in pve's 35.9 GiB with 8 to spare
+
+
+def test_pve2_once_the_control_node_is_portable_and_opted_in():
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True)
+    assert result["refuse"] == ""
+    assert [(m["name"], m["mode"], m["targetstorage"], m["return_targetstorage"]) for m in result["moves"]] == [
+        ("k8cluster3", "offline", "ssd_2:SSD1", "SSD1:ssd_2"),
+        ("command-center1", "live", "nvme_1tb:SSD2", "SSD2:nvme_1tb"),
+    ]
+    # 32 GiB into 35.9 GiB free would leave 3.9 < 8, so llm1 is shut down.
+    assert (result["target_free_gib"], result["need_gib"], result["reserve_gib"]) == (35.9, 32.0, 8.0)
+    assert result["shed"] == [{"name": "llm1", "vmid": 121, "mem_gib": 45.2}]
+    assert result["staying"] == ["k8cluster2", "nginx2", "wazuh", "authentik", "pbs2"]
+
+
+def test_a_portable_type_alone_is_not_enough_without_the_opt_in():
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"))
+    assert "cross_vendor_live is false" in result["refuse"]
+    assert "not in cross_vendor_cpu_types" not in result["refuse"]
+
+
+def test_same_vendor_hosts_move_live():
+    fixture = copy.deepcopy(FIXTURE)
+    fixture["node_models"]["pve"] = fixture["node_models"]["pve2"]
+    result = plan("pve2", fixture=fixture)
+    assert [(m["name"], m["mode"], m["why"]) for m in result["moves"]] == [
+        ("k8cluster3", "live", "same CPU vendor"), ("command-center1", "live", "same CPU vendor")]
+
+
+# --- memory ---------------------------------------------------------------------
+
+def test_no_sheddable_guest_means_refuse_with_the_numbers():
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True, sheddable=[])
+    assert result["moves"] == [] and result["shed"] == []
+    assert result["refuse"] == (
+        "pve has 35.9 GiB free, the guests leaving pve2 need 32.0 GiB and 8 GiB must stay free. "
+        "Shutting down no sheddable guest gives back 0.0 GiB, which is not enough. Nothing was changed.")
+
+
+def test_only_as_many_guests_are_shed_as_needed():
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True,
+                  sheddable=["llm1", "jellyfin"])
+    assert [s["name"] for s in result["shed"]] == ["llm1"]
+
+
+def test_shedding_that_still_falls_short_refuses():
+    fixture = with_cpu(105, "x86-64-v3")
+    llm = next(r for r in fixture["resources"] if r.get("name") == "llm1")
+    llm["mem"] = 2 * 1024 ** 3
+    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    assert result["moves"] == [] and result["shed"] == []
+    assert "Shutting down llm1 gives back 2.0 GiB, which is not enough" in result["refuse"]
+
+
+def test_enough_memory_sheds_nothing():
+    fixture = with_cpu(105, "x86-64-v3")
+    node(fixture, "pve")["mem"] = 40 * 1024 ** 3
+    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    assert result["refuse"] == "" and result["shed"] == []
+
+
+# --- refusals before anything changes -------------------------------------------
+
+def test_an_ha_resource_is_refused():
+    fixture = copy.deepcopy(FIXTURE)
+    fixture["ha_resources"].append({"sid": "vm:111"})
+    result = plan("pve2", fixture=fixture, control_node=False)
+    assert result["refuse"] == "k8cluster3 is an HA resource; move it with ha-manager, not this step. Nothing was changed."
+    assert result["moves"] == []
+
+
+def test_a_passed_through_device_is_refused():
+    fixture = copy.deepcopy(FIXTURE)
+    fixture["configs"]["111"]["hostpci0"] = "0000:0a:00,pcie=1"
+    assert "passed-through PCI device" in plan("pve2", fixture=fixture, control_node=False)["refuse"]
+
+
+def test_a_disk_on_an_unmapped_local_storage_is_refused():
+    fixture = copy.deepcopy(FIXTURE)
+    fixture["configs"]["111"]["scsi2"] = "local-lvm:vm-111-disk-9,size=8G"
+    result = plan("pve2", fixture=fixture, control_node=False)
+    assert "scsi2 is on local-lvm, which is neither shared nor in local_storage_map[pve2][pve]" in result["refuse"]
+
+
+def test_two_local_storages_landing_on_one_are_refused():
+    fixture = copy.deepcopy(FIXTURE)
+    fixture["configs"]["111"]["scsi2"] = "ssd_1:vm-111-disk-9,size=8G"
+    result = plan("pve2", fixture=fixture, control_node=False)
+    assert "would both land on SSD1" in result["refuse"]
+
+
+def test_a_second_node_offline_refuses():
+    fixture = copy.deepcopy(FIXTURE)
+    node(fixture, "pve")["status"] = "offline"
+    assert "needs exactly one other online Proxmox node" in plan("pve2", fixture=fixture)["refuse"]
+
+
+def test_disabled_means_nothing_moves_and_the_old_gates_decide():
+    result = plan("pve2", enabled=False)
+    assert result["refuse"] == "" and result["moves"] == []
+    assert len(result["staying"]) == 7
+
+
+def test_the_shipped_settings_are_the_ones_these_tests_assume():
+    assert SETTINGS["enabled"] is True
+    assert SETTINGS["clusters"] == ["k8s_control_plane"]
+    assert SETTINGS["cross_vendor_live"] is False
+    assert SETTINGS["sheddable"] == ["llm1"]
+    assert SETTINGS["soak_seconds"] == 300
+    assert "host" not in SETTINGS["cross_vendor_cpu_types"]
+
+
+# --- the playbook ---------------------------------------------------------------
+
+ansible = pytest.importorskip("ansible")
+from ansible.parsing.dataloader import DataLoader  # noqa: E402
+from ansible.playbook.conditional import Conditional  # noqa: E402
+from ansible.plugins.loader import filter_loader  # noqa: E402
+from ansible.template import Templar  # noqa: E402
+
+filter_loader.add_directory(str(REPO / "playbooks/filter_plugins"))
+
+
+def template(expression, variables: dict):
+    return Templar(loader=DataLoader(), variables=variables).template(expression)
+
+
+def evaluate(condition: str, variables: dict) -> bool:
+    loader = DataLoader()
+    conditional = Conditional(loader=loader)
+    conditional.when = [condition]
+    return conditional.evaluate_conditional(Templar(loader=loader, variables=variables), variables)
+
+
+def load(name: str) -> list[dict]:
+    return yaml.safe_load((TASKS / name).read_text())
+
+
+def task(tasks: list[dict], name: str) -> dict:
+    return next(t for t in tasks if t["name"] == name)
+
+
+def test_the_playbook_computes_the_plan_the_tests_check():
+    # The set_fact in maintenance_evacuate_plan.yml, fed the registered results
+    # the read tasks would give, through Ansible's templating and the real filter.
+    fact = task(load("maintenance_evacuate_plan.yml"), "Plan the evacuation")
+    running = [r for r in FIXTURE["resources"]
+               if r.get("type") == "qemu" and r["node"] == "pve2" and r["status"] == "running"]
+    variables = {
+        **{f"maintenance_evacuate_{k}": v for k, v in SETTINGS.items()},
+        "maintenance_clusters": SCHEDULE["maintenance_clusters"],
+        "maintenance_control_node": SCHEDULE["maintenance_control_node"],
+        "mw_hosts": ["pve2"], "groups": {"all": INVENTORY},
+        "mw_evac_resources": {"stdout": json.dumps(FIXTURE["resources"])},
+        "mw_evac_ha": {"stdout": json.dumps(FIXTURE["ha_resources"])},
+        "mw_evac_node_status": {"results": [
+            {"mw_evac_node": n, "stdout": json.dumps({"cpuinfo": {"model": m}})}
+            for n, m in FIXTURE["node_models"].items()]},
+        "mw_evac_configs": {"results": [
+            {"mw_evac_vmid": r["vmid"], "stdout": json.dumps(FIXTURE["configs"][str(r["vmid"])])}
+            for r in running]},
+    }
+    variables.update({k: template(v, variables) for k, v in fact.get("vars", {}).items()
+                      if isinstance(v, str)})
+    variables["settings"] = template(fact["vars"]["settings"], variables)
+    result = template(fact["ansible.builtin.set_fact"]["mw_evac"], variables)
+    assert result == plan("pve2")
+    assert result["refuse"].startswith("command-center1 runs this playbook")
+
+
+def test_the_plan_runs_before_the_existing_refuse_gates_and_the_silences():
+    names = [t["name"] for t in PLAYBOOK[0]["tasks"]]
+    assert names.index("Plan which guests leave the Proxmox host") < names.index(
+        "Refuse while the host runs two members of one cluster") < names.index("Create the silences")
+    assert task(PLAYBOOK[0]["tasks"], "Plan which guests leave the Proxmox host")["when"] == "mw.class == 'proxmox'"
+
+
+def test_the_existing_gates_judge_only_the_guests_that_stay():
+    narrow = task(load("maintenance_evacuate_plan.yml"), "Leave only the guests that stay on the host in mw_guests")
+    stays = template(narrow["ansible.builtin.set_fact"]["mw_guests"], {
+        "mw_guests": ["command-center1", "k8cluster2", "k8cluster3", "nginx2"],
+        "mw_evac": {"moves": [{"name": "k8cluster3"}, {"name": "command-center1"}]}})
+    assert stays == ["k8cluster2", "nginx2"]
+    two = task(PLAYBOOK[0]["tasks"], "Refuse while the host runs two members of one cluster")
+    control = task(PLAYBOOK[0]["tasks"], "Refuse while the Proxmox host runs the control node")
+    members = SCHEDULE["maintenance_clusters"]["k8s_control_plane"]
+    item = {"key": "k8s_control_plane", "value": members}
+    assert evaluate(two["ansible.builtin.assert"]["that"], {"item": item, "mw_guests": stays})
+    assert evaluate(control["ansible.builtin.assert"]["that"],
+                    {"maintenance_control_node": "command-center1", "mw_guests": stays})
+    # Without the move, the same gates still refuse, word for word as before.
+    assert not evaluate(two["ansible.builtin.assert"]["that"],
+                        {"item": item, "mw_guests": ["k8cluster2", "k8cluster3"]})
+
+
+def test_moved_and_shed_guests_are_silenced_and_gated():
+    record = task(PLAYBOOK[0]["tasks"], "Record what the window touches")
+    affected = template(record["ansible.builtin.set_fact"]["mw_affected"], {
+        "mw_hosts": ["pve2"], "mw_guests": ["k8cluster2"], "mw_evac_moved": ["k8cluster3", "command-center1"],
+        "mw_evac_shed": ["llm1"]})
+    assert affected == ["pve2", "k8cluster2", "k8cluster3", "command-center1", "llm1"]
+    gates = task(PLAYBOOK[0]["tasks"], "Put each guest of the Proxmox host in the group for its gates")
+    assert gates["loop"] == "{{ mw_guests + mw_evac_moved + mw_evac_shed }}"
+
+
+def test_the_plays_run_in_the_order_the_design_needs():
+    names = [p.get("name") for p in PLAYBOOK]
+    order = [
+        "Open the maintenance window",
+        "Make room on the target, then move the control node",
+        "Move the control-plane members off the Proxmox host, one at a time",
+        "Patch and reboot a Proxmox host",
+        "Bring the control-plane members back, one at a time",
+        "Bring the control node back and start the guests shut down for room",
+        "Gate the Kubernetes nodes that ran on the Proxmox host",
+        "Close the maintenance window",
+    ]
+    assert [n for n in names if n in order] == order
+
+
+def test_control_plane_moves_are_one_at_a_time():
+    for name in ("Move the control-plane members off the Proxmox host, one at a time",
+                 "Bring the control-plane members back, one at a time"):
+        play = next(p for p in PLAYBOOK if p.get("name") == name)
+        assert play["hosts"] == "mw_evacuate_k8s"
+        assert play["serial"] == 1 and play["any_errors_fatal"] is True
+
+
+def test_the_way_back_uses_the_return_storage_map():
+    back = next(p for p in PLAYBOOK if p.get("name") == "Bring the control-plane members back, one at a time")
+    v = back["tasks"][0]["vars"]
+    assert v["mw_move_from"] == "{{ mw_evac.target }}" and v["mw_move_to"] == "{{ mw_evac.host }}"
+    assert v["mw_move_storage"] == "{{ mw_move.return_targetstorage }}"
+    ctl = next(p for p in PLAYBOOK if p.get("name") == "Bring the control node back and start the guests shut down for room")
+    assert ctl["tasks"][0]["vars"]["mw_mig_storage"] == "{{ mw_control_move.return_targetstorage }}"
+    # Shed guests start last, after the moved guests freed the memory.
+    assert [t["name"] for t in ctl["tasks"]][-1] == "Start the guests that were shut down for room"
+
+
+@pytest.mark.parametrize("mode,storage,expected", [
+    ("live", "nvme_1tb:SSD2",
+     ["qm", "migrate", "105", "pve", "--online", "--with-local-disks", "--targetstorage", "nvme_1tb:SSD2"]),
+    ("offline", "ssd_2:SSD1", ["qm", "migrate", "111", "pve", "--with-local-disks", "--targetstorage", "ssd_2:SSD1"]),
+    ("live", "", ["qm", "migrate", "105", "pve", "--online"]),
+])
+def test_the_migrate_command(mode, storage, expected):
+    migrate = task(load("maintenance_migrate.yml"), "Migrate to the other host: {{ mw_mig_name }}")
+    vmid = 105 if expected[2] == "105" else 111
+    argv = template(migrate["ansible.builtin.command"]["argv"],
+                    {"mw_mig_vmid": vmid, "mw_mig_to": "pve", "mw_mig_mode": mode, "mw_mig_storage": storage})
+    assert argv == expected
+
+
+def test_the_migration_survives_the_control_node_losing_its_session():
+    tasks = load("maintenance_migrate.yml")
+    migrate = task(tasks, "Migrate to the other host: {{ mw_mig_name }}")
+    assert migrate["async"] >= 3600 and migrate["poll"] == 0
+    assert migrate["delegate_to"] == "{{ mw_mig_from }}"
+    wait = task(tasks, "Wait for the migration: {{ mw_mig_name }}")
+    assert "ansible.builtin.async_status" in wait and wait["delegate_to"] == "{{ mw_mig_from }}"
+    assert wait["retries"] * wait["delay"] >= 3600
+
+
+def test_the_soak_probes_every_ten_seconds_for_five_minutes_and_fails_on_one_miss():
+    block = load("maintenance_move_k8s.yml")[0]["block"]
+    soak = task(block, "Soak the Kubernetes API through the VIP")
+    probes = template(soak["loop"], {"maintenance_evacuate_soak_seconds": 300})
+    assert probes == list(range(30))
+    assert soak["loop_control"]["pause"] == 10
+    assert "--server=https://{{ vip_address }}:6443" in soak["ansible.builtin.command"]["argv"]
+    assert "until" not in soak
+    assert evaluate(soak["failed_when"], {"mw_move_soak": {"rc": 0, "stdout": "not ok"}})
+    assert not evaluate(soak["failed_when"], {"mw_move_soak": {"rc": 0, "stdout": "ok"}})
+
+
+def test_an_offline_move_drains_like_a_rolling_reboot():
+    block = load("maintenance_move_k8s.yml")[0]["block"]
+    names = [t["name"] for t in block]
+    assert names.index("Cordon the node before an offline move") < names.index(
+        "Stop the SQLite apps on this node") < names.index("Drain the node before an offline move") < names.index(
+        "Move the VM") < names.index("Gate the cluster after the move") < names.index(
+        "Uncordon the node after an offline move") < names.index("Soak the Kubernetes API through the VIP")
+    for name in ("Cordon the node before an offline move", "Drain the node before an offline move",
+                 "Uncordon the node after an offline move"):
+        assert task(block, name)["when"] == "mw_move.mode == 'offline'"
+
+
+def test_a_failed_move_says_where_the_vm_is_and_moves_nothing_back():
+    rescue = load("maintenance_move_k8s.yml")[0]["rescue"]
+    assert [list(t)[1] for t in rescue] == ["ansible.builtin.command", "ansible.builtin.fail"]
+    msg = template(rescue[1]["ansible.builtin.fail"]["msg"], {
+        "ansible_failed_task": {"name": "Wait for the migration of k8cluster3"}, "inventory_hostname": "k8cluster3",
+        "mw_move": {"vmid": 111, "mode": "offline"}, "mw_move_from": "pve2", "mw_move_to": "pve",
+        "mw_move_where": {"stdout": json.dumps([{"vmid": 111, "node": "pve2", "status": "stopped"}])},
+        "mw_move_cordon": {"changed": True, "failed": False}})
+    assert "Its VM is now stopped on pve2" in msg
+    assert "Nothing was moved back" in msg
+    assert "k8cluster3 IS LEFT CORDONED" in msg
+
+
+def test_the_plan_only_reads_and_runs_in_check_mode():
+    reads = [t for t in load("maintenance_evacuate_plan.yml") if "ansible.builtin.command" in t]
+    assert len(reads) == 4
+    for t in reads:
+        assert t["ansible.builtin.command"].startswith("pvesh get "), t["name"]
+        assert t["check_mode"] is False and t["changed_when"] is False, t["name"]

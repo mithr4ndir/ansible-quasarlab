@@ -437,10 +437,19 @@ def test_maintenance_window_k8s_class_goes_through_this_playbook():
     imports = [p for p in plays if p.get("ansible.builtin.import_playbook") == "k8s_rolling_reboot.yml"]
     assert len(imports) == 1
     assert "mw_k8s" in imports[0]["when"]
-    # No other drain anywhere that would bypass the stop.
+    # No drain anywhere that would bypass the stop. The maintenance window's
+    # offline move of a control-plane node (tasks/maintenance_move_k8s.yml)
+    # drains too, so the rule is: every file that drains imports the SQLite
+    # stop before the drain and the start after it.
+    drains = []
     for path in (REPO / "playbooks").rglob("*.yml"):
-        if path.name != "k8s_rolling_reboot.yml":
-            assert "'drain'" not in path.read_text(), path
+        text = path.read_text()
+        if "'drain'" not in text:
+            continue
+        drains.append(path.name)
+        stop, drain, start = (text.find(m) for m in ("k8s_sqlite_apps_stop.yml", "'drain'", "k8s_sqlite_apps_start.yml"))
+        assert -1 < stop < drain < start, f"{path.name} drains without the SQLite stop before and start after"
+    assert sorted(drains) == ["k8s_rolling_reboot.yml", "maintenance_move_k8s.yml"]
 
 
 # --- the rescue ----------------------------------------------------------------

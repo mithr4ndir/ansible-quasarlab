@@ -1,0 +1,121 @@
+---
+# Work out which guests leave the Proxmox host for its window, before any
+# silence or change. Imported by the "Open the maintenance window" play of
+# maintenance-window.yml, after mw_guests is read and before the refuse gates.
+# The planning is playbooks/filter_plugins/mw_evacuation.py; the settings are
+# maintenance_evacuate_* in group_vars/all/maintenance_windows.yml.
+#
+# Read-only, so it also runs in check mode, which is how --check prints the plan.
+#
+# pvesh, not community.proxmox: the window reaches Proxmox over SSH as root,
+# like every other step of this playbook, and the community.proxmox modules
+# need an API token, which would be a 1Password read per run.
+#
+# Sets:
+#   mw_evac    the plan: target, moves (name, vmid, cluster, mode, storage
+#              maps), shed, staying, the memory sums, and refuse
+#   mw_guests  narrowed to the guests that stay and go down with the host, so
+#              the refuse gates that follow judge what the reboot really stops
+
+- name: Read the cluster's nodes and guests
+  ansible.builtin.command: pvesh get /cluster/resources --output-format json
+  delegate_to: "{{ mw_hosts[0] }}"
+  register: mw_evac_resources
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Read each Proxmox node's CPU model
+  ansible.builtin.command: "pvesh get /nodes/{{ mw_evac_node }}/status --output-format json"
+  delegate_to: "{{ mw_hosts[0] }}"
+  loop: "{{ mw_evac_resources.stdout | from_json | selectattr('type', 'equalto', 'node') | map(attribute='node') | list }}"
+  loop_control:
+    loop_var: mw_evac_node
+  register: mw_evac_node_status
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Read the configs of the guests running on the host
+  ansible.builtin.command: "pvesh get /nodes/{{ mw_hosts[0] }}/qemu/{{ mw_evac_vmid }}/config --output-format json"
+  delegate_to: "{{ mw_hosts[0] }}"
+  loop: >-
+    {{ mw_evac_resources.stdout | from_json | selectattr('type', 'equalto', 'qemu')
+       | selectattr('node', 'equalto', mw_hosts[0]) | selectattr('status', 'equalto', 'running')
+       | map(attribute='vmid') | list }}
+  loop_control:
+    loop_var: mw_evac_vmid
+  register: mw_evac_configs
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Read the HA resources
+  ansible.builtin.command: pvesh get /cluster/ha/resources --output-format json
+  delegate_to: "{{ mw_hosts[0] }}"
+  register: mw_evac_ha
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Plan the evacuation
+  ansible.builtin.set_fact:
+    mw_evac: >-
+      {{ mw_evac_resources.stdout | from_json | mw_evacuation_plan(
+           configs, models, mw_hosts[0], settings, maintenance_clusters, maintenance_control_node,
+           groups['all'], mw_evac_ha.stdout | from_json) }}
+  vars:
+    configs: >-
+      {{ dict(mw_evac_configs.results | map(attribute='mw_evac_vmid') | map('string')
+              | zip(mw_evac_configs.results | map(attribute='stdout') | map('from_json'))) }}
+    models: >-
+      {{ dict(mw_evac_node_status.results | map(attribute='mw_evac_node')
+              | zip(mw_evac_node_status.results | map(attribute='stdout') | map('from_json')
+                    | map(attribute='cpuinfo') | map(attribute='model'))) }}
+    settings:
+      enabled: "{{ maintenance_evacuate_enabled }}"
+      clusters: "{{ maintenance_evacuate_clusters }}"
+      control_node: "{{ maintenance_evacuate_control_node }}"
+      reserve_gib: "{{ maintenance_evacuate_reserve_gib }}"
+      sheddable: "{{ maintenance_evacuate_sheddable }}"
+      cross_vendor_cpu_types: "{{ maintenance_evacuate_cross_vendor_cpu_types }}"
+      cross_vendor_live: "{{ maintenance_evacuate_cross_vendor_live }}"
+      shared_storages: "{{ maintenance_evacuate_shared_storages }}"
+      local_storage_map: "{{ maintenance_evacuate_local_storage_map }}"
+
+- name: Show the evacuation plan
+  ansible.builtin.debug:
+    msg: >-
+      {% if mw_evac.refuse %}REFUSED: {{ mw_evac.refuse }}
+      {% elif not mw_evac.moves %}Nothing leaves {{ mw_evac.host }}.
+      {% else %}Before patching {{ mw_evac.host }}, move to {{ mw_evac.target }}:
+      {% for m in mw_evac.moves %}{{ m.name }} (vm {{ m.vmid }}, {{ m.mode }}: {{ m.why }}{% if m.targetstorage %},
+      local disks {{ m.targetstorage }}{% endif %}); {% endfor %}
+      {{ mw_evac.target }} has {{ mw_evac.target_free_gib }} GiB free, they need {{ mw_evac.need_gib }} GiB,
+      {{ mw_evac.reserve_gib }} GiB must stay free.
+      {% if mw_evac.shed %}Shut down for the window to make room: {{ mw_evac.shed | map(attribute='name') | join(', ') }}
+      ({{ mw_evac.shed | map(attribute='mem_gib') | sum | round(1) }} GiB).{% endif %}
+      All of it comes back after {{ mw_evac.host }} passes its gates.{% endif %}
+
+- name: Refuse when the evacuation cannot be done safely
+  ansible.builtin.assert:
+    that: mw_evac.refuse | length == 0
+    fail_msg: "{{ mw_evac.refuse }}"
+    quiet: true
+
+- name: Leave only the guests that stay on the host in mw_guests
+  ansible.builtin.set_fact:
+    # reject, not difference: difference returns a set, in no fixed order.
+    mw_guests: "{{ mw_guests | reject('in', mw_evac.moves | map(attribute='name') | list) | list }}"
+    mw_evac_moved: "{{ mw_evac.moves | map(attribute='name') | list }}"
+    mw_evac_shed: "{{ mw_evac.shed | map(attribute='name') | select('in', groups['all']) | list }}"
+
+- name: Put the control-plane members that move in their group
+  ansible.builtin.add_host:
+    name: "{{ mw_evac_move.name }}"
+    groups: mw_evacuate_k8s
+  loop: "{{ mw_evac.moves | rejectattr('cluster', 'equalto', '') | list }}"
+  loop_control:
+    loop_var: mw_evac_move
+    label: "{{ mw_evac_move.name }}"
+  changed_when: false

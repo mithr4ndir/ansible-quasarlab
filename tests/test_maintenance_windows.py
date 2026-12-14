@@ -416,12 +416,25 @@ def guarded(task: dict, parents: list[dict]) -> bool:
     return "not ansible_check_mode" in conditions
 
 
-def walk(tasks: list[dict], parents: list[dict] | None = None):
+def walk(tasks: list[dict], parents: list[dict] | None = None, base: Path = REPO / "playbooks"):
+    """Every task with the tasks and blocks around it, following import_tasks
+    into playbooks/tasks/ with the import as a parent, so a guard on the import
+    site counts and a write in an imported file cannot hide from the test."""
     parents = parents or []
     for task in tasks:
         yield task, parents
         for key in ("block", "rescue", "always"):
-            yield from walk(task.get(key, []), [*parents, task])
+            yield from walk(task.get(key, []), [*parents, task], base)
+        imported = task.get("ansible.builtin.import_tasks")
+        if imported:
+            path = base / imported
+            yield from walk(yaml.safe_load(path.read_text()), [*parents, task], path.parent)
+
+
+# Commands that change a guest, a host or the cluster.
+WRITE_COMMAND = re.compile(
+    r"node-maintenance enable|qm', '(migrate|shutdown|start|stop)'|^qm (migrate|shutdown|start|stop) "
+    r"|'(cordon|uncordon|drain|scale|patch)'")
 
 
 def test_every_write_is_skipped_in_check_mode():
@@ -429,12 +442,23 @@ def test_every_write_is_skipped_in_check_mode():
     for play in PLAYBOOK:
         for task, parents in walk(play.get("tasks", [])):
             uri = task.get("ansible.builtin.uri", {})
-            command = str(task.get("ansible.builtin.command", ""))
+            command = task.get("ansible.builtin.command", "")
+            command = command.get("argv", command.get("cmd", "")) if isinstance(command, dict) else command
             if (any(k in task for k in WRITES) or uri.get("method") in ("POST", "DELETE")
-                    or "node-maintenance enable" in command):
+                    or WRITE_COMMAND.search(str(command))):
                 found += 1
                 assert guarded(task, parents), task["name"]
-    assert found >= 5
+    assert found >= 15
+
+
+def test_the_write_detector_sees_every_kind_of_write():
+    for command in ("qm shutdown 111 --timeout 300", "qm start 121", "ha-manager crm-command node-maintenance enable pve",
+                    "{{ ['qm', 'migrate', mw_mig_vmid | string, mw_mig_to] }}",
+                    "{{ k8s_kubectl + ['cordon', inventory_hostname] }}",
+                    "{{ k8s_kubectl + ['drain', inventory_hostname] }}"):
+        assert WRITE_COMMAND.search(command), command
+    for command in ("qm list", "pvesh get /cluster/resources --output-format json", "date +%s"):
+        assert not WRITE_COMMAND.search(command), command
 
 
 GATE_FILES = sorted((REPO / "playbooks/tasks").glob("maintenance_gates_*.yml"))

@@ -1,0 +1,447 @@
+{
+ "captured": "2026-12-13, pvesh read-only, trimmed to the keys the planner reads",
+ "configs": {
+  "100": {
+   "cpu": "cputype=host",
+   "ide2": "truenas-iscsi:vm-100-cloudinit,media=cdrom,size=4M",
+   "memory": "6144",
+   "name": "npm",
+   "scsi0": "truenas-iscsi:vm-100-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,size=54784M,ssd=1"
+  },
+  "103": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-103-cloudinit,media=cdrom,size=4M",
+   "memory": "4096",
+   "name": "pbs1",
+   "scsi0": "SSD1:vm-103-disk-0,aio=io_uring,cache=writeback,discard=on,iothread=1,replicate=0,size=32G,ssd=1",
+   "scsi1": "SSD2:vm-103-disk-0,aio=io_uring,cache=writeback,discard=on,iothread=1,replicate=0,size=600G,ssd=1"
+  },
+  "104": {
+   "cpu": "cputype=host",
+   "ide2": "truenas-iscsi:vm-104-cloudinit,media=cdrom,size=4M",
+   "memory": "6144",
+   "name": "timescaleDB",
+   "scsi0": "truenas-iscsi:vm-104-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,size=54784M,ssd=1"
+  },
+  "105": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-105-cloudinit,media=cdrom,size=4M",
+   "memory": "16384",
+   "name": "command-center1",
+   "scsi0": "nvme_1tb:vm-105-disk-0,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=250G,ssd=1"
+  },
+  "107": {
+   "cpu": "x86-64-v2-AES",
+   "ide0": "truenas-iscsi:vm-107-cloudinit,media=cdrom",
+   "ide2": "none,media=cdrom",
+   "memory": "4096",
+   "name": "musicbot",
+   "scsi0": "truenas-iscsi:vm-107-disk-3,backup=1,cache=writeback,discard=on,iothread=1,size=32G,ssd=1"
+  },
+  "109": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-109-cloudinit,media=cdrom,size=4M",
+   "memory": "16384",
+   "name": "k8cluster2",
+   "scsi0": "truenas-iscsi:vm-109-disk-1,aio=io_uring,backup=1,cache=none,discard=on,iothread=1,replicate=0,size=150G,ssd=1",
+   "scsi1": "ssd_1:vm-109-disk-0,aio=io_uring,backup=1,cache=none,discard=on,iothread=1,size=20G,ssd=1"
+  },
+  "110": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-110-cloudinit,media=cdrom,size=4M",
+   "memory": "16384",
+   "name": "k8cluster1",
+   "scsi0": "truenas-iscsi:vm-110-disk-1,aio=io_uring,backup=1,cache=none,discard=on,iothread=1,replicate=0,size=150G,ssd=1",
+   "scsi1": "SSD1:vm-110-disk-0,aio=io_uring,backup=1,cache=none,discard=on,iothread=1,size=20G,ssd=1"
+  },
+  "111": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-111-cloudinit,media=cdrom,size=4M",
+   "memory": "16384",
+   "name": "k8cluster3",
+   "scsi0": "truenas-iscsi:vm-111-disk-1,aio=io_uring,backup=1,cache=none,discard=on,iothread=1,replicate=0,size=150G,ssd=1",
+   "scsi1": "ssd_2:vm-111-disk-0,aio=io_uring,backup=1,cache=none,discard=on,iothread=1,size=20G,ssd=1"
+  },
+  "112": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-112-cloudinit,media=cdrom,size=4M",
+   "memory": "4096",
+   "name": "nginx1",
+   "scsi0": "truenas-iscsi:vm-112-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=54784M,ssd=1"
+  },
+  "113": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-113-cloudinit,media=cdrom,size=4M",
+   "memory": "4096",
+   "name": "nginx2",
+   "scsi0": "truenas-iscsi:vm-113-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=54784M,ssd=1"
+  },
+  "115": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-115-cloudinit,media=cdrom,size=4M",
+   "memory": "12288",
+   "name": "jellyfin",
+   "scsi0": "truenas-iscsi:vm-115-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=54784M,ssd=1"
+  },
+  "116": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-116-cloudinit,media=cdrom,size=4M",
+   "memory": "16384",
+   "name": "wazuh",
+   "scsi0": "truenas-iscsi:vm-116-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=105984M,ssd=1"
+  },
+  "117": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-117-cloudinit,media=cdrom,size=4M",
+   "memory": "2048",
+   "name": "uptime-kuma",
+   "scsi0": "SSD1:vm-117-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=20G,ssd=1"
+  },
+  "118": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-118-cloudinit,media=cdrom,size=4M",
+   "memory": "4096",
+   "name": "authentik",
+   "scsi0": "truenas-iscsi:vm-118-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=54784M,ssd=1"
+  },
+  "119": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-119-cloudinit,media=cdrom,size=4M",
+   "memory": "4096",
+   "name": "postgresql",
+   "scsi0": "truenas-iscsi:vm-119-disk-1,aio=io_uring,backup=1,cache=writeback,discard=on,iothread=1,replicate=0,size=54784M,ssd=1"
+  },
+  "120": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-120-cloudinit,media=cdrom,size=4M",
+   "memory": "4096",
+   "name": "pbs2",
+   "scsi0": "ssd_1:vm-120-disk-0,aio=io_uring,cache=writeback,discard=on,iothread=1,replicate=0,size=32G,ssd=1",
+   "scsi1": "nvme_1tb:vm-120-disk-0,aio=io_uring,cache=writeback,discard=on,iothread=1,replicate=0,size=600G,ssd=1"
+  },
+  "121": {
+   "balloon": 0,
+   "cpu": "host",
+   "ide2": "truenas-iscsi:vm-121-cloudinit,media=cdrom,size=4M",
+   "memory": "49152",
+   "name": "llm1",
+   "scsi0": "truenas-iscsi:vm-121-disk-0,aio=io_uring,cache=writeback,discard=on,iothread=1,replicate=0,size=64G,ssd=1",
+   "scsi1": "SSD2:vm-121-disk-0,aio=io_uring,backup=0,cache=writeback,discard=on,iothread=1,replicate=0,size=250G,ssd=1"
+  }
+ },
+ "ha_resources": [
+  {
+   "sid": "vm:115"
+  }
+ ],
+ "node_models": {
+  "pve": "Intel(R) Xeon(R) CPU E5-2678 v3 @ 2.50GHz",
+  "pve2": "AMD Ryzen 9 5950X 16-Core Processor"
+ },
+ "resources": [
+  {
+   "id": "qemu/100",
+   "maxmem": 6442450944,
+   "mem": 2975166464,
+   "name": "npm",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 100
+  },
+  {
+   "id": "qemu/101",
+   "maxmem": 4294967296,
+   "mem": 0,
+   "name": "windows-2022",
+   "node": "pve",
+   "status": "stopped",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 101
+  },
+  {
+   "id": "qemu/102",
+   "maxmem": 2147483648,
+   "mem": 0,
+   "name": "debian-12-cloud-init-template",
+   "node": "pve",
+   "status": "stopped",
+   "template": 1,
+   "type": "qemu",
+   "vmid": 102
+  },
+  {
+   "id": "qemu/103",
+   "maxmem": 4294967296,
+   "mem": 3390120072,
+   "name": "pbs1",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 103
+  },
+  {
+   "id": "qemu/104",
+   "maxmem": 6442450944,
+   "mem": 2884018176,
+   "name": "timescaleDB",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 104
+  },
+  {
+   "id": "qemu/105",
+   "maxmem": 17179869184,
+   "mem": 13864969332,
+   "name": "command-center1",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 105
+  },
+  {
+   "id": "qemu/106",
+   "maxmem": 34091302912,
+   "mem": 0,
+   "name": "palworld",
+   "node": "pve2",
+   "status": "stopped",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 106
+  },
+  {
+   "id": "qemu/107",
+   "maxmem": 4294967296,
+   "mem": 2059898880,
+   "name": "musicbot",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 107
+  },
+  {
+   "id": "qemu/108",
+   "maxmem": 8589934592,
+   "mem": 0,
+   "name": "ad",
+   "node": "pve",
+   "status": "stopped",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 108
+  },
+  {
+   "id": "qemu/109",
+   "maxmem": 17179869184,
+   "mem": 15657546155,
+   "name": "k8cluster2",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 109
+  },
+  {
+   "id": "qemu/110",
+   "maxmem": 17179869184,
+   "mem": 15584585811,
+   "name": "k8cluster1",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 110
+  },
+  {
+   "id": "qemu/111",
+   "maxmem": 17179869184,
+   "mem": 15706702061,
+   "name": "k8cluster3",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 111
+  },
+  {
+   "id": "qemu/112",
+   "maxmem": 4294967296,
+   "mem": 1911381756,
+   "name": "nginx1",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 112
+  },
+  {
+   "id": "qemu/113",
+   "maxmem": 4294967296,
+   "mem": 2149007910,
+   "name": "nginx2",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 113
+  },
+  {
+   "id": "qemu/114",
+   "maxmem": 8589934592,
+   "mem": 0,
+   "name": "autopilot-win11",
+   "node": "pve",
+   "status": "stopped",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 114
+  },
+  {
+   "id": "qemu/115",
+   "maxmem": 12884901888,
+   "mem": 3628749714,
+   "name": "jellyfin",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 115
+  },
+  {
+   "id": "qemu/116",
+   "maxmem": 17179869184,
+   "mem": 16116738319,
+   "name": "wazuh",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 116
+  },
+  {
+   "id": "qemu/117",
+   "maxmem": 2147483648,
+   "mem": 756783477,
+   "name": "uptime-kuma",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 117
+  },
+  {
+   "id": "qemu/118",
+   "maxmem": 4294967296,
+   "mem": 3498128070,
+   "name": "authentik",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 118
+  },
+  {
+   "id": "qemu/119",
+   "maxmem": 4294967296,
+   "mem": 2114028721,
+   "name": "postgresql",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 119
+  },
+  {
+   "id": "qemu/120",
+   "maxmem": 4294967296,
+   "mem": 3433808347,
+   "name": "pbs2",
+   "node": "pve2",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 120
+  },
+  {
+   "id": "qemu/121",
+   "maxmem": 51539607552,
+   "mem": 48481143508,
+   "name": "llm1",
+   "node": "pve",
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "vmid": 121
+  },
+  {
+   "id": "qemu/9000",
+   "maxmem": 6442450944,
+   "mem": 0,
+   "name": "ubuntu-24-04-cloud-init-template",
+   "node": "pve",
+   "status": "stopped",
+   "template": 1,
+   "type": "qemu",
+   "vmid": 9000
+  },
+  {
+   "id": "qemu/9001",
+   "maxmem": 2147483648,
+   "mem": 0,
+   "name": "debian-13-cloud-init-template",
+   "node": "pve",
+   "status": "stopped",
+   "template": 1,
+   "type": "qemu",
+   "vmid": 9001
+  },
+  {
+   "id": "qemu/9002",
+   "maxmem": 2147483648,
+   "mem": 0,
+   "name": "ubuntu-24-04-cloud-init-template",
+   "node": "pve",
+   "status": "stopped",
+   "template": 1,
+   "type": "qemu",
+   "vmid": 9002
+  },
+  {
+   "id": "node/pve2",
+   "maxmem": 134966956032,
+   "mem": 84399177728,
+   "node": "pve2",
+   "status": "online",
+   "type": "node"
+  },
+  {
+   "id": "node/pve",
+   "maxmem": 134911586304,
+   "mem": 96415133696,
+   "node": "pve",
+   "status": "online",
+   "type": "node"
+  }
+ ]
+}

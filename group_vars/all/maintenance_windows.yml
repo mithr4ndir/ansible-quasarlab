@@ -46,6 +46,49 @@ maintenance_clusters:
   pbs: [pbs1, pbs2]
   proxmox: [pve, pve2]
 
+# Before a Proxmox host reboots, guests that must not go down with it move to
+# the other host, and come back once the host has passed its gates. Planned by
+# playbooks/filter_plugins/mw_evacuation.py, carried out by
+# playbooks/tasks/maintenance_evacuate.yml and maintenance_return.yml.
+#
+# pve is an Intel Xeon E5-2678 v3 and pve2 an AMD Ryzen 9 5950X, and these VMs
+# use cpu type host. Proxmox: "Live migrations between Intel and AMD host CPUs
+# have no guarantee to work", and a guest whose CPU flags vanish is stopped by
+# QEMU. So across the two hosts a control-plane member moves OFFLINE (shut
+# down, migrate, start, gate, soak: one etcd member down for a few minutes, the
+# same as a rolling reboot), and the control node, which cannot shut itself
+# down mid-run, makes the window refuse until it has a portable cpu type and
+# maintenance_evacuate_cross_vendor_live is turned on after a canary test.
+# See docs/maintenance-windows.md.
+maintenance_evacuate_enabled: true
+# Of each cluster on the host, the first member in maintenance_clusters order
+# stays and goes down with the host; the rest move.
+maintenance_evacuate_clusters: [k8s_control_plane]
+# Move maintenance_control_node off the host too, instead of refusing.
+maintenance_evacuate_control_node: true
+# The target must keep this much memory free after the guests arrive.
+maintenance_evacuate_reserve_gib: 8
+# Guests on the target that may be shut down for the window to make room, in
+# this order, and started again at the end. llm1 is a stateless CPU LLM.
+maintenance_evacuate_sheddable: [llm1]
+# After each control-plane move the Kubernetes API must answer through the VIP
+# every 10 seconds for this long, without a miss.
+maintenance_evacuate_soak_seconds: 300
+# Only these cpu types may move live between hosts of different vendors, and
+# only once cross_vendor_live is true.
+maintenance_evacuate_cross_vendor_cpu_types: [x86-64-v2-AES, x86-64-v3]
+maintenance_evacuate_cross_vendor_live: false
+# Disks on these storages are reachable from both hosts and do not move.
+maintenance_evacuate_shared_storages: [truenas-iscsi, NAS]
+# Node-local storage: source host -> target host -> source storage: target
+# storage. command-center1's root disk is on nvme_1tb and the etcd disks of
+# k8cluster2 and k8cluster3 on ssd_1 and ssd_2, all local to pve2.
+maintenance_evacuate_local_storage_map:
+  pve2:
+    pve: {nvme_1tb: SSD2, ssd_1: SSD1, ssd_2: SSD1}
+  pve:
+    pve2: {SSD1: ssd_1, SSD2: nvme_1tb}
+
 maintenance_windows:
   - name: standalone
     class: standalone
