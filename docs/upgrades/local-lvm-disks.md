@@ -115,7 +115,7 @@ Also on truenas-iscsi:
    second vzdump job for those three every 6 hours (PBS dedup keeps it cheap) and raise
    keep-hourly to match. Lands in Ansible `roles/pve` and `roles/pbs`, by PR.
 3. **jellyfin out of HA first** (section 6.2). Otherwise a node failure makes HA try to
-   recover vm:115 on pve2 with a disk that is not there.
+   recover vm:115 on the other node with a disk that is not there.
 4. **Optional, recommended: turn pve's empty sdc into SSD3.** It holds the `isos` dir
    storage with 56K on it and nothing references it. OPERATOR: `pvesm remove isos`,
    unmount, `wipefs -a /dev/sdc`,
