@@ -2,7 +2,9 @@
   hosts: cmd_center
   become: yes
   roles:
-    - common/apps/kubectl
+    # Tagged so a kubectl pin change can run alone: --tags kubectl
+    - role: common/apps/kubectl
+      tags: [kubectl]
     - cmd_center
     - onepassword_cli
     # Tagged so a Calico upgrade can run alone: --tags calico

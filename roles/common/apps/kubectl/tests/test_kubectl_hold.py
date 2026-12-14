@@ -61,6 +61,17 @@ class PinnedVersionTests(unittest.TestCase):
                 self.assertEqual(len(re.findall(r"stable:/v\{\{ \w+_short_version \}\}/deb/", text)), 2)
                 self.assertIn("kube_version.split('.')[0] }}.{{ kube_version.split('.')[1]", text)
 
+    def test_cmd_center_can_run_the_role_alone(self) -> None:
+        # Without a tag, applying a pin change means running all of
+        # cmd_center.yml, Calico and Argo CD included.
+        plays = yaml.safe_load((REPO / "playbooks" / "cmd_center.yml").read_text())
+        entries = [r for p in plays for r in (p.get("roles") or [])
+                   if r == "common/apps/kubectl"
+                   or (isinstance(r, dict) and r.get("role") == "common/apps/kubectl")]
+        self.assertEqual(len(entries), 1)
+        self.assertIsInstance(entries[0], dict)
+        self.assertIn("kubectl", entries[0].get("tags", []))
+
     def test_no_unpinned_state_anywhere_in_the_role(self) -> None:
         for task in walk(load_tasks()):
             apt = task.get("ansible.builtin.apt")
