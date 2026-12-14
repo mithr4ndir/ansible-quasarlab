@@ -70,6 +70,6 @@ survives the switch, Calico keeps its IPVS handling and the bypass stays.
 
 ## Rollback
 
-`ansible-playbook playbooks/k8s_kube_proxy_mode.yml -e k8s_kube_proxy_mode=ipvs`.
+`ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini -e k8s_kube_proxy_mode=ipvs`.
 kube-proxy recreates `kube-ipvs0` and the IPVS rules on start. Calico 3.32
 follows back to iptables handling (`Auto`).

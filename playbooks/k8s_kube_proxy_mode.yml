@@ -5,9 +5,9 @@
 # behind it: docs/decisions/2026-12-13-kube-proxy-nftables.md and
 # docs/runbooks.md, "Switching the kube-proxy mode".
 #
-#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml --check   # gates, diff
-#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml           # for real
-#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -e k8s_kube_proxy_mode=ipvs   # rollback
+#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini --check   # gates, diff
+#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini           # for real
+#   ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini -e k8s_kube_proxy_mode=ipvs   # rollback
 #
 # Why: IPVS mode is deprecated since 1.35 and gated off in 1.40. It also lets
 # pods slip past Calico egress policy (k8s-argocd#204): in IPVS mode Calico

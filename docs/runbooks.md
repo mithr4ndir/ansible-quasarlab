@@ -645,7 +645,11 @@ them in place. They held no objects on 2026-12-13; deleting them is optional.
 
 Decision and background: `docs/decisions/2026-12-13-kube-proxy-nftables.md`.
 Needs Calico 3.32 or later first ("Upgrading Calico" above). The playbook
-refuses nftables otherwise. No timer runs it.
+refuses nftables otherwise. No timer runs it. Run it as ladino from
+`/var/lib/ansible-quasarlab/repo` at `origin/main`. `-i inventory-cache.ini`
+replaces both configured inventories, so the Proxmox dynamic inventory is not
+resolved; the only 1Password read is the vault password, through
+`scripts/vault-pass.sh` and `cached_op_read`.
 
 ```bash
 # 1. Gates: 3 nodes Ready, etcd 3/3 healthy, all Argo CD apps Healthy, and
@@ -653,11 +657,11 @@ refuses nftables otherwise. No timer runs it.
 kubectl -n kube-system get ds calico-node -o wide
 
 # 2. Dry run: checks the Calico version and the ConfigMap, shows the change.
-ansible-playbook playbooks/k8s_kube_proxy_mode.yml --check
+ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini --check
 
 # 3. For real: patches the mode line, rolls kube-proxy one node at a time, then
 #    checks on every node that kube-ipvs0 is gone and nft has table ip kube-proxy.
-ansible-playbook playbooks/k8s_kube_proxy_mode.yml
+ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini
 ```
 
 Verify:
@@ -673,7 +677,7 @@ Verify:
 - calico-node logs show it moved to nftables mode (it restarts itself on the
   change), and all calico-node pods are Ready.
 
-Rollback: `ansible-playbook playbooks/k8s_kube_proxy_mode.yml -e k8s_kube_proxy_mode=ipvs`.
+Rollback: `ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini -e k8s_kube_proxy_mode=ipvs`.
 
 ### Rebooting a Proxmox node
 
