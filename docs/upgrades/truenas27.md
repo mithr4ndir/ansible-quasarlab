@@ -132,6 +132,18 @@ stall on it during the reboot and recover by itself.
    guest that uses `truenas-iscsi`: `ssh root@192.168.1.11 'qm start 106'`,
    check it boots, `qm shutdown 106`. If the plugin fails here, roll back
    (it would also fail on 25.10).
+
+   Found in Window A on 2026-12-14: stock freenas-proxmox 2.4.0 cannot talk to
+   25.x. Its probe uses `/api/v1.0`, which 25.04 removed (404), and its version
+   parse does not match `TrueNAS-25.04.2.6` (no `-SCALE`, no `-U`), so it stays
+   on its v1.0 endpoints. `roles/pve/freenas_iscsi` now applies
+   `files/FreeNAS.pm-truenas-25.patch` (both edits) after installing the
+   module, and no longer overwrites the module every hour. The canary passes
+   with it on 25.04.2.6 and 25.10.8 (`Using TrueNAS API version v2.0`). If the
+   canary fails with `Unable to connect to the FreeNAS API service`, the patch
+   is missing: run the hourly playbook, or check
+   `md5sum /usr/share/perl5/PVE/Storage/LunCmd/FreeNAS.pm` against
+   afdf5bcdfd8352df18f6a6d8bfce1fec.
 6. System > Update: train **TrueNAS-SCALE-Goldeye**, apply the latest 25.10
    (25.10.8 on 2026-12-13), reboot.
 7. Full verification checklist below, including the canary again.
@@ -144,6 +156,8 @@ stall on it during the reboot and recover by itself.
 
 Expect after Window A: a TrueNAS alert about deprecated REST use (the PVE
 plugin and the config backup). That is the countdown to Window B, not a fault.
+The patched plugin still uses REST v2.0, which TrueNAS plans to remove in
+26.x. Window B (27.0) must not happen while any disk is on `truenas-iscsi`.
 
 ## Between the windows
 

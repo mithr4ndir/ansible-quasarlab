@@ -73,6 +73,15 @@ curl -s http://192.168.1.233:9093/api/v2/alerts | jq length   # note the baselin
 
 ### 3.1 Why this is the blocker
 
+Update 2026-12-14: TrueNAS is now on 25.10.8. The v2 plugin works there only
+through the two-edit patch in `roles/pve/freenas_iscsi/files/FreeNAS.pm-truenas-25.patch`
+(REST v2.0 probe, 25.x version parse). Upstream has no 2.x release for 25.x:
+`release/2.x` ends at 2.4.0, v3.0.0 is a rewrite (API key, new storage.cfg
+keys) and v3.1+ and v4 require PVE 9. REST v2.0 itself is deprecated in 25.x
+and planned for removal in 26.x, so the plugin is now on borrowed time on
+both sides. That strengthens the case for getting off it before PVE 9
+(this section, or `docs/upgrades/local-lvm-disks.md` if that lands).
+
 30 of the 38 attached VM disks, every cloud-init drive and every template use
 `truenas-iscsi`, a `zfs:` storage with `iscsiprovider freenas`. That provider
 exists only because `freenas-proxmox 2.4.0-1` (held, Cloudsmith) patches

@@ -131,12 +131,29 @@
   when: apidoc_patched.stdout | default("0") == "0"
   notify: Restart PVE services
 
+# force: false installs the stock module only where none exists. It used to
+# overwrite the file every hour, which reverted the TrueNAS 25.x patch below at
+# 02:16Z on 2026-12-14 and broke every VM start and stop until it was re-applied.
 - name: Install FreeNAS.pm LunCmd module
   ansible.builtin.copy:
     src: "{{ freenas_module_src }}"
     dest: "{{ freenas_module_dest }}"
     remote_src: true
+    force: false
     owner: root
     group: root
     mode: '0644'
+  notify: Restart PVE services
+
+# freenas-proxmox 2.4.0 cannot talk to TrueNAS 25.x, and upstream has no 2.x fix
+# (release/2.x ends at 2.4.0; v3 is a rewrite, v3.1+ and v4 need PVE 9). Two
+# edits: probe /api/v2.0 instead of the removed /api/v1.0, and parse the new
+# version string "TrueNAS-25.10.8" (no -SCALE, no -U), which no existing regex
+# matched, so the plugin stayed on its v1.0 endpoints and got 404. The patch is
+# the operator's hot patch, byte for byte. patch checks a reverse dry run first,
+# so an already patched file reports no change and restarts nothing.
+- name: Patch FreeNAS.pm for the TrueNAS 25.x API
+  ansible.posix.patch:
+    src: FreeNAS.pm-truenas-25.patch
+    dest: "{{ freenas_module_dest }}"
   notify: Restart PVE services
