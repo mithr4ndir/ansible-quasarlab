@@ -1,0 +1,102 @@
+---
+# The official TrueNAS storage plugin (truenas/truenas-proxmox-plugin), which
+# replaces freenas-proxmox 2.4.0. Runbook: docs/upgrades/truenas-plugin-swap.md.
+#
+# Off everywhere until the operator GO. Turned on per host in host_vars, pve2
+# first. While it is false this role changes nothing on the host.
+pve_truenas_plugin_enabled: false
+
+# Installing the package restarts the PVE daemons, HA included, so only the
+# operator-run playbooks/truenas-plugin-swap.yml sets this. The hourly
+# proxmox.yml run leaves it false: it keeps the repo, pin, hold and host config
+# in place and asserts the installed version, but never installs or upgrades.
+pve_truenas_plugin_install: false
+
+# Pinned twice: an apt preferences pin and a dpkg hold. In June our own
+# patch-now.yml dist-upgrade pulled an unrequested plugin major version onto
+# both nodes (issue #250), so neither the timer nor a human `apt upgrade` may
+# move this. Change it only in a PR, after reading the upstream changelog.
+pve_truenas_plugin_version: "2.1.24"
+pve_truenas_plugin_package: truenas-proxmox-plugin
+pve_truenas_plugin_repo_url: "https://truenas.github.io/truenas-proxmox-plugin/apt/"
+pve_truenas_plugin_keyring: /etc/apt/keyrings/truenas-proxmox-plugin.gpg
+# Fingerprint of files/truenas-proxmox-plugin.gpg, which is the key served at
+# <repo>/pubkey.gpg on 2026-12-14. tests/test_truenas_plugin_swap.py checks
+# the vendored file against it, so a swapped key fails CI, not apt.
+pve_truenas_plugin_key_fingerprint: "D340E2A7692AC5E3DF0E4769A97F2CA6D3A6EFD8"
+
+# ---------------------------------------------------------------------------
+# The storage entry. storage.cfg is cluster-wide, so it is added once, with
+# `nodes` restricting it to the staging host, then widened by a PR that
+# changes this list.
+# ---------------------------------------------------------------------------
+pve_truenas_plugin_storage_id: truenas-plugin
+pve_truenas_plugin_storage_nodes: [pve2]
+pve_truenas_plugin_api_host: 10.10.12.2
+pve_truenas_plugin_api_username: proxmox_plugin
+# A sibling of tank/proxmox_zfs_vms, never a child. The old storage lists the
+# zvols under its pool, and PVE removes every volume a VMID owns on every
+# storage when the guest is destroyed. Two storages that can both see the same
+# zvol would make that destructive.
+pve_truenas_plugin_dataset: tank/proxmox_plugin
+pve_truenas_plugin_target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-plugin
+pve_truenas_plugin_portal: "10.10.12.2:3260"
+# One portal and one 10G link: there is no second path to multipath over.
+pve_truenas_plugin_use_multipath: false
+# Matches the old storage (blocksize 16k, sparse 1), so moved disks keep their
+# space behaviour.
+pve_truenas_plugin_zvol_blocksize: 16K
+pve_truenas_plugin_sparse: true
+# The NAS still serves its default self-signed certificate (CN=localhost), and
+# the plugin has no CA or fingerprint option in 2.1.24, so verification has to
+# be off. The API runs on the storage VLAN 10.10.12.0/24, a direct 10G link.
+# Follow-up in the runbook: a certificate for 10.10.12.2 and this set to false.
+pve_truenas_plugin_api_insecure: true
+
+# The API key reaches the playbook through the environment (the wrapper reads
+# it with cached_op_read), or, on the run that creates it, from the NAS role
+# in memory. It is never written to the inventory or the repo.
+pve_truenas_plugin_api_key_env: TRUENAS_PLUGIN_API_KEY
+
+# tn_api_key is a fixed parameter of this storage type: `pvesm set` refuses to
+# change it. Key rotation is therefore a remove and re-add of the entry, which
+# the runbook covers as its own step; this role never does it implicitly.
+
+# ---------------------------------------------------------------------------
+# Host config the plugin needs. open-iscsi and multipath-tools are already
+# installed and iscsid.conf is owned by roles/pve/common (node.startup
+# automatic, which this plugin relies on for logins at boot).
+# ---------------------------------------------------------------------------
+# The plugin logs the host in to the target and hands QEMU a block device, so
+# a guest's own LVM signatures become visible to the host. Without a filter the
+# host scans them, and duplicate VG names from cloned guests flood every LVM
+# call (upstream wiki/LVM-Filter.md, issue #4). PVE's own two rejects are kept.
+pve_truenas_plugin_lvm_global_filter:
+  - "r|/dev/zd.*|"
+  - "r|/dev/rbd.*|"
+  - "r|/dev/disk/by-path/ip-10\\.10\\.12\\.2:3260-iscsi-iqn\\.2005-10\\.org\\.freenas\\.ctl:proxmox-plugin-lun-.*|"
+
+# Silences for the install, per host. lab_health owns standing silences; these
+# are short, scoped to the host being changed, and expired when the play ends.
+pve_truenas_plugin_silence_minutes: 30
+
+# ---------------------------------------------------------------------------
+# Disk moves (tasks/move.yml), run by the swap playbook's `move` play only when
+# a batch is passed: -e '{"pve_truenas_plugin_move_batch": [106]}'. Empty means
+# the play does nothing.
+# ---------------------------------------------------------------------------
+pve_truenas_plugin_move_batch: []
+pve_truenas_plugin_move_source: truenas-iscsi
+# KiB/s per disk. The source and the target are the same pool, so every byte is
+# read and written on the NAS; 200 MiB/s leaves headroom for the running guests
+# (same cap as docs/upgrades/local-lvm-disks.md).
+pve_truenas_plugin_move_bwlimit_kib: 204800
+# Rules a batch must satisfy, checked before any disk moves.
+pve_truenas_plugin_k8s_vmids: [109, 110, 111]
+# nginx1 and nginx2 hold the API VIP between them: never both in one batch.
+pve_truenas_plugin_never_together: [[112, 113]]
+# Cloud-init drives cannot be mirrored. On a stopped guest they are recreated
+# on the new storage at once; on a running guest the change is only staged as
+# pending, applied by its next `qm reboot` (runbook gate 7). Off by default so
+# a disk batch never touches them by accident.
+pve_truenas_plugin_move_cloudinit: false

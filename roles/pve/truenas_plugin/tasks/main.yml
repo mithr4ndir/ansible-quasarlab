@@ -1,0 +1,119 @@
+---
+# Host side of the TrueNAS plugin swap. Runs from the hourly proxmox.yml (keeps
+# config, pin and hold in place) and from the operator-run
+# truenas-plugin-swap.yml (the only caller that installs). Runbook:
+# docs/upgrades/truenas-plugin-swap.md.
+
+- name: Refuse the plugin on a Debian release the apt repo does not serve
+  ansible.builtin.assert:
+    that:
+      - not pve_truenas_plugin_enabled
+        or ansible_facts['distribution_release'] in ['bookworm', 'trixie']
+    fail_msg: >-
+      truenas-proxmox-plugin has apt suites for bookworm (PVE 8) and trixie
+      (PVE 9) only, not {{ ansible_facts['distribution_release'] }}.
+    quiet: true
+
+- name: Manage the plugin host configuration
+  when: pve_truenas_plugin_enabled | bool
+  block:
+    - name: Install the plugin repository signing key
+      ansible.builtin.copy:
+        src: truenas-proxmox-plugin.gpg
+        dest: "{{ pve_truenas_plugin_keyring }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Add the plugin apt repository
+      ansible.builtin.deb822_repository:
+        name: truenas-proxmox-plugin
+        types: [deb]
+        uris: ["{{ pve_truenas_plugin_repo_url }}"]
+        suites: ["{{ ansible_facts['distribution_release'] }}"]
+        components: [main]
+        architectures: [amd64]
+        signed_by: "{{ pve_truenas_plugin_keyring }}"
+      register: pve_truenas_plugin_repo
+
+    # Before the install below, in the same run, so not a handler.
+    - name: Decide whether the apt cache needs a refresh
+      ansible.builtin.set_fact:
+        pve_truenas_plugin_refresh_cache: "{{ pve_truenas_plugin_repo is changed }}"
+
+    - name: Pin the plugin to the reviewed version
+      ansible.builtin.copy:
+        dest: /etc/apt/preferences.d/truenas-proxmox-plugin.pref
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          # Managed by ansible-quasarlab roles/pve/truenas_plugin. Change the
+          # version there, in a PR, never here.
+          Package: {{ pve_truenas_plugin_package }}
+          Pin: version {{ pve_truenas_plugin_version }}
+          Pin-Priority: 1001
+
+    - name: Refresh the apt cache after a repository change
+      ansible.builtin.apt:
+        update_cache: true
+      when: pve_truenas_plugin_refresh_cache | bool
+
+    - name: Configure multipathd to leave the plugin's LUNs alone
+      ansible.builtin.template:
+        src: multipath.conf.j2
+        dest: /etc/multipath.conf
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Reload multipathd
+
+    - name: Keep host LVM off guest volumes on the plugin's LUNs
+      ansible.builtin.template:
+        src: lvmlocal.conf.j2
+        dest: /etc/lvm/lvmlocal.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Read installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Install the plugin (operator-run swap playbook only)
+      ansible.builtin.include_tasks: install.yml
+      when: pve_truenas_plugin_install | bool
+
+    - name: Re-read installed packages after an install
+      ansible.builtin.package_facts:
+        manager: apt
+      when: pve_truenas_plugin_install | bool
+
+    - name: Hold the plugin package
+      ansible.builtin.dpkg_selections:
+        name: "{{ pve_truenas_plugin_package }}"
+        selection: hold
+      when: pve_truenas_plugin_package in ansible_facts.packages
+
+    # An installed version other than the pin means someone moved it by hand
+    # or the pin failed. Either way the hourly run should go red, not quietly
+    # reinstall over a running plugin.
+    - name: Assert the installed plugin is the pinned version
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts.packages[pve_truenas_plugin_package] | first).version
+            == pve_truenas_plugin_version
+        fail_msg: >-
+          {{ pve_truenas_plugin_package }} is
+          {{ (ansible_facts.packages[pve_truenas_plugin_package] | first).version }}
+          on {{ inventory_hostname }}, pinned {{ pve_truenas_plugin_version }}.
+          Do not let this run fix it: see docs/upgrades/truenas-plugin-swap.md, rollback.
+        quiet: true
+      when: pve_truenas_plugin_package in ansible_facts.packages
+
+    - name: Note that the plugin is enabled but not installed yet
+      ansible.builtin.debug:
+        msg: >-
+          {{ pve_truenas_plugin_package }} is enabled for {{ inventory_hostname }}
+          but not installed. Install it with scripts/run-truenas-plugin-swap.sh.
+      when: pve_truenas_plugin_package not in ansible_facts.packages

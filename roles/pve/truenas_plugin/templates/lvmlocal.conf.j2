@@ -1,0 +1,13 @@
+# Managed by ansible-quasarlab roles/pve/truenas_plugin. Do not edit by hand.
+#
+# Settings here override /etc/lvm/lvm.conf. global_filter replaces PVE's own
+# value rather than adding to it, so PVE's two rejects are repeated first.
+# The last entry stops the host from scanning guest LVM signatures on the
+# TrueNAS plugin's iSCSI LUNs (upstream wiki/LVM-Filter.md). A device whose
+# names match only this reject, and no accept, is skipped.
+local {
+}
+
+devices {
+    global_filter = [ {% for f in pve_truenas_plugin_lvm_global_filter %}"{{ f }}"{% if not loop.last %}, {% endif %}{% endfor %} ]
+}

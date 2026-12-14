@@ -1,0 +1,33 @@
+---
+# Cluster and HA health, before and after the PVE daemons restart. Included
+# with ha_check_when set to "before" or "after".
+#
+# command, not a module: no collection reads HA manager state.
+# community.proxmox talks to the API for guests and storage, not ha-manager.
+- name: Read HA manager status ({{ ha_check_when }})
+  ansible.builtin.command: ha-manager status
+  register: pve_truenas_plugin_ha
+  changed_when: false
+  check_mode: false
+
+- name: Read cluster quorum ({{ ha_check_when }})
+  ansible.builtin.command: pvecm status
+  register: pve_truenas_plugin_quorum
+  changed_when: false
+  check_mode: false
+
+# Three votes: pve, pve2 and the QDevice. A restart with one vote missing is
+# a restart that can fence a node.
+- name: Assert quorum and a clean HA state ({{ ha_check_when }})
+  ansible.builtin.assert:
+    that:
+      - "'Quorate:          Yes' in pve_truenas_plugin_quorum.stdout"
+      - pve_truenas_plugin_quorum.stdout is search('Total votes:\\s+3')
+      - "'quorum OK' in pve_truenas_plugin_ha.stdout"
+      - pve_truenas_plugin_ha.stdout is search('lrm ' ~ inventory_hostname ~ ' \\((active|idle)')
+      - pve_truenas_plugin_ha.stdout is not search('(error|fence|recovery|freeze|migrate|relocate)')
+    fail_msg: >-
+      Cluster or HA is not clean {{ ha_check_when }} the daemon restart on
+      {{ inventory_hostname }}. Stop here and read `ha-manager status` and
+      `pvecm status` by hand.
+    quiet: true

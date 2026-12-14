@@ -1,0 +1,102 @@
+---
+# One guest. qm runs on the guest's own node: `qm disk move` works on local
+# guests only, and is synchronous, which pvesh against the API is not.
+# command, not a module: community.proxmox.proxmox_disk can move a disk, but
+# through the API with a token from the vault, and its move returns before the
+# mirror finishes. qm on the node needs no token and returns when it is done.
+
+- name: Read the guest config ({{ tnp_guest.vmid }})
+  ansible.builtin.command: pvesh get /nodes/{{ tnp_guest.node }}/qemu/{{ tnp_guest.vmid }}/config --output-format json
+  register: tnp_cfg
+  changed_when: false
+  check_mode: false
+
+- name: Read the guest snapshots ({{ tnp_guest.vmid }})
+  ansible.builtin.command: pvesh get /nodes/{{ tnp_guest.node }}/qemu/{{ tnp_guest.vmid }}/snapshot --output-format json
+  register: tnp_snaps
+  changed_when: false
+  check_mode: false
+
+# Snapshots stay behind on the source and cannot follow the disk (#250).
+- name: Assert the guest has no Proxmox snapshots ({{ tnp_guest.vmid }})
+  ansible.builtin.assert:
+    that: (tnp_snaps.stdout | from_json) | rejectattr('name', 'equalto', 'current') | list | length == 0
+    fail_msg: "{{ tnp_guest.vmid }} has Proxmox snapshots; remove them first."
+    quiet: true
+
+- name: Work out which drives move ({{ tnp_guest.vmid }})
+  ansible.builtin.set_fact:
+    tnp_data_disks: >-
+      {{ (tnp_cfg.stdout | from_json) | dict2items
+         | selectattr('key', 'match', '^(scsi|virtio|sata|ide|efidisk|tpmstate)[0-9]+$')
+         | selectattr('value', 'match', pve_truenas_plugin_move_source ~ ':')
+         | rejectattr('value', 'search', 'cloudinit|media=cdrom')
+         | map(attribute='key') | list }}
+    tnp_cloudinit: >-
+      {{ (tnp_cfg.stdout | from_json) | dict2items
+         | selectattr('key', 'match', '^(ide|sata|scsi)[0-9]+$')
+         | selectattr('value', 'match', pve_truenas_plugin_move_source ~ ':.*cloudinit')
+         | map(attribute='key') | list }}
+
+- name: Move the data disks online, keeping the source ({{ tnp_guest.vmid }})
+  ansible.builtin.command:
+    argv:
+      - qm
+      - disk
+      - move
+      - "{{ tnp_guest.vmid }}"
+      - "{{ item }}"
+      - "{{ pve_truenas_plugin_storage_id }}"
+      - --delete
+      - "0"
+      - --bwlimit
+      - "{{ pve_truenas_plugin_move_bwlimit_kib }}"
+  delegate_to: "{{ tnp_guest.node }}"
+  loop: "{{ tnp_data_disks }}"
+  changed_when: true
+
+- name: Recreate the cloud-init drive on the new storage ({{ tnp_guest.vmid }})
+  ansible.builtin.command:
+    argv: [qm, set, "{{ tnp_guest.vmid }}", --delete, "{{ item }}"]
+  delegate_to: "{{ tnp_guest.node }}"
+  loop: "{{ tnp_cloudinit }}"
+  changed_when: true
+  when: pve_truenas_plugin_move_cloudinit | bool
+
+- name: Attach the new cloud-init drive ({{ tnp_guest.vmid }})
+  ansible.builtin.command:
+    argv: [qm, set, "{{ tnp_guest.vmid }}", "--{{ item }}", "{{ pve_truenas_plugin_storage_id }}:cloudinit"]
+  delegate_to: "{{ tnp_guest.node }}"
+  loop: "{{ tnp_cloudinit }}"
+  changed_when: true
+  when: pve_truenas_plugin_move_cloudinit | bool
+
+- name: Re-read the guest config ({{ tnp_guest.vmid }})
+  ansible.builtin.command: pvesh get /nodes/{{ tnp_guest.node }}/qemu/{{ tnp_guest.vmid }}/config --output-format json
+  register: tnp_cfg_after
+  changed_when: false
+  check_mode: false
+
+# The outcome, not the return code: every data drive now names the new
+# storage, and the guest is in the state it started in.
+- name: Assert the data drives are on the plugin storage ({{ tnp_guest.vmid }})
+  ansible.builtin.assert:
+    that: >-
+      tnp_data_disks | map('extract', tnp_cfg_after.stdout | from_json)
+      | select('match', pve_truenas_plugin_storage_id ~ ':') | list | length
+      == tnp_data_disks | length
+    fail_msg: "{{ tnp_guest.vmid }}: a drive did not land on {{ pve_truenas_plugin_storage_id }}."
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Read the guest status ({{ tnp_guest.vmid }})
+  ansible.builtin.command: pvesh get /nodes/{{ tnp_guest.node }}/qemu/{{ tnp_guest.vmid }}/status/current --output-format json
+  register: tnp_status
+  changed_when: false
+  check_mode: false
+
+- name: Assert the guest is still in its starting state ({{ tnp_guest.vmid }})
+  ansible.builtin.assert:
+    that: (tnp_status.stdout | from_json).status == tnp_guest.status
+    fail_msg: "{{ tnp_guest.vmid }} was {{ tnp_guest.status }} and is now {{ (tnp_status.stdout | from_json).status }}."
+    quiet: true
