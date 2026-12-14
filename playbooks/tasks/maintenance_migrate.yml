@@ -10,6 +10,7 @@
 #                   offline  the guest is shut down here and started on mw_mig_to
 #   mw_mig_storage  qm migrate --targetstorage map for its node-local disks,
 #                   "" when every disk is on shared storage
+#   maintenance_evacuate_bwlimit_kib  qm migrate --bwlimit, 0 for none
 #
 # The caller drains a Kubernetes node first; this file only moves the VM.
 #
@@ -40,7 +41,9 @@
     argv: >-
       {{ ['qm', 'migrate', mw_mig_vmid | string, mw_mig_to]
          + (['--online'] if mw_mig_mode == 'live' else [])
-         + (['--with-local-disks', '--targetstorage', mw_mig_storage] if mw_mig_storage | length > 0 else []) }}
+         + (['--with-local-disks', '--targetstorage', mw_mig_storage] if mw_mig_storage | length > 0 else [])
+         + (['--bwlimit', maintenance_evacuate_bwlimit_kib | string]
+            if maintenance_evacuate_bwlimit_kib | int > 0 else []) }}
   delegate_to: "{{ mw_mig_from }}"
   become: true
   async: 3600
@@ -76,11 +79,15 @@
   register: mw_mig_where
   changed_when: false
   vars:
-    here: "{{ mw_mig_where.stdout | from_json | selectattr('vmid', 'equalto', mw_mig_vmid | int) | first }}"
+    # default and the [{}] guard: a failed pvesh call has empty stdout, which
+    # must retry rather than stop the task with a templating error.
+    here: >-
+      {{ (mw_mig_where.stdout | default('[]', true) | from_json
+          | selectattr('vmid', 'equalto', mw_mig_vmid | int) | list + [{}]) | first }}
   until:
     - mw_mig_where.rc == 0
-    - here.node == mw_mig_to
-    - here.status == 'running'
+    - here.node | default('') == mw_mig_to
+    - here.status | default('') == 'running'
   retries: 30
   delay: 10
   when: not ansible_check_mode

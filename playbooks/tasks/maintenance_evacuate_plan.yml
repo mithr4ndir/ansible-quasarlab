@@ -93,6 +93,8 @@
       local disks {{ m.targetstorage }}{% endif %}); {% endfor %}
       {{ mw_evac.target }} has {{ mw_evac.target_free_gib }} GiB free, they need {{ mw_evac.need_gib }} GiB,
       {{ mw_evac.reserve_gib }} GiB must stay free.
+      {% for store, s in mw_evac.storage.items() %}{{ store }} receives {{ s.need_gib }} GiB of disks,
+      {{ s.free_gib }} GiB free. {% endfor %}
       {% if mw_evac.shed %}Shut down for the window to make room: {{ mw_evac.shed | map(attribute='name') | join(', ') }}
       ({{ mw_evac.shed | map(attribute='mem_gib') | sum | round(1) }} GiB).{% endif %}
       All of it comes back after {{ mw_evac.host }} passes its gates.{% endif %}
