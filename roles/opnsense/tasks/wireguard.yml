@@ -1,0 +1,39 @@
+---
+# The private key is the pfSense tunnel's own key, moved to 1Password during
+# preparation (runbook step P4). Reusing it keeps the laptop config unchanged.
+- name: Assert WireGuard key material is present
+  ansible.builtin.assert:
+    that:
+      - opnsense_wireguard_private_key | length > 0
+      - opnsense_wireguard_server.public_key | length > 0
+      - opnsense_wireguard_peers | map(attribute='public_key') | select('equalto', '') | list | length == 0
+    fail_msg: >-
+      WireGuard keys are missing: OPNSENSE_WG_PRIVATE_KEY from the wrapper, and
+      the public keys in host_vars for the server and every peer.
+    quiet: true
+
+- name: WireGuard peer {{ item.name }}
+  oxlorg.opnsense.wireguard_peer:
+    name: "{{ item.name }}"
+    public_key: "{{ item.public_key }}"
+    allowed_ips: "{{ item.allowed_ips }}"
+    keepalive: "{{ item.keepalive }}"
+  loop: "{{ opnsense_wireguard_peers }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: WireGuard server {{ opnsense_wireguard_server.name }}
+  oxlorg.opnsense.wireguard_server:
+    name: "{{ opnsense_wireguard_server.name }}"
+    private_key: "{{ opnsense_wireguard_private_key }}"
+    public_key: "{{ opnsense_wireguard_server.public_key }}"
+    port: "{{ opnsense_wireguard_server.port }}"
+    mtu: "{{ opnsense_wireguard_server.mtu }}"
+    allowed_ips: ["{{ opnsense_wireguard_server.address }}"]
+    peers: "{{ opnsense_wireguard_peers | map(attribute='name') | list }}"
+  no_log: true
+
+- name: Enable WireGuard
+  oxlorg.opnsense.wireguard_general:
+    enabled: true
+    reload: "{{ opnsense_reload }}"

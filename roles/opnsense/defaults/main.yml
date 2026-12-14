@@ -1,0 +1,215 @@
+---
+# OPNsense router that replaces pfSense 2.8.1 CE on the Protectli FW4B.
+#
+# Every value below was translated from the live pfSense on 2026-12-13
+# (REST API v2 plus config.xml, kept on command-center1 at
+# ~/backups/pfsense/config-core.home.arpa-20261213.xml, mode 600). Where the
+# translation deliberately differs from pfSense the comment says why, and
+# docs/upgrades/opnsense-migration.md lists every such decision.
+#
+# Not managed here, done once at the console during bootstrap (see the
+# runbook): interface assignment, WAN MAC, LAN address, admin users, the API
+# key this role uses, the web GUI certificate, OpenVPN certificates.
+
+# API endpoint. The name must be in the web GUI certificate's SAN, because
+# certificate validation stays on (ssl_ca_file below).
+opnsense_api_host: core.home.arpa
+opnsense_api_port: 443
+opnsense_ssl_verify: true
+opnsense_ssl_ca_file: /var/lib/ansible-quasarlab/opnsense/web-ca.pem
+
+# Credentials come from the wrapper's cached_op_read (scripts/run-opnsense.sh),
+# never from this file.
+opnsense_api_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_KEY') }}"
+opnsense_api_secret: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_SECRET') }}"
+opnsense_wireguard_private_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_WG_PRIVATE_KEY') }}"
+
+# Apply changes at the end of each section. False only for a dry build.
+opnsense_reload: true
+
+# Hostname stays core.home.arpa: the Loki stream {host="core.home.arpa"},
+# the LogSourceSilent rule and the pfSense logs dashboard key on it.
+opnsense_hostname: core
+opnsense_domain: home.arpa
+
+# OPNsense interface identifiers after bootstrap assignment. Same physical
+# ports as pfSense: igb0 WAN (AT&T), igb1 LAN, igb2 OPT1 (Comcast), igb3 unused.
+opnsense_if_lan: lan
+opnsense_if_wan: wan
+opnsense_if_opt1: opt1
+opnsense_lan_network: 192.168.1.0/24
+opnsense_lan_address: 192.168.1.1
+
+# --- Gateways -----------------------------------------------------------
+# pfSense has gateway group "Internets": WAN_DHCP tier 1, XFINITY tier 2,
+# trigger downlosslatency. On 2026-12-13 XFINITY was down with 100 % loss and
+# the owner reports the Comcast service as cancelled, so the second WAN is off
+# by default. Set true to rebuild the failover pair (group via the GUI, the
+# API has no gateway group endpoint in 26.7).
+opnsense_xfinity_enabled: false
+opnsense_gateways:
+  - name: WAN_DHCP
+    interface: wan
+    # pfSense monitors the AT&T upstream it learns by DHCP (23.121.20.1 on
+    # 2026-12-13). Leave empty so OPNsense monitors the dynamic gateway too.
+    monitor: ""
+    priority: 254
+    default_gw: true
+    enabled: true
+  - name: XFINITY
+    interface: opt1
+    monitor: 8.8.8.8
+    priority: 255
+    default_gw: false
+    enabled: "{{ opnsense_xfinity_enabled }}"
+
+# --- DNS (Unbound) ------------------------------------------------------
+# pfSense resolver: all interfaces, DNSSEC stripped off, identity and version
+# hidden, no DHCP lease registration. Forwarding mode is off (full recursion).
+opnsense_unbound_dnssec: false
+opnsense_unbound_host_overrides:
+  - {hostname: chair, domain: herro.me, value: 192.168.1.236, description: ""}
+  - {hostname: graphy, domain: herro.me, value: 192.168.1.150, description: ""}
+  - {hostname: jelly, domain: herro.me, value: 192.168.1.150, description: Jellyfin Internal Split DNS}
+  - {hostname: jellysee, domain: herro.me, value: 192.168.1.150, description: ""}
+# pfSense allows the WireGuard subnet explicitly; the OpenVPN subnet is allowed
+# there implicitly through the auto ACL for the ovpns1 interface. Both explicit.
+opnsense_unbound_acls:
+  - {name: wireguard-remote, networks: [192.168.3.0/24]}
+  - {name: openvpn-remote, networks: [192.168.2.0/24]}
+
+# --- DHCP (Dnsmasq) -----------------------------------------------------
+# Dnsmasq, not Kea: it is the OPNsense default since 25.7 and it pings an
+# address before offering it. That matters here, because many lab VMs carry
+# static cloud-init addresses inside the pool (.50, .61, .88-.93, .122, .123,
+# .129, .141, .144, .150, .157, .170, .171, .180) and the new server starts
+# with an empty lease table. pfSense's ISC dhcpd did the same ping check.
+# Dnsmasq serves DHCP only; DNS stays on Unbound (port 0 disables its DNS).
+opnsense_dhcp_range:
+  start: 192.168.1.50
+  end: 192.168.1.220
+  # ISC default on pfSense when unset: 7200 s.
+  lease_time: 7200
+opnsense_dhcp_domain: home.arpa
+opnsense_dhcp_static_leases:
+  - host: lab-sw01
+    mac: bc:07:1d:76:4e:af
+    ip: 192.168.1.2
+    description: Lab managed switch TL-SG2016P
+  - host: qdevice
+    mac: 00:a0:98:00:00:16
+    ip: 192.168.1.16
+    description: Corosync QDevice VM on TrueNAS, MAC pinned (NAS reboot loop 2026-09-20)
+
+# --- Firewall rules ------------------------------------------------------
+# Translated from the 31 pfSense filter rules. Dropped on purpose (runbook,
+# "Translation decisions"): rules already disabled on pfSense, the LAN rules
+# that duplicate the default LAN allow (DNS to self, ssh, LAN to OpenVPN net,
+# LAN to LAN 5045), the OPT1 rules while XFINITY is off, and the forward to
+# 192.168.1.167 (decommissioned ELK host, not answering on 2026-12-13).
+opnsense_filter_rules:
+  - description: Allow WireGuard
+    interface: [wan]
+    protocol: UDP
+    destination_net: (self)
+    destination_port: "51820"
+    log: false
+  - description: Allow OpenVPN
+    interface: [wan]
+    protocol: UDP
+    destination_net: (self)
+    destination_port: "1194"
+    log: false
+  - description: Default allow LAN to any
+    interface: [lan]
+    ip_protocol: inet
+    source_net: lan
+    log: false
+  - description: Default allow LAN IPv6 to any
+    interface: [lan]
+    ip_protocol: inet6
+    source_net: lan
+    log: false
+  - description: WireGuard remote access
+    interface: [wireguard]
+    log: false
+  - description: OpenVPN DNS
+    interface: [openvpn]
+    protocol: TCP/UDP
+    source_net: 192.168.2.0/24
+    destination_port: "53"
+    log: true
+  - description: OpenVPN remote access
+    interface: [openvpn]
+    source_net: 192.168.2.0/24
+    log: false
+
+# --- Port forwards (destination NAT) -------------------------------------
+# WAN address to LAN host. Each one gets its linked pass rule. Game servers
+# .141 (Palworld) and .144 (Enshrouded) were not answering ping on 2026-12-13
+# but the forwards are live on pfSense, so they are carried over.
+opnsense_port_forwards:
+  - description: NPM HTTPS
+    protocol: tcp
+    destination_port: "443"
+    target: 192.168.1.150
+    local_port: "443"
+  - description: NPM HTTP
+    protocol: tcp
+    destination_port: "80"
+    target: 192.168.1.150
+    local_port: "80"
+  - description: Enshrouded Steam advertisement
+    protocol: tcp/udp
+    destination_port: 27015-27036
+    target: 192.168.1.144
+    local_port: "27015"
+  - description: Enshrouded
+    protocol: tcp/udp
+    destination_port: 15636-15637
+    target: 192.168.1.144
+    local_port: "15636"
+  - description: Palworld query
+    protocol: udp
+    destination_port: 27015-27016
+    target: 192.168.1.141
+    local_port: "27015"
+  - description: Palworld game
+    protocol: udp
+    destination_port: "8211"
+    target: 192.168.1.141
+    local_port: "8211"
+
+# --- WireGuard -----------------------------------------------------------
+# Same tunnel address, port and keys as pfSense, so the laptop reconnects
+# without a config change. MTU 1420, not pfSense's 1500: the laptop already
+# runs 1420 (its MSS 1380 says so) and 1500 inside a 1500 path fragments.
+opnsense_wireguard_server:
+  name: WG-REMOTE
+  address: 192.168.3.1/24
+  port: 51820
+  mtu: 1420
+  # Public key of the existing pfSense tunnel, not a secret. It is checked against
+  # the private key by WireGuard itself: a mismatch means the laptop cannot
+  # complete a handshake (verification step V7).
+  public_key: yMFpw30TMf9d99Fj/3KYm2hIEZ9WAyyYnkM+ia4WKVk=
+opnsense_wireguard_peers:
+  - name: Laptop
+    allowed_ips: [192.168.3.2/32]
+    public_key: bOazFfb2xjEun0TuHXVqK7GWL2U2i1JEpqPMOKNF+j8=
+    keepalive: 25
+
+# --- Remote syslog -------------------------------------------------------
+# TCP to the vector-aggregator TCP listener (same address and port as the
+# UDP one pfSense uses). RFC 5424, so the hostname arrives as the FQDN and the
+# Loki label stays host="core.home.arpa".
+opnsense_syslog_target: 192.168.1.232
+opnsense_syslog_port: 5514
+opnsense_syslog_transport: tcp4
+
+# --- node_exporter --------------------------------------------------------
+# pfSense had no Prometheus target at all (SNMP configured but bsnmpd not
+# running). The os-node_exporter plugin gives the router one. Listen on LAN
+# only.
+opnsense_node_exporter_enabled: true
+opnsense_node_exporter_plugin: os-node_exporter

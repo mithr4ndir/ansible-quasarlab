@@ -1,0 +1,33 @@
+---
+- name: Install the node_exporter plugin
+  oxlorg.opnsense.package:
+    name: "{{ opnsense_node_exporter_plugin }}"
+    action: install
+
+# No module covers the plugin's settings, so this goes through the generic
+# API module. listenaddress is the LAN address: the exporter has no auth and
+# must not answer on WAN or the VPN interfaces.
+- name: Enable node_exporter on the LAN address
+  oxlorg.opnsense.raw:
+    module: nodeexporter
+    controller: general
+    command: set
+    action: post
+    data:
+      general:
+        enabled: "1"
+        listenaddress: "{{ opnsense_lan_address }}"
+        listenport: "9100"
+  register: opnsense_node_exporter_set
+  changed_when: opnsense_node_exporter_set.response.result | default('') == 'saved'
+
+# Inline, not a handler: the exporter must be up before verification in the
+# same run, and the role has no other handlers.
+- name: Apply node_exporter settings # noqa: no-handler
+  oxlorg.opnsense.raw:
+    module: nodeexporter
+    controller: service
+    command: reconfigure
+    action: post
+  when: opnsense_node_exporter_set is changed
+  changed_when: true

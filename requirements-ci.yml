@@ -19,3 +19,5 @@ collections:
     version: "1.6.0"
   - name: kubernetes.core
     version: "2.4.0"
+  - name: oxlorg.opnsense
+    version: "26.1.11"

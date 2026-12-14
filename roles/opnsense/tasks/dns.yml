@@ -1,0 +1,29 @@
+---
+- name: Unbound general settings
+  oxlorg.opnsense.unbound_general:
+    port: 53
+    dnssec: "{{ opnsense_unbound_dnssec }}"
+    register_dhcp_leases: false
+    register_dhcp_static_mappings: false
+
+- name: Unbound access list {{ item.name }}
+  oxlorg.opnsense.unbound_acl:
+    name: "{{ item.name }}"
+    action: allow
+    networks: "{{ item.networks }}"
+  loop: "{{ opnsense_unbound_acls }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Unbound host override {{ item.hostname ~ '.' ~ item.domain }}
+  oxlorg.opnsense.unbound_host:
+    hostname: "{{ item.hostname }}"
+    domain: "{{ item.domain }}"
+    record_type: A
+    value: "{{ item.value }}"
+    description: "{{ item.description }}"
+    match_fields: [hostname, domain]
+    reload: "{{ opnsense_reload }}"
+  loop: "{{ opnsense_unbound_host_overrides }}"
+  loop_control:
+    label: "{{ item.hostname }}.{{ item.domain }}"

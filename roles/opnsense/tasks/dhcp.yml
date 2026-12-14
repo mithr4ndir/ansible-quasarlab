@@ -1,0 +1,32 @@
+---
+# Dnsmasq as DHCP server only. port 0 turns its DNS side off so it never
+# competes with Unbound on 53.
+- name: Dnsmasq general settings
+  oxlorg.opnsense.dnsmasq_general:
+    interfaces: ["{{ opnsense_if_lan }}"]
+    port: 0
+    dhcp_authoritative: true
+    dhcp_domain: "{{ opnsense_dhcp_domain }}"
+    dhcp_default_fw_rules: true
+    enabled: true
+
+- name: Dnsmasq DHCP range on LAN
+  oxlorg.opnsense.dnsmasq_range:
+    description: LAN pool
+    interface: "{{ opnsense_if_lan }}"
+    start_addr: "{{ opnsense_dhcp_range.start }}"
+    end_addr: "{{ opnsense_dhcp_range.end }}"
+    lease_time: "{{ opnsense_dhcp_range.lease_time }}"
+    domain: "{{ opnsense_dhcp_domain }}"
+
+- name: Static lease {{ item.host }}
+  oxlorg.opnsense.dnsmasq_host:
+    host: "{{ item.host }}"
+    domain: "{{ opnsense_dhcp_domain }}"
+    ip: ["{{ item.ip }}"]
+    hardware_addr: ["{{ item.mac }}"]
+    description: "{{ item.description }}"
+    reload: "{{ opnsense_reload }}"
+  loop: "{{ opnsense_dhcp_static_leases }}"
+  loop_control:
+    label: "{{ item.host }} {{ item.ip }}"

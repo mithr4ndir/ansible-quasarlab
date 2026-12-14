@@ -1,0 +1,81 @@
+---
+# Destination NAT (port forwards). oxlorg.opnsense 26.1.11 has no module for
+# the firewall/d_nat API, so this uses the generic raw module, made idempotent
+# by hand: read the rules, add the missing ones, update the ones that differ,
+# apply only when something changed. The payload shape was checked against
+# OPNsense 26.7.11 on 2026-12-13 (add_rule, search_rule, del_rule).
+# Matching is by description, like the filter rules. Automatic rows
+# (anti-lockout) are skipped. Rules not in opnsense_port_forwards are left
+# alone: this role does not delete what it did not create.
+
+- name: Read destination NAT rules
+  oxlorg.opnsense.raw:
+    url: firewall/d_nat/search_rule
+    action: get
+  register: opnsense_dnat_current
+
+- name: Index existing rules by description
+  ansible.builtin.set_fact:
+    opnsense_dnat_by_descr: >-
+      {{ dict(opnsense_dnat_current.response.rows
+              | rejectattr('is_automatic', 'defined')
+              | map(attribute='descr')
+              | zip(opnsense_dnat_current.response.rows
+                    | rejectattr('is_automatic', 'defined'))) }}
+
+- name: Port forward {{ item.description }}
+  vars:
+    opnsense_dnat_wanted:
+      interface: wan
+      ipprotocol: inet
+      protocol: "{{ item.protocol }}"
+      destination:
+        network: wanip
+        port: "{{ item.destination_port }}"
+      target: "{{ item.target }}"
+      local-port: "{{ item.local_port }}"
+      descr: "{{ item.description }}"
+      pass: pass
+    # Kept in one template each: an intermediate None or {} does not survive
+    # Ansible 2.16's string templating as a value.
+    opnsense_dnat_uuid: >-
+      {{ (opnsense_dnat_by_descr[item.description] | default({})).uuid | default('') }}
+    opnsense_dnat_differs: >-
+      {% set row = opnsense_dnat_by_descr[item.description] | default({}) %}
+      {{ row | length == 0
+         or row['disabled'] != '0'
+         or row['protocol'] != item.protocol
+         or row['destination.network'] != 'wanip'
+         or row['destination.port'] != item.destination_port
+         or row['target'] != item.target
+         or row['local-port'] != item.local_port
+         or row['pass'] != 'pass' }}
+  oxlorg.opnsense.raw:
+    url: >-
+      {{ 'firewall/d_nat/add_rule' if opnsense_dnat_uuid | length == 0
+         else 'firewall/d_nat/set_rule/' ~ opnsense_dnat_uuid }}
+    action: post
+    data:
+      rule: "{{ opnsense_dnat_wanted }}"
+  when: opnsense_dnat_differs | bool
+  changed_when: true
+  register: opnsense_dnat_changes
+  loop: "{{ opnsense_port_forwards }}"
+  loop_control:
+    label: "{{ item.description }}"
+
+- name: Fail on a rejected port forward
+  ansible.builtin.assert:
+    that: item.response.result | default('saved') == 'saved'
+    fail_msg: "{{ item.item.description }}: {{ item.response }}"
+    quiet: true
+  loop: "{{ opnsense_dnat_changes.results | selectattr('response', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.item.description }}"
+
+- name: Apply destination NAT
+  oxlorg.opnsense.raw:
+    url: firewall/d_nat/apply
+    action: post
+  when: opnsense_reload and opnsense_dnat_changes is changed
+  changed_when: true

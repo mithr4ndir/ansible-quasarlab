@@ -53,3 +53,10 @@ collections:
 # managed from k8s-argocd, and its dashboards are ConfigMaps there), and its
 # declared floor of >=2.1.0 was not even met on the control node, which has
 # 1.7.0. Re-add it in the same commit as the task that needs it.
+  # oxlorg.opnsense (formerly ansibleguy.opnsense, GPL-3.0, O-X-L) drives the
+  # OPNsense REST API for roles/opnsense. Third-party namespace, so pinned
+  # exactly in requirements-ci.yml and reviewed: the modules run on the control
+  # node only and need python3-httpx there (roles/cmd_center packages). 26.1.11
+  # is the version the role was written and syntax-checked against.
+  - name: oxlorg.opnsense
+    version: ">=26.1.11"
