@@ -52,8 +52,31 @@ VMS = {
     # to QMP (measured on 101 and 106 on 2026-10-15). Paused is handled the same.
     101: ("windows-2022", "running", "running", "prelaunch", "windows"),
     114: ("autopilot-win11", "running", "running", "paused", "windows"),
+    # Agent lists a Calico veth (IPv6 link-local only) ahead of eth0, the
+    # order k8cluster3 reported on 2026-12-13 when it dropped out of the
+    # inventory and the Prometheus targets.
+    111: ("k8cluster3", "running", "running", "running", "k8s;linux"),
 }
 RUNNING_IP = "192.168.1.90"
+K8CLUSTER3_IP = "192.168.1.91"
+# Interfaces in the order k8cluster3's agent listed them (first six of 29).
+AGENT_INTERFACES = {
+    111: [
+        {"name": "lo", "hardware-address": "00:00:00:00:00:00",
+         "ip-addresses": [{"ip-address": "127.0.0.1", "prefix": 8}, {"ip-address": "::1", "prefix": 128}]},
+        {"name": "cali3ea804811c9", "hardware-address": "ee:ee:ee:ee:ee:ee",
+         "ip-addresses": [{"ip-address": "fe80::ecee:eeff:feee:eeee", "prefix": 64}]},
+        {"name": "eth0", "hardware-address": "bc:24:11:05:5a:3c",
+         "ip-addresses": [{"ip-address": K8CLUSTER3_IP, "prefix": 24},
+                          {"ip-address": "fe80::be24:11ff:fe05:5a3c", "prefix": 64}]},
+        {"name": "docker0", "hardware-address": "02:42:00:00:00:01",
+         "ip-addresses": [{"ip-address": "172.17.0.1", "prefix": 16}]},
+        {"name": "kube-ipvs0", "hardware-address": "00:00:00:00:00:02",
+         "ip-addresses": [{"ip-address": "10.108.249.20", "prefix": 32}, {"ip-address": "192.168.1.226", "prefix": 32}]},
+        {"name": "tunl0", "hardware-address": "",
+         "ip-addresses": [{"ip-address": "10.244.0.1", "prefix": 32}]},
+    ],
+}
 
 
 def _agent_path(vmid: int) -> str:
@@ -98,6 +121,8 @@ class _StubProxmox(BaseHTTPRequestHandler):
                 if qmp != "running":
                     # What pveproxy logs as the 500 Wazuh alerts on.
                     return self._send(500, None)
+                if vmid in AGENT_INTERFACES:
+                    return self._send(200, {"result": AGENT_INTERFACES[vmid]})
                 return self._send(200, {"result": [
                     {"name": "lo", "hardware-address": "00:00:00:00:00:00",
                      "ip-addresses": [{"ip-address": "127.0.0.1", "prefix": 8}]},
@@ -165,6 +190,16 @@ def test_local_plugin_still_reads_the_agent_of_running_vms(tmp_path, stub_url):
     k8 = inventory.get_host("k8cluster1").get_vars()
     assert k8["ansible_host"] == RUNNING_IP
     assert [g.name for g in inventory.get_host("k8cluster1").get_groups() if g.name == "linux"] == ["linux"]
+
+
+def test_ansible_host_skips_a_calico_interface_listed_before_eth0(tmp_path, stub_url):
+    """The committed compose picks eth0's IPv4, not nothing (k8cluster3, 2026-12-13)."""
+    inventory = _resolve(tmp_path, stub_url, LOCAL_PLUGIN)
+    k8c3 = inventory.get_host("k8cluster3").get_vars()
+    assert k8c3.get("ansible_host") == K8CLUSTER3_IP
+    # scripts/lib/file_sd_targets.py relies on this fact to tell a running VM
+    # that lost its address from one that is stopped.
+    assert k8c3["proxmox_status"] == "running"
 
 
 def test_local_plugin_yields_the_same_inventory_as_upstream(tmp_path, stub_url):

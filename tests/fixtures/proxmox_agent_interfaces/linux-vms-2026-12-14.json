@@ -1,0 +1,962 @@
+{
+ "authentik": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.50/24",
+    "fe80::be24:11ff:fe03:81c8/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.18.0.1/16",
+    "fe80::d874:ccff:fe12:395/64"
+   ],
+   "name": "br-75dcedf6b3de"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::cc3d:a5ff:feab:1542/64"
+   ],
+   "name": "veth5a84ba3"
+  },
+  {
+   "ip-addresses": [
+    "fe80::8034:67ff:fe0c:54b6/64"
+   ],
+   "name": "veth473a1c0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::c25:a9ff:fecd:7116/64"
+   ],
+   "name": "vethb201cf6"
+  },
+  {
+   "ip-addresses": [
+    "fe80::489a:f5ff:fe35:1846/64"
+   ],
+   "name": "veth3442604"
+  }
+ ],
+ "command-center1": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.88/24",
+    "fe80::be24:11ff:fe9c:1eff/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16",
+    "fe80::a475:7dff:fee8:92ae/64"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::6c97:87ff:fe66:95ae/64"
+   ],
+   "name": "vethcfd57b4"
+  }
+ ],
+ "jellyfin": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.170/24",
+    "fe80::be24:11ff:fe81:efb3/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  }
+ ],
+ "k8cluster1": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.90/24",
+    "fe80::be24:11ff:fe13:fdff/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "10.106.145.57/32",
+    "10.109.175.202/32",
+    "10.110.250.22/32",
+    "192.168.1.232/32",
+    "10.110.48.209/32",
+    "10.98.180.241/32",
+    "10.96.0.10/32",
+    "10.111.64.135/32",
+    "192.168.1.226/32",
+    "10.102.52.168/32",
+    "10.108.130.106/32",
+    "192.168.1.229/32",
+    "10.99.233.101/32",
+    "10.109.161.154/32",
+    "10.110.45.98/32",
+    "10.111.110.51/32",
+    "192.168.1.234/32",
+    "10.110.30.150/32",
+    "10.98.240.99/32",
+    "10.103.145.111/32",
+    "10.107.22.164/32",
+    "10.108.85.90/32",
+    "192.168.1.228/32",
+    "10.108.174.216/32",
+    "10.103.43.137/32",
+    "192.168.1.236/32",
+    "10.96.24.187/32",
+    "10.107.204.120/32",
+    "10.100.10.186/32",
+    "10.101.114.222/32",
+    "10.106.77.52/32",
+    "10.108.249.20/32",
+    "10.99.118.154/32",
+    "10.100.14.214/32",
+    "10.110.204.107/32",
+    "10.106.114.1/32",
+    "10.96.28.171/32",
+    "10.98.15.179/32",
+    "192.168.1.227/32",
+    "10.109.36.124/32",
+    "10.106.26.100/32",
+    "10.103.153.11/32",
+    "10.98.81.92/32",
+    "10.109.41.29/32",
+    "10.103.254.19/32",
+    "192.168.1.230/32",
+    "10.101.171.239/32",
+    "192.168.1.231/32",
+    "10.96.0.1/32",
+    "10.103.204.84/32",
+    "192.168.1.235/32",
+    "10.111.17.162/32",
+    "10.110.6.213/32",
+    "10.107.205.55/32",
+    "10.101.10.212/32",
+    "192.168.1.233/32",
+    "10.101.116.227/32",
+    "192.168.1.225/32",
+    "10.108.27.74/32",
+    "10.99.61.63/32"
+   ],
+   "name": "kube-ipvs0"
+  },
+  {
+   "ip-addresses": [
+    "10.244.216.0/32"
+   ],
+   "name": "tunl0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calicb12b08e82e"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali29b85f6c813"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calia652b052981"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali2d10e3bae12"
+  },
+  {
+   "ip-addresses": [
+    "fe80::80ac:ffff:fe6d:92e/64"
+   ],
+   "name": "cali5e4333a921e"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calic5a4965021f"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali845ef63f157"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calic4afb79aa1d"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calif9dca96a849"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali891ecf94bb3"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calia92652c4a52"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali29a4f5ab5e1"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali1b0cc5c8c75"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali994d1edfdfe"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calieb3ae920d02"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali8a9da00b8bd"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali5434103f7b9"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali54e0c9022a8"
+  }
+ ],
+ "k8cluster2": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.89/24",
+    "fe80::be24:11ff:fe6b:d7d5/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "10.111.64.135/32",
+    "192.168.1.226/32",
+    "10.99.233.101/32",
+    "10.103.153.11/32",
+    "10.108.249.20/32",
+    "10.101.10.212/32",
+    "192.168.1.233/32",
+    "10.99.118.154/32",
+    "10.110.6.213/32",
+    "10.108.85.90/32",
+    "192.168.1.228/32",
+    "10.103.254.19/32",
+    "192.168.1.230/32",
+    "10.96.0.10/32",
+    "10.96.0.1/32",
+    "10.109.41.29/32",
+    "10.108.130.106/32",
+    "192.168.1.229/32",
+    "10.107.204.120/32",
+    "10.107.22.164/32",
+    "10.103.43.137/32",
+    "192.168.1.236/32",
+    "10.106.114.1/32",
+    "10.101.114.222/32",
+    "10.96.24.187/32",
+    "10.103.145.111/32",
+    "10.110.250.22/32",
+    "192.168.1.232/32",
+    "10.110.45.98/32",
+    "10.110.48.209/32",
+    "10.96.28.171/32",
+    "10.110.30.150/32",
+    "10.106.77.52/32",
+    "10.106.145.57/32",
+    "10.109.161.154/32",
+    "10.111.110.51/32",
+    "192.168.1.234/32",
+    "10.101.171.239/32",
+    "192.168.1.231/32",
+    "10.108.174.216/32",
+    "10.109.36.124/32",
+    "10.98.240.99/32",
+    "10.98.180.241/32",
+    "10.110.204.107/32",
+    "10.103.204.84/32",
+    "192.168.1.235/32",
+    "10.101.116.227/32",
+    "192.168.1.225/32",
+    "10.100.10.186/32",
+    "10.100.14.214/32",
+    "10.111.17.162/32",
+    "10.98.81.92/32",
+    "10.109.175.202/32",
+    "10.107.205.55/32",
+    "10.98.15.179/32",
+    "192.168.1.227/32",
+    "10.102.52.168/32",
+    "10.106.26.100/32",
+    "10.108.27.74/32",
+    "10.99.61.63/32"
+   ],
+   "name": "kube-ipvs0"
+  },
+  {
+   "ip-addresses": [
+    "10.244.241.194/32"
+   ],
+   "name": "tunl0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calibff9161caa2"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali7cedb2c06e9"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali5a028e590ec"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calif2586db3d6d"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calie9150cbbb27"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali21f060c4331"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calia607dff2cd9"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali6361046abf2"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali57491422885"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali7b6c9f12d02"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali02750afe1ce"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali99613dfbaf7"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calieca5ee7e0c5"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali867775d1c6b"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali7e1199345b3"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali5d4f9763efb"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calicd07fe85a77"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali15b0a008db8"
+  }
+ ],
+ "k8cluster3": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali3ea804811c9"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.91/24",
+    "fe80::be24:11ff:fe05:5a3c/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "10.108.249.20/32",
+    "192.168.1.226/32",
+    "10.107.22.164/32",
+    "10.106.77.52/32",
+    "10.103.204.84/32",
+    "192.168.1.235/32",
+    "10.110.250.22/32",
+    "192.168.1.232/32",
+    "10.110.6.213/32",
+    "10.103.43.137/32",
+    "192.168.1.236/32",
+    "10.96.0.1/32",
+    "10.101.116.227/32",
+    "192.168.1.225/32",
+    "10.110.30.150/32",
+    "10.111.64.135/32",
+    "10.109.161.154/32",
+    "10.103.153.11/32",
+    "10.111.110.51/32",
+    "192.168.1.234/32",
+    "10.101.114.222/32",
+    "10.106.145.57/32",
+    "10.96.0.10/32",
+    "10.96.24.187/32",
+    "10.107.204.120/32",
+    "10.98.15.179/32",
+    "192.168.1.227/32",
+    "10.99.233.101/32",
+    "10.110.204.107/32",
+    "10.108.85.90/32",
+    "192.168.1.228/32",
+    "10.106.114.1/32",
+    "10.101.10.212/32",
+    "192.168.1.233/32",
+    "10.106.26.100/32",
+    "10.100.10.186/32",
+    "10.102.52.168/32",
+    "10.109.175.202/32",
+    "10.110.48.209/32",
+    "10.107.205.55/32",
+    "10.109.36.124/32",
+    "10.101.171.239/32",
+    "192.168.1.231/32",
+    "10.103.254.19/32",
+    "192.168.1.230/32",
+    "10.96.28.171/32",
+    "10.108.174.216/32",
+    "10.108.130.106/32",
+    "192.168.1.229/32",
+    "10.109.41.29/32",
+    "10.110.45.98/32",
+    "10.98.240.99/32",
+    "10.100.14.214/32",
+    "10.103.145.111/32",
+    "10.99.118.154/32",
+    "10.98.180.241/32",
+    "10.111.17.162/32",
+    "10.98.81.92/32",
+    "10.108.27.74/32",
+    "10.99.61.63/32"
+   ],
+   "name": "kube-ipvs0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali1da2eb5548c"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali009d61ca22d"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calid9a44a3e4ff"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calid8b5b242200"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali2f5fd20bc70"
+  },
+  {
+   "ip-addresses": [
+    "10.244.227.194/32"
+   ],
+   "name": "tunl0"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali6133b413fe4"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calib600e7ac6ee"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calid83bfd4f0fc"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali1cd0e2fa954"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calif46c07d0f66"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali4c775156686"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calica2275bae05"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calide2b992f9bb"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali45c03ddfcfd"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calie582ba05e7a"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calie56f4c00502"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calia34ff6c5426"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali2646749f805"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calida66617f2d9"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali25b9c2d21dd"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "calibd756379a68"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali61a9554ce92"
+  },
+  {
+   "ip-addresses": [
+    "fe80::ecee:eeff:feee:eeee/64"
+   ],
+   "name": "cali0f8de91b2b0"
+  }
+ ],
+ "llm1": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.180/24",
+    "fe80::be24:11ff:fed1:7255/64"
+   ],
+   "name": "eth0"
+  }
+ ],
+ "musicbot": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.157/24",
+    "fe80::be24:11ff:feb9:f7b6/64"
+   ],
+   "name": "ens18"
+  }
+ ],
+ "nginx1": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.92/24",
+    "192.168.1.20/32",
+    "fe80::be24:11ff:fe19:9417/64"
+   ],
+   "name": "eth0"
+  }
+ ],
+ "nginx2": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.93/24",
+    "fe80::be24:11ff:fe82:416b/64"
+   ],
+   "name": "eth0"
+  }
+ ],
+ "npm": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.150/24",
+    "fe80::be24:11ff:fecc:6590/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "172.20.0.1/16",
+    "fe80::3801:caff:fe1b:3045/64"
+   ],
+   "name": "br-a76fba53614f"
+  },
+  {
+   "ip-addresses": [
+    "fe80::9051:b4ff:fe60:cccd/64"
+   ],
+   "name": "veth2b3cdac"
+  },
+  {
+   "ip-addresses": [
+    "fe80::8ce5:61ff:fe0d:f6a8/64"
+   ],
+   "name": "veth3f9f68d"
+  }
+ ],
+ "pbs1": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.61/24",
+    "fe80::be24:11ff:fe1b:ec2/64"
+   ],
+   "name": "eth0"
+  }
+ ],
+ "pbs2": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.62/24",
+    "fe80::be24:11ff:fe74:1e7c/64"
+   ],
+   "name": "eth0"
+  }
+ ],
+ "postgresql": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.123/24",
+    "fe80::be24:11ff:fe42:5547/64"
+   ],
+   "name": "eth0"
+  }
+ ],
+ "timescaleDB": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.122/24",
+    "fe80::be24:11ff:fe12:2871/64"
+   ],
+   "name": "eth0"
+  },
+  {
+   "ip-addresses": [
+    "172.17.0.1/16"
+   ],
+   "name": "docker0"
+  },
+  {
+   "ip-addresses": [
+    "172.18.0.1/16",
+    "fe80::3461:4eff:fe99:6241/64"
+   ],
+   "name": "br-c4d4104bedfb"
+  },
+  {
+   "ip-addresses": [
+    "fe80::7477:65ff:feb7:77c5/64"
+   ],
+   "name": "veth00dee04"
+  },
+  {
+   "ip-addresses": [
+    "fe80::9c3d:25ff:fe1d:8f0a/64"
+   ],
+   "name": "vethf01d4f7"
+  },
+  {
+   "ip-addresses": [
+    "fe80::b4d7:2dff:feea:a803/64"
+   ],
+   "name": "veth07b09ad"
+  }
+ ],
+ "wazuh": [
+  {
+   "ip-addresses": [
+    "127.0.0.1/8",
+    "::1/128"
+   ],
+   "name": "lo"
+  },
+  {
+   "ip-addresses": [
+    "192.168.1.171/24",
+    "fe80::be24:11ff:fecd:c1f0/64"
+   ],
+   "name": "eth0"
+  }
+ ]
+}
