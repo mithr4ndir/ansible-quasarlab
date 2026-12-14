@@ -158,29 +158,70 @@ collide:
    192.168.1.1 and the DHCP range left disabled: `-e opnsense_api_host=192.168.1.254`
    and set the Dnsmasq range task to disabled by running with
    `--skip-tags opnsense_dhcp` until the box itself.
-3. Run `scripts/run-opnsense.sh --check --diff -e opnsense_api_host=...` then
-   without `--check`. Run it twice: the second run must report `changed=0`.
+3. Update the firmware first (System, Firmware, Updates, or
+   `POST /api/core/firmware/update`): the 26.7 release image's web server
+   breaks every API response over 64 KB and the role refuses to run below
+   `opnsense_min_version` (26.7.11). Then
+   `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.254 -e opnsense_lan_address=192.168.1.254 -e opnsense_ssl_ca_file=<staging CA> --skip-tags opnsense_dhcp`,
+   twice: the second run must report `changed=0`. On a box that was never
+   converged `--check` cannot pass (the WireGuard server needs the peer the
+   same run creates, and the gateway module trips over the not yet saved
+   dynamic WAN gateway); use it from the second run on.
 4. Test from a throwaway VM whose gateway and DNS are 192.168.1.254:
    `dig @192.168.1.254 jelly.herro.me` (192.168.1.150), `dig @192.168.1.254 example.com`,
    outbound HTTPS, and `curl -s 192.168.1.254:9100/metrics | head`.
-5. Export the configuration: System, Configuration, Backups, download (with the
-   secrets, encrypted with a passphrase from 1Password). This file is the
-   import for the window.
+5. Export the configuration, encrypted, with the passphrase in 1Password.
+   This file is the import for the window.
 
 Never enable the staging VM's DHCP server on vmbr0: two DHCP servers on one
 segment is the split-DHCP failure in the risk table.
 
-### Validated so far (2026-12-13)
+### Converged on staging (2026-12-14)
 
-A throwaway OPNsense 26.7.11p1 VM (qemu in a container on command-center1,
-user-mode networking only, no path to the lab LAN) answered the API endpoints
-the role relies on: `firewall/d_nat/search_rule`, `add_rule`, `set_rule`,
-`del_rule`, `dnsmasq/settings/get`, `wireguard/server/search_server`,
-`nodeexporter/general/get` (fields `enabled`, `listenaddress`, `listenport`),
-and `os-node_exporter` installed from the official repository. The port
-forward payload in `tasks/port_forwards.yml` was posted to it by hand and read
-back. The role itself has **not** been run against it yet: ansible-playbook is
-reserved for the operator, so the first converge is section 4 step 3.
+VM 254 `opnsense-stage` (terraform-quasarlab `proxmox/opnsense-stage`),
+installed by the pre-seeded image path of section 7 (hostname `core-stage`,
+LAN 192.168.1.254 on vtnet0, WAN DHCP on vtnet1, opt1 on vtnet2 assigned with
+its link always down), updated 26.7 to 26.7.11p1. Converged from the
+fix/opnsense-role-staging branch with `ansible-playbook` (the wrapper runs
+merged code only), DHCP tags skipped, a throwaway WireGuard private key and
+a throwaway API key and CA. Run 1 applied everything; runs 2 and 3 and a
+`--check --diff` run reported `changed=0`. A deliberate drift (different
+WireGuard public key) was detected and put back.
+
+Role defects the converge found, all fixed in that branch:
+
+| Defect | Symptom | Fix |
+|---|---|---|
+| 26.7 release web server (lighttpd 1.4.85) frames HTTP/1.1 chunked responses over 64 KB wrongly | `malformed chunk footer` on `firmware/info`, then on `firewall/filter/get` once a few rules exist | firmware guard, `opnsense_min_version: 26.7.11`; lighttpd 1.4.85_1 in 26.7.11p1 is fine |
+| Filter savepoints are gone from the 26.7 API | 404 on `firewall/filter/savepoint`; the 60 s auto-revert the role relied on does not exist | assert the automatic LAN anti-lockout rule first, apply, then prove the API answers |
+| `unbound_acl` without description | `Field 'description' must be set` | send the ACL name |
+| Gateway on a disabled interface | `gateway_item.interface: Option [] not in list` (XFINITY on opt1, D1 off) | skip disabled gateways |
+| Rule on an interface that does not exist yet | `Option [openvpn] not in list` after earlier rules were written | assert every rule interface exists first (openvpn appears after B8) |
+| node_exporter plugin | install returned before pkg finished (404 on the next call); every collector off by default | wait for the plugin API; enable cpu, exec, filesystem, loadavg, meminfo, netdev, time, zfs |
+| Two tasks never idempotent | node_exporter `set` answers `saved` every time; `wireguard_server` diffs `allowed_ips` every run (collection 26.1.11 vs 26.7.11 field clash) | compare before calling |
+| `scripts/run-opnsense.sh` committed 100644 | `Permission denied` | mode 100755 |
+
+Tests from a client with gateway and DNS 192.168.1.254 (a network namespace
+on command-center1 at 192.168.1.251 with its own MAC, removed afterwards):
+
+| Test | Result |
+|---|---|
+| ping 1.1.1.1, HTTPS example.com through .254 | ok, 10 states for .251 in the staging state table |
+| DNS through .254: example.com, `jelly.herro.me` | ok, override answers 192.168.1.150 |
+| WireGuard render | wg0: port 51820, MTU 1420, 192.168.3.1/24, peer Laptop with the existing public key `bOazFf...+j8=`, 192.168.3.2/32, keepalive 25 |
+| node_exporter | listens on 192.168.1.254:9100 only; cpu, memory, filesystem, netdev, load, zfs series present; nothing on the WAN address |
+| Loki | `{host="core-stage.home.arpa"}` arrives over TCP 5514. OPNsense sends the FQDN as HOSTNAME, so the box (hostname `core`, domain `home.arpa`) lands in `host="core.home.arpa"`, the stream pfSense writes today: LogSourceSilent and the dashboard keep working with no relabel. Staging uses `core-stage` so it never feeds that stream while pfSense is live. |
+| DHCP and RA | nothing listens on 67 or 547 |
+
+Encrypted export of the converged staging config, in OPNsense's own format
+(AES-256-CBC, SHA512, PBKDF2 100000, restorable in System, Configuration,
+Backups): command-center1
+`~/backups/opnsense/config-core-stage.home.arpa-20261214T0823Z.xml.enc`, mode
+600, sha256 `81d7be587a925c90ae492e4ceb84d47e1cef5adbf62efb15ce1b89faf6e2aa1a`.
+Passphrase: 1Password, Infrastructure, "OPNsense staging config backup
+20261214T0823Z". It holds staging throwaway keys only, so it proves the
+configuration, not the secrets: for the window the import is re-exported
+after P2 and P3 put the real API key and WireGuard key in place.
 
 ## 5. Preparation checklist (before GO)
 
@@ -215,7 +256,7 @@ DNS and DHCP outage. LAN switching, storage and the Proxmox cluster stay up.
 | B6 | System, Trust: web cert with SAN core.home.arpa, 192.168.1.1. Export its CA to cmd-center1 `/var/lib/ansible-quasarlab/opnsense/web-ca.pem` | `openssl s_client -connect 192.168.1.1:443 -CAfile ...` verifies |
 | B7 | API key for an `ansible` user with only the privileges the role needs; store in "OPNsense API" (P2), then `scripts/op-secret-refresh.sh opnsense_api_key opnsense_api_secret` | |
 | B8 | OpenVPN: import Nebulis-CA (with key) and the certs openvpn_real, ladino, Damians Cert from the config.xml backup; recreate the server from the inventory above (UDP4 1194 on WAN, TLS key, tunnel 192.168.2.0/24, local networks 192.168.1.0/24 and 192.168.2.0/24, DNS 192.168.2.1, inactive 3600, AES-256-GCM, AES-128-GCM, CHACHA20-POLY1305) | phone connects |
-| B9 | `scripts/run-opnsense.sh --diff`, then once more | second run `changed=0` |
+| B9 | Update the firmware to the latest 26.7.x (System, Firmware, Updates); the role refuses anything older than 26.7.11. Then `scripts/run-opnsense.sh --diff`, then once more | second run `changed=0` |
 | V | Verification table below, every line | |
 | W5 | Expire the silence from W1 | |
 | W6 | Leave the pfSense disk in the box for 7 days, unbooted, as the rollback | |
@@ -312,9 +353,12 @@ atrm <job id>
 efibootmgr -a -b 0003 && efibootmgr -o 0003,0000  # make OPNsense permanent
 ```
 
-For the firewall rules themselves the role already uses OPNsense savepoints:
-rule changes apply with a 60 second automatic revert that is cancelled only by
-a later API call that still gets through.
+For the firewall rules themselves there is no automatic revert any more:
+OPNsense 26.7 removed filter savepoints from the API. The role checks for the
+automatic LAN anti-lockout rule before it writes a rule (GUI and SSH from LAN
+stay open whatever the rules say), then applies and confirms the API still
+answers. A remote session that comes in over WAN or a VPN is not covered by
+anti-lockout.
 
 Equivalent on the pve side, if a VM were ever the router: `qm start <pfsense
 vmid>` from a `systemd-run --on-active=30min` timer on the host, cancelled with

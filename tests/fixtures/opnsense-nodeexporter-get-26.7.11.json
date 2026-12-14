@@ -1,0 +1,1 @@
+{"general":{"enabled":"1","listenaddress":"192.168.1.254","listenport":"9100","cpu":"1","exec":"1","filesystem":"1","loadavg":"1","meminfo":"1","netdev":"1","time":"1","devstat":"0","interrupts":"0","ntp":"0","zfs":"1"}}

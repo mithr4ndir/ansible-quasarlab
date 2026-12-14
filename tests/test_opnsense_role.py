@@ -189,12 +189,22 @@ def test_the_router_inventory_holds_one_local_host():
     assert len(hosts) == 1 and "ansible_connection=local" in hosts[0]
 
 
-def test_firewall_rules_apply_under_a_savepoint():
+def test_firewall_rules_apply_without_savepoints():
+    # OPNsense 26.7 removed firewall/filter/savepoint (404, staging VM
+    # 2026-12-14). The role must not depend on it, must check the LAN
+    # anti-lockout rule and the rule interfaces before writing a rule, and
+    # must prove the API still answers after applying.
     tasks = [t for name, t in role_tasks() if name == "firewall.yml"]
-    actions = [t["oxlorg.opnsense.savepoint"]["action"] for t in tasks if "oxlorg.opnsense.savepoint" in t]
-    assert actions == ["create", "apply", "cancel_rollback"]
-    rules = [t for t in tasks if "oxlorg.opnsense.rule" in t]
-    assert rules and rules[0]["oxlorg.opnsense.rule"]["reload"] is False
+    assert not any("oxlorg.opnsense.savepoint" in t for t in tasks)
+    names = [t.get("name", "") for t in tasks]
+    rule_at = next(i for i, t in enumerate(tasks) if "oxlorg.opnsense.rule" in t)
+    assert names.index("Assert the LAN anti-lockout rule is in place") < rule_at
+    assert names.index("Assert every rule interface exists") < rule_at
+    assert tasks[rule_at]["oxlorg.opnsense.rule"]["reload"] is False
+    apply = next(t for t in tasks if t.get("oxlorg.opnsense.raw", {}).get("url") == "firewall/filter/apply")
+    probe = next(t for t in tasks if t.get("oxlorg.opnsense.raw", {}).get("url") == "core/system/status")
+    assert tasks.index(apply) < tasks.index(probe)
+    assert probe["until"] == "opnsense_after_apply is succeeded"
 
 
 @pytest.mark.parametrize("flag", ["-i", "--inventory=x", "-ifoo", "--inventory-file"])
@@ -268,3 +278,151 @@ def test_port_forwards_ignore_automatic_rules():
     assert len(rows) == 2
     plan = _port_forward_plan(rows)
     assert all(v == (True, "firewall/d_nat/add_rule") for v in plan.values())
+
+
+# --- Guards rendered against real OPNsense 26.7.11p1 responses -------------
+# Fixtures captured from the converged staging VM on 2026-12-14 (keys in the
+# WireGuard row replaced). Each guard is evaluated with Ansible's own Templar
+# both ways: it must pass on the real response and fail on a broken one.
+
+FIXTURES = REPO / "tests" / "fixtures"
+
+
+def _render(expr: str, variables: dict):
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.plugins.loader import init_plugin_loader
+    from ansible.template import Templar
+
+    init_plugin_loader()
+    templar = Templar(loader=DataLoader(), variables=variables)
+    expr = expr.strip()
+    return templar.template(expr if expr.startswith("{{") else "{{ " + expr + " }}")
+
+
+def _truthy(value) -> bool:
+    return str(value).strip() == "True"
+
+
+def _task(file: str, name: str) -> dict:
+    return next(t for n, t in role_tasks() if n == file and t.get("name") == name)
+
+
+def test_anti_lockout_guard_reads_the_real_rule_list():
+    task = _task("firewall.yml", "Assert the LAN anti-lockout rule is in place")
+    expr = task["ansible.builtin.assert"]["that"][0]
+    rows = json.loads((FIXTURES / "opnsense-filter-search-26.7.11.json").read_text())["rows"]
+    assert _truthy(_render(expr, {"opnsense_filter_current": {"response": {"rows": rows}}}))
+    without = [r for r in rows if (r.get("description") or "").lower() != "anti-lockout rule"]
+    assert len(without) < len(rows)
+    assert not _truthy(_render(expr, {"opnsense_filter_current": {"response": {"rows": without}}}))
+
+
+def test_rule_interface_guard_needs_the_openvpn_group():
+    task = _task("firewall.yml", "Assert every rule interface exists")
+    live = json.loads((FIXTURES / "opnsense-filter-interfaces-26.7.11.json").read_text())
+
+    def missing(response: dict) -> list:
+        variables = {"opnsense_rule_interfaces": {"response": response},
+                     "opnsense_filter_rules": DEFAULTS["opnsense_filter_rules"]}
+        for k, v in task["vars"].items():
+            variables[k] = _render(v, variables)
+        return _render("opnsense_wanted | difference(opnsense_available)", variables)
+
+    assert missing(live) == []
+    # Before bootstrap B8 the openvpn group does not exist.
+    pruned = json.loads(json.dumps(live))
+    for group in pruned.values():
+        group["items"] = [i for i in group.get("items", []) if i["value"] != "openvpn"]
+    assert missing(pruned) == ["openvpn"]
+
+
+def _wg_when(row_overrides: dict | None, private_key: str = "FIXTUREprivFIXTUREprivFIXTUREprivFIXTUREpr=") -> bool:
+    task = _task("wireguard.yml", "WireGuard server {{ opnsense_wireguard_server.name }}")
+    rows = json.loads((FIXTURES / "opnsense-wg-search-26.7.11.json").read_text())["rows"]
+    if row_overrides is None:
+        rows = []
+    else:
+        rows[0].update(row_overrides)
+    server = dict(DEFAULTS["opnsense_wireguard_server"], public_key="FIXTUREpubFIXTUREpubFIXTUREpubFIXTUREpubFI=")
+    variables = {
+        "opnsense_wg_servers": {"response": {"rows": rows}},
+        "opnsense_wireguard_server": server,
+        "opnsense_wireguard_peers": DEFAULTS["opnsense_wireguard_peers"],
+        "opnsense_wireguard_private_key": private_key,
+    }
+    variables["opnsense_wg_row"] = _render(task["vars"]["opnsense_wg_row"], variables)
+    return _truthy(_render(task["when"], variables))
+
+
+def test_wireguard_server_is_left_alone_when_it_matches():
+    # The module alone reported a change on every run (search_server's own
+    # empty allowed_ips field hides tunneladdress from it).
+    assert _wg_when({}) is False
+
+
+@pytest.mark.parametrize(
+    "override",
+    [None, {"port": "51821"}, {"mtu": "1500"}, {"tunneladdress": "192.168.4.1/24"},
+     {"%peers": ""}, {"enabled": "0"}, {"pubkey": "other"}],
+    ids=["missing", "port", "mtu", "address", "peers", "disabled", "pubkey"],
+)
+def test_wireguard_server_drift_is_corrected(override):
+    assert _wg_when(override) is True
+
+
+def test_wireguard_server_private_key_drift_is_corrected():
+    assert _wg_when({}, private_key="another") is True
+
+
+def _node_exporter_when(current: dict) -> bool:
+    task = _task("monitoring.yml", "Enable node_exporter on the LAN address")
+    variables = {"opnsense_lan_address": "192.168.1.254", "opnsense_node_exporter_get": {"response": current}}
+    variables["opnsense_node_exporter_wanted"] = _render(
+        json.dumps(task["vars"]["opnsense_node_exporter_wanted"]), variables)
+    variables["opnsense_node_exporter_current"] = _render(task["vars"]["opnsense_node_exporter_current"], variables)
+    return _truthy(_render(task["when"], variables))
+
+
+def test_node_exporter_collectors_are_enabled_and_idempotent():
+    converged = json.loads((FIXTURES / "opnsense-nodeexporter-get-26.7.11.json").read_text())
+    assert _node_exporter_when(converged) is False
+    # What the plugin ships with: every collector off, listening everywhere.
+    fresh = {"general": dict(converged["general"], listenaddress="0.0.0.0",
+                             **{c: "0" for c in ("cpu", "filesystem", "meminfo", "netdev", "loadavg", "zfs")})}
+    assert _node_exporter_when(fresh) is True
+    wanted = _task("monitoring.yml", "Enable node_exporter on the LAN address")["vars"]["opnsense_node_exporter_wanted"]
+    assert {c for c in ("cpu", "filesystem", "meminfo", "netdev", "loadavg") if wanted[c] == "1"} == {
+        "cpu", "filesystem", "meminfo", "netdev", "loadavg"}
+
+
+@pytest.mark.parametrize("version,ok", [("26.7", False), ("26.7.10", False), ("26.7.11", True),
+                                         ("26.7.11p1", True), ("27.1", True)])
+def test_firmware_guard_refuses_the_broken_release(version, ok):
+    task = _task("main.yml", "Assert the firmware is past the broken 26.7 release web server")
+    expr = task["ansible.builtin.assert"]["that"][0]
+    variables = {"opnsense_firmware": {"response": {"product": {"product_version": version}}},
+                 "opnsense_min_version": DEFAULTS["opnsense_min_version"]}
+    assert _truthy(_render(expr, variables)) is ok
+
+
+def test_wrapper_is_executable_in_git():
+    # #288 committed it 100644, so the documented `scripts/run-opnsense.sh`
+    # answered "Permission denied" on command-center1.
+    mode = subprocess.run(["git", "ls-files", "-s", str(WRAPPER.relative_to(REPO))], cwd=REPO,
+                          capture_output=True, text=True, check=True).stdout.split()[0]
+    assert mode == "100755"
+
+
+def test_unbound_acls_send_a_description():
+    # Optional in the module, required by OPNsense 26.7: "Field 'description' must be set".
+    task = next(t for _, t in role_tasks() if module_of(t) == "oxlorg.opnsense.unbound_acl")
+    assert task["oxlorg.opnsense.unbound_acl"]["description"]
+
+
+@pytest.mark.parametrize("enabled,expected", [(True, True), (False, False), ("{{ false }}", False)])
+def test_disabled_gateways_are_skipped(enabled, expected):
+    # A gateway on a disabled interface is rejected ("Option [] not in list"),
+    # and XFINITY's opt1 stays disabled while D1 is off.
+    task = next(t for _, t in role_tasks() if module_of(t) == "oxlorg.opnsense.gateway")
+    item = dict(DEFAULTS["opnsense_gateways"][1], enabled=enabled)
+    assert _truthy(_render(task["when"], {"item": item})) is expected

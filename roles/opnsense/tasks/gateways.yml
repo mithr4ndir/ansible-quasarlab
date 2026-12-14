@@ -11,6 +11,12 @@
     default_gw: "{{ item.default_gw }}"
     enabled: "{{ item.enabled | bool }}"
     match_fields: [name]
+  # A gateway can only be created on an enabled interface: OPNsense 26.7 does
+  # not list a disabled one ("gateway_item.interface: Option [] not in list").
+  # So a disabled gateway is skipped, not created disabled. With D1 off, opt1
+  # stays disabled and XFINITY does not exist; turning D1 on means enabling
+  # opt1 first (Interfaces, OPT1, enable, IPv4 DHCP).
+  when: item.enabled | bool
   loop: "{{ opnsense_gateways }}"
   loop_control:
     label: "{{ item.name }}"

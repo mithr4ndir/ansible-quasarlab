@@ -1,0 +1,240 @@
+{
+ "rows": [
+  {
+   "enabled": "1",
+   "action": "block",
+   "description": "Default deny / state violation rule",
+   "uuid": "02f4bab031b57d1e30553ce08e0ec131",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "IPv6 RFC4890 requirements (ICMP)",
+   "uuid": "7355b5da99f40893221b6c4140de1006",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "IPv6 RFC4890 requirements (ICMP)",
+   "uuid": "80f90f0d4c5aba0c28d1c539e1e35766",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "IPv6 RFC4890 requirements (ICMP)",
+   "uuid": "8fa5de02f1ff8cdd29bedb63b24cc7e0",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "IPv6 RFC4890 requirements (ICMP)",
+   "uuid": "e29b1b607bd6cd916cf6b598c41805d3",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "IPv6 RFC4890 requirements (ICMP)",
+   "uuid": "b242f2d3f6b4756fa468cfd0daa78cd4",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "block",
+   "description": "block all targeting port 0",
+   "uuid": "b477ac1c8f5237a59ee416b9d819ce58",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "block",
+   "description": "block all targeting port 0",
+   "uuid": "b454844853f2346167ad77449b79ad8e",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "block",
+   "description": "sshlockout",
+   "uuid": "8b59cf89872747f657c42f9e93dd52e0",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "block",
+   "description": "sshlockout",
+   "uuid": "27ad7dee30c19305dc0187bf0e87cd4e",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "block",
+   "description": "virusprot overload table",
+   "uuid": "add09fc915886757c300419fc2ecc1e6",
+   "is_automatic": true
+  },
+  {
+   "interface": "WAN",
+   "enabled": "1",
+   "action": "pass",
+   "description": "allow DHCP client on WAN",
+   "uuid": "f994f615e00b8be0042263f86c79913f",
+   "is_automatic": true
+  },
+  {
+   "interface": "WAN",
+   "enabled": "1",
+   "action": "pass",
+   "description": "allow DHCP client on WAN",
+   "uuid": "5cf7ab808da1fcbca1ddb9ba9b46b669",
+   "is_automatic": true
+  },
+  {
+   "interface": "WAN",
+   "enabled": "1",
+   "action": "block",
+   "description": "Block bogon IPv4 networks from WAN",
+   "uuid": "b7cd97a164650b538506fb551a0369e7",
+   "is_automatic": true
+  },
+  {
+   "interface": "WAN",
+   "enabled": "1",
+   "action": "block",
+   "description": "Block bogon IPv6 networks from WAN",
+   "uuid": "f140a48ddade668b9d6f5259669a1d5c",
+   "is_automatic": true
+  },
+  {
+   "interface": "WAN",
+   "enabled": "1",
+   "action": "block",
+   "description": "Block private networks from WAN",
+   "uuid": "150df0459832ccabf02dededaf17fb8c",
+   "is_automatic": true
+  },
+  {
+   "interface": "WAN",
+   "enabled": "1",
+   "action": "block",
+   "description": "Block private networks from WAN",
+   "uuid": "2ce493388926d4a0f67fc594338e9ace",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "let out anything from firewall host itself",
+   "uuid": "fae559338f65e11c53669fc3642c93c2",
+   "is_automatic": true
+  },
+  {
+   "interface": "LAN",
+   "enabled": "1",
+   "action": "pass",
+   "description": "anti-lockout rule",
+   "uuid": "60533d555322b9f6a009f71c1c471480",
+   "is_automatic": true
+  },
+  {
+   "interface": "LAN",
+   "enabled": "1",
+   "action": "pass",
+   "description": "anti-lockout rule",
+   "uuid": "01e83daa25c4483dee217a7ecd7c9a88",
+   "is_automatic": true
+  },
+  {
+   "interface": "LAN",
+   "enabled": "1",
+   "action": "pass",
+   "description": "anti-lockout rule",
+   "uuid": "3345e04986bd5750d23b77cbbb21271f",
+   "is_automatic": true
+  },
+  {
+   "enabled": "1",
+   "action": "pass",
+   "description": "let out anything from firewall host itself (force gw)",
+   "uuid": "ad6b59e148dbcc86feb7c2730ddbba44",
+   "is_automatic": true
+  },
+  {
+   "uuid": "cf4d76a8-619e-4186-9f76-f61887c13b0c",
+   "enabled": "1",
+   "sequence": "50",
+   "action": "pass",
+   "interface": "wireguard",
+   "description": "WireGuard remote access"
+  },
+  {
+   "uuid": "0b09bd8b-a867-4427-8314-ecc4cd944a32",
+   "enabled": "1",
+   "sequence": "60",
+   "action": "pass",
+   "interface": "openvpn",
+   "description": "OpenVPN DNS"
+  },
+  {
+   "uuid": "ebdf1cd2-a5e8-43c0-b186-5b8c3e82e6e8",
+   "enabled": "1",
+   "sequence": "70",
+   "action": "pass",
+   "interface": "openvpn",
+   "description": "OpenVPN remote access"
+  },
+  {
+   "uuid": "56a54929-d291-4be8-af77-9611c3b624a8",
+   "enabled": "1",
+   "sequence": "1",
+   "action": "pass",
+   "interface": "lan",
+   "description": "Default allow LAN to any rule"
+  },
+  {
+   "uuid": "40d2edec-b245-49d6-b129-79cd16ea7314",
+   "enabled": "1",
+   "sequence": "10",
+   "action": "pass",
+   "interface": "wan",
+   "description": "Allow WireGuard"
+  },
+  {
+   "uuid": "4d3c78eb-7350-47b1-b7b1-3cbda2511e3d",
+   "enabled": "1",
+   "sequence": "11",
+   "action": "pass",
+   "interface": "lan",
+   "description": "Default allow LAN IPv6 to any rule"
+  },
+  {
+   "uuid": "72bf4ae4-ea8b-416a-a562-1c57914af2e3",
+   "enabled": "1",
+   "sequence": "20",
+   "action": "pass",
+   "interface": "wan",
+   "description": "Allow OpenVPN"
+  },
+  {
+   "uuid": "c7d9d50b-42ff-4de4-9091-f0f0d1d1b8f7",
+   "enabled": "1",
+   "sequence": "30",
+   "action": "pass",
+   "interface": "lan",
+   "description": "Default allow LAN to any"
+  },
+  {
+   "uuid": "29b58fff-b39a-41f5-be89-4a0454cf59e0",
+   "enabled": "1",
+   "sequence": "40",
+   "action": "pass",
+   "interface": "lan",
+   "description": "Default allow LAN IPv6 to any"
+  }
+ ],
+ "total": 31
+}

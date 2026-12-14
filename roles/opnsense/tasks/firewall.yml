@@ -1,12 +1,54 @@
 ---
-# Filter rules go in under an OPNsense savepoint: the rules are staged without
-# reload, applied with a 60 second automatic revert, and the revert is
-# cancelled only by a later API call that still gets through. A rule that
-# cuts the control node off therefore undoes itself.
-- name: Create a firewall savepoint
-  oxlorg.opnsense.savepoint:
-    action: create
-  register: opnsense_savepoint
+# OPNsense 26.7 has no filter savepoint any more: savepoint, revert and
+# cancelRollback are gone from the API (POST firewall/filter/savepoint answers
+# 404; FilterBaseController::applyAction is a plain "filter reload"). Checked on
+# the staging VM 2026-12-14. What keeps the control node in is the automatic
+# LAN anti-lockout rule (GUI and SSH from LAN, evaluated before user rules), so
+# the role refuses to touch filter rules unless that rule is present, then
+# applies, then proves the API still answers.
+- name: Read filter rules, automatic ones included
+  oxlorg.opnsense.raw:
+    url: firewall/filter/search_rule
+    action: get
+  register: opnsense_filter_current
+
+- name: Assert the LAN anti-lockout rule is in place
+  ansible.builtin.assert:
+    that:
+      - >-
+        opnsense_filter_current.response.rows
+        | selectattr('is_automatic', 'defined')
+        | selectattr('description', 'defined')
+        | map(attribute='description') | map('lower')
+        | select('equalto', 'anti-lockout rule') | list | length > 0
+    fail_msg: >-
+      No automatic anti-lockout rule on LAN (System, Settings, Administration,
+      "Disable anti-lockout" is set?). Without it and without savepoints a bad
+      rule can cut the control node off. Not applying filter rules.
+    quiet: true
+
+# A rule on an interface that does not exist yet is rejected ("Option
+# [openvpn] not in list") after the earlier rules were already written. The
+# openvpn group appears only once an OpenVPN instance exists (bootstrap B8).
+- name: Read the interfaces rules can use
+  oxlorg.opnsense.raw:
+    url: firewall/filter/get_interface_list
+    action: get
+  register: opnsense_rule_interfaces
+
+- name: Assert every rule interface exists
+  vars:
+    opnsense_available: >-
+      {{ opnsense_rule_interfaces.response.values() | map(attribute='items') | flatten
+         | map(attribute='value') | list }}
+    opnsense_wanted: "{{ opnsense_filter_rules | map(attribute='interface') | flatten | unique }}"
+  ansible.builtin.assert:
+    that: opnsense_wanted | difference(opnsense_available) | length == 0
+    fail_msg: >-
+      Rule interfaces missing on the router: {{ opnsense_wanted | difference(opnsense_available) }}.
+      openvpn appears after bootstrap B8 (OpenVPN server), wireguard after
+      the WireGuard section of this role.
+    quiet: true
 
 - name: Filter rule {{ item.description }}
   oxlorg.opnsense.rule:
@@ -28,19 +70,22 @@
     label: "{{ item.description }}"
   register: opnsense_rules
 
-# Not handlers: apply and cancel_rollback must run back to back, before the
-# port forwards, and the 60 second revert window allows no reordering.
-- name: Apply rules with automatic rollback # noqa: no-handler
-  oxlorg.opnsense.savepoint:
-    action: apply
-    revision: "{{ opnsense_savepoint.revision }}"
-  when: opnsense_rules is changed
+- name: Apply filter rules # noqa: no-handler
+  oxlorg.opnsense.raw:
+    url: firewall/filter/apply
+    action: post
+  when: opnsense_reload and opnsense_rules is changed
+  changed_when: true
 
-- name: Confirm the control node still reaches the API, keep the rules # noqa: no-handler
-  oxlorg.opnsense.savepoint:
-    action: cancel_rollback
-    revision: "{{ opnsense_savepoint.revision }}"
-  when: opnsense_rules is changed
+- name: Confirm the control node still reaches the API # noqa: no-handler
+  oxlorg.opnsense.raw:
+    url: core/system/status
+    action: get
+  register: opnsense_after_apply
+  until: opnsense_after_apply is succeeded
+  retries: 6
+  delay: 5
+  when: opnsense_reload and opnsense_rules is changed
 
 - name: Port forwards
   ansible.builtin.include_tasks: port_forwards.yml

@@ -27,6 +27,10 @@ opnsense_wireguard_private_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_WG_P
 # Apply changes at the end of each section. False only for a dry build.
 opnsense_reload: true
 
+# Oldest firmware the role runs against. The 26.7 release web server breaks
+# large API responses; 26.7.11p1 is the first version verified to work.
+opnsense_min_version: 26.7.11
+
 # Hostname stays core.home.arpa: the Loki stream {host="core.home.arpa"},
 # the LogSourceSilent rule and the pfSense logs dashboard key on it.
 opnsense_hostname: core

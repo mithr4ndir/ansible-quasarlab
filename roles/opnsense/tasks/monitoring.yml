@@ -3,21 +3,54 @@
   oxlorg.opnsense.package:
     name: "{{ opnsense_node_exporter_plugin }}"
     action: install
+  register: opnsense_node_exporter_pkg
+
+# The package module returns while pkg is still installing, and the plugin's
+# API answers 404 until it is done (staging VM, 2026-12-14).
+- name: Wait for the node_exporter plugin API
+  oxlorg.opnsense.raw:
+    module: nodeexporter
+    controller: general
+    command: get
+  register: opnsense_node_exporter_get
+  until: opnsense_node_exporter_get is succeeded
+  retries: 24
+  delay: 5
+  when: not (ansible_check_mode and opnsense_node_exporter_pkg is changed)
 
 # No module covers the plugin's settings, so this goes through the generic
 # API module. listenaddress is the LAN address: the exporter has no auth and
 # must not answer on WAN or the VPN interfaces.
 - name: Enable node_exporter on the LAN address
+  vars:
+    opnsense_node_exporter_wanted:
+      enabled: "1"
+      listenaddress: "{{ opnsense_lan_address }}"
+      listenport: "9100"
+      # The plugin ships with every collector off, which leaves only the
+      # exporter's own go and process metrics. These are what the node
+      # dashboards and the NodeDown, disk and memory rules read.
+      cpu: "1"
+      exec: "1"
+      filesystem: "1"
+      loadavg: "1"
+      meminfo: "1"
+      netdev: "1"
+      time: "1"
+      zfs: "1"
+    opnsense_node_exporter_current: "{{ opnsense_node_exporter_get.response.general | default({}) }}"
   oxlorg.opnsense.raw:
     module: nodeexporter
     controller: general
     command: set
     action: post
     data:
-      general:
-        enabled: "1"
-        listenaddress: "{{ opnsense_lan_address }}"
-        listenport: "9100"
+      general: "{{ opnsense_node_exporter_wanted }}"
+  # set answers "saved" on every call, so only post when a value differs;
+  # otherwise the second converge could never report changed=0.
+  when: >-
+    opnsense_node_exporter_current | length == 0
+    or opnsense_node_exporter_current != (opnsense_node_exporter_current | combine(opnsense_node_exporter_wanted))
   register: opnsense_node_exporter_set
   changed_when: opnsense_node_exporter_set.response.result | default('') == 'saved'
 
