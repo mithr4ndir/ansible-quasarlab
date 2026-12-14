@@ -1,20 +1,20 @@
 ---
 - name: Check whether this node runs an etcd member
   ansible.builtin.stat:
-    path: "{{ etcd_snapshot_manifest }}"
+    path: "{{ k8s_etcd_snapshot_manifest }}"
   register: etcd_snapshot_member
 
 - name: Deploy the daily etcd snapshot
   when:
     - etcd_snapshot_member.stat.exists
-    - etcd_snapshot_recipient_cert | length > 0
+    - k8s_etcd_snapshot_recipient_cert | length > 0
   block:
     - name: Refuse anything but a lone certificate
       ansible.builtin.assert:
         that:
-          - "'BEGIN CERTIFICATE' in etcd_snapshot_recipient_cert"
-          - "'PRIVATE KEY' not in etcd_snapshot_recipient_cert"
-        fail_msg: etcd_snapshot_recipient_cert must be a PEM certificate with no private key
+          - "'BEGIN CERTIFICATE' in k8s_etcd_snapshot_recipient_cert"
+          - "'PRIVATE KEY' not in k8s_etcd_snapshot_recipient_cert"
+        fail_msg: k8s_etcd_snapshot_recipient_cert must be a PEM certificate with no private key
         quiet: true
 
     - name: Install the NFS client
@@ -24,8 +24,8 @@
 
     - name: Install the recipient certificate
       ansible.builtin.copy:
-        content: "{{ etcd_snapshot_recipient_cert | trim }}\n"
-        dest: "{{ etcd_snapshot_cert_file }}"
+        content: "{{ k8s_etcd_snapshot_recipient_cert | trim }}\n"
+        dest: "{{ k8s_etcd_snapshot_cert_file }}"
         owner: root
         group: root
         mode: '0644'
@@ -35,7 +35,7 @@
     # share, where root is squashed and a chown fails.
     - name: Create the mount point  # noqa risky-file-permissions
       ansible.builtin.file:
-        path: "{{ etcd_snapshot_mount_point }}"
+        path: "{{ k8s_etcd_snapshot_mount_point }}"
         state: directory
 
     # noauto and soft on purpose. A control-plane node must boot without the NAS,
@@ -43,8 +43,8 @@
     # mount in when it starts.
     - name: Declare the NFS mount
       ansible.posix.mount:
-        src: "{{ etcd_snapshot_nfs_server }}:{{ etcd_snapshot_nfs_path }}"
-        path: "{{ etcd_snapshot_mount_point }}"
+        src: "{{ k8s_etcd_snapshot_nfs_server }}:{{ k8s_etcd_snapshot_nfs_path }}"
+        path: "{{ k8s_etcd_snapshot_mount_point }}"
         fstype: nfs
         opts: "rw,noauto,nofail,soft,timeo=150,retrans=3,nfsvers=4,nosuid,nodev,noexec"
         state: present

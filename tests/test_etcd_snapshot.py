@@ -86,11 +86,11 @@ class Snapshot:
         self.script.write_text(
             _render(
                 "etcd-snapshot.sh.j2",
-                etcd_snapshot_mount_point=str(self.target),
-                etcd_snapshot_work_dir=str(self.work),
-                etcd_snapshot_manifest=str(manifest),
-                etcd_snapshot_cert_file=str(self.cert),
-                etcd_snapshot_metrics_file=str(self.prom),
+                k8s_etcd_snapshot_mount_point=str(self.target),
+                k8s_etcd_snapshot_work_dir=str(self.work),
+                k8s_etcd_snapshot_manifest=str(manifest),
+                k8s_etcd_snapshot_cert_file=str(self.cert),
+                k8s_etcd_snapshot_metrics_file=str(self.prom),
             )
         )
 
@@ -234,26 +234,26 @@ def test_nodes_never_share_a_slot():
 def test_service_has_a_timeout_and_survives_a_failed_mount():
     unit = _render("etcd-snapshot.service.j2")
     assert re.search(r"^TimeoutStartSec=\d+$", unit, re.M)
-    assert DEFAULTS["etcd_snapshot_mount_unit"] in re.search(r"^Wants=(.*)$", unit, re.M).group(1)
+    assert DEFAULTS["k8s_etcd_snapshot_mount_unit"] in re.search(r"^Wants=(.*)$", unit, re.M).group(1)
     assert "Requires" not in re.sub(r"^#.*$", "", unit, flags=re.M)
 
 
 @pytest.mark.skipif(not shutil.which("systemd-escape"), reason="needs systemd-escape")
 def test_mount_unit_matches_the_mount_point():
     escaped = subprocess.run(
-        ["systemd-escape", "-p", "--suffix=mount", DEFAULTS["etcd_snapshot_mount_point"]],
+        ["systemd-escape", "-p", "--suffix=mount", DEFAULTS["k8s_etcd_snapshot_mount_point"]],
         check=True, capture_output=True, text=True,
     ).stdout.strip()  # fmt: skip
-    assert escaped == DEFAULTS["etcd_snapshot_mount_unit"]
+    assert escaped == DEFAULTS["k8s_etcd_snapshot_mount_unit"]
 
 
 def test_role_is_off_without_a_certificate_and_only_for_etcd_members():
-    assert DEFAULTS["etcd_snapshot_recipient_cert"] == ""
+    assert DEFAULTS["k8s_etcd_snapshot_recipient_cert"] == ""
     tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
     assert [set(t) & {"block", "ansible.builtin.stat"} for t in tasks] == [{"ansible.builtin.stat"}, {"block"}]
     assert tasks[1]["when"] == [
         "etcd_snapshot_member.stat.exists",
-        "etcd_snapshot_recipient_cert | length > 0",
+        "k8s_etcd_snapshot_recipient_cert | length > 0",
     ]
 
 

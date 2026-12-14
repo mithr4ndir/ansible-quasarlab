@@ -10,14 +10,14 @@ cd / || exit 1
 # The snapshot holds every Kubernetes Secret in clear text.
 umask 077
 
-BACKUP_DIR="{{ etcd_snapshot_mount_point }}"
-HOST_DIR="${BACKUP_DIR}/{{ etcd_snapshot_subdir }}/$(hostname -s)"
-RETENTION_DAYS={{ etcd_snapshot_retention_days }}
-WORK_DIR="{{ etcd_snapshot_work_dir }}"
-METRICS_FILE="{{ etcd_snapshot_metrics_file }}"
-CERT_FILE="{{ etcd_snapshot_cert_file }}"
-PKI_DIR="{{ etcd_snapshot_pki_dir }}"
-MANIFEST="{{ etcd_snapshot_manifest }}"
+BACKUP_DIR="{{ k8s_etcd_snapshot_mount_point }}"
+HOST_DIR="${BACKUP_DIR}/{{ k8s_etcd_snapshot_subdir }}/$(hostname -s)"
+RETENTION_DAYS={{ k8s_etcd_snapshot_retention_days }}
+WORK_DIR="{{ k8s_etcd_snapshot_work_dir }}"
+METRICS_FILE="{{ k8s_etcd_snapshot_metrics_file }}"
+CERT_FILE="{{ k8s_etcd_snapshot_cert_file }}"
+PKI_DIR="{{ k8s_etcd_snapshot_pki_dir }}"
+MANIFEST="{{ k8s_etcd_snapshot_manifest }}"
 CONTAINER="etcd-snapshot"
 
 SNAPSHOT="${WORK_DIR}/snapshot.db"

@@ -137,3 +137,40 @@ k8s_sqlite_windows_without_ours: >-
   {%- endif -%}
   {%- endfor -%}
   {{ keep }}
+
+# etcd snapshots (roles/k8s/etcd_snapshot) are encrypted to this certificate.
+# Public: CN=etcd-snapshot, sha256 fingerprint 12:72:ED:03:A2:75:51:97:C5:F9:27:4E:
+# B1:50:59:38:A9:DC:6F:EC:52:13:5C:2F:5A:16:64:BE:AB:FA:4E:D0, valid to 2126-11-20.
+# The private key is in 1Password, vault Infrastructure, item "etcd-snapshot
+# private key (k8s etcd backups)". It must never be on a node or in this repo.
+k8s_etcd_snapshot_recipient_cert: |
+  -----BEGIN CERTIFICATE-----
+  MIIFEzCCAvugAwIBAgIUeZKrYhhCp+FRCGJhFZd8FPqyFxEwDQYJKoZIhvcNAQEL
+  BQAwGDEWMBQGA1UEAwwNZXRjZC1zbmFwc2hvdDAgFw0yNjEyMTQwNTI1NDhaGA8y
+  MTI2MTEyMDA1MjU0OFowGDEWMBQGA1UEAwwNZXRjZC1zbmFwc2hvdDCCAiIwDQYJ
+  KoZIhvcNAQEBBQADggIPADCCAgoCggIBAOM9TGvmG3y4PvkTXtYzo/qHzASAIAEy
+  fbisuFnbOAbMUzn9qj9HWkk7TQvBmHISHMlyGPkAymsNvtK/AMGnPnzcrJKyQ2t3
+  zP3Vm5KB8gi2hipN0HmStAtTbm/RwuRtou4+DS7T/ANUdLiz1mAI2MpKPS9GzqMi
+  1fdisxPvCOgyl9+k8sll9EiDekxCHwcdh7lN8TVbViwrV0eVASQSJD8AD1Xi8Q+1
+  FbWRqW4+IXAG6cfj0YNxfH4yZYeOyJjq+kbXW218Iy3PVlNVmv4MSXtDD4dUklWx
+  DxZuhd1vClyXTb6ekvwuKdwp5E+JGfTUaeDcdr6miaK2J2y0jCycCtRI13u7uAAC
+  QVXtGTjzfr152WyGU4EqcBzkGVqC8s/OsMbN3gg6+d4hFxXou5L5TZyq6wrjsSVn
+  6hfnccO0WrFpJDY4q5+n0OSbkftuddN2giTaQTUmXa/ATxXuVjsxmLbA2468AgdV
+  oKQJARaxeN7Vxt4VEk/m3D2fgujUjUv+YXGDNBAYJicizbUV08qOi/RgjVeQx0+b
+  G6R/BH75X+0Z5LRdAnN5BltSkF9TOrPsHTQfKxE2V97hbfVf0lIGCe7bhAPanlgn
+  awIumMAPA0T9dde91scu1aW8dxoVLqQP5KfJFI6qB7Rlqg7BJXrCQoiMo0ZezMxm
+  9rvnJ/I9fuvxAgMBAAGjUzBRMB0GA1UdDgQWBBTBny6qoeohrz3Q4vgupOrYLrKa
+  QzAfBgNVHSMEGDAWgBTBny6qoeohrz3Q4vgupOrYLrKaQzAPBgNVHRMBAf8EBTAD
+  AQH/MA0GCSqGSIb3DQEBCwUAA4ICAQBPsPWb0qTedA3b+bkcwszMjP2GMS55IJp5
+  +pMQeDlZGyp78/MdlPCNOpDBBC41XKEjKOIAIFz9tTjaq0pFYvvMoEgpaxOh7gGI
+  VRl8XKiYqIOlUH7yCU4Ka7UX4sqjWmXtTYWaf6QMXF2z2EBOmYw92tsjf9QLbbZq
+  YnrIATYmLTbyzD0jkrTIy/AW50QYw+4K0hdbuFeIPwyMIqMl64GMK7B15L1RphOn
+  9i0BaD2c2lH4uvyVsQxyAIwgPSzqvXJGCm1YP/ZrlS4hasuWZp0pVpPjvX0SSM4p
+  C+K8VTAFIUIzejfDW9K82vGXctSr5aApIP2WbIjZrvc7Sb04+tLWh+4YkdMGkLfK
+  z0R3l8qNhN/uSYVgmdUa3zEG7Vos0mKsFvnFS2siIdmeiUAdjMuHt4iBXkdFJYLo
+  ObeHlvSGHaOSZbLq17eFJZb1fgBFOW5uaWkmSrE4iO4jWFXuj0am4yBgkVvrkSDU
+  P5gDz63P5CEzTvYGedwFuCKSM5BoAkVBQlXI45VDHoDoirzyOKAX7DCic4aEL2hy
+  dABafN5mQATTHLBiX8U8t+2t5IVU/AIo0Vq/pjXWNuBuKBr0JbsJkEQMxzxBmLNP
+  Go7zIqry5L8j6dUiEnbAeBF+vxvBKAG/DRdNd3o7g1a7hSU8cfoXn9Mk0OvQG0Up
+  ROf2Rsd/mg==
+  -----END CERTIFICATE-----
