@@ -1,429 +1,834 @@
-# Proxmox VE 8.4 to 9.3 upgrade runbook (pve, then pve2)
+# Proxmox VE 8.4 to 9.3 upgrade plan (pve, then pve2)
 
-Prepared 2026-12-13. Every fact below was read live that day unless it says otherwise.
-Re-run the preflight in section 2 before each window; this file goes stale.
+Prepared 2026-12-14, replacing the 2026-12-13 version. Every fact below was read
+live on 2026-12-14 with read-only commands, unless it says otherwise. Re-run the
+preflight in section 2 before each window; this file goes stale.
 
-Target: `proxmox-ve 9.3.0`, `pve-manager 9.3.1`, Debian 13 trixie, default kernel
-`proxmox-kernel-7.0`, corosync `3.2.0-pve1`, `pve-qemu-kvm 11.1.3`, storage API
-`APIVER 17`, `APIAGE 8` (read from download.proxmox.com and git.proxmox.com).
+Target, from `download.proxmox.com` trixie `pve-no-subscription` on 2026-12-14:
+`proxmox-ve 9.3.0`, `pve-manager 9.3.1`, Debian 13 trixie, kernel
+`proxmox-kernel-7.0` (via `proxmox-default-kernel 2.1.0`), `corosync 3.2.0-pve1`,
+`pve-qemu-kvm 11.1.3-4`, `libpve-storage-perl 9.1.26`. Today both hosts run
+`pve-manager 8.4.21`, kernel `6.8.12-43-pve`, `pve-qemu-kvm 9.2.0-8`,
+`libpve-storage-perl 8.3.8`, corosync `3.1.10`.
 
 Execution policy: the operator starts every step marked OPERATOR. Nothing here
-reboots or upgrades a host on its own. Each host is its own window, never both
-on the same day, pve first.
+reboots or upgrades a host on its own. Each host gets its own window, never both
+on the same day.
 
-## 1. What blocks the upgrade today
+## 0. Decisions, in one place
 
-`pve8to9 --full`, read only, 2026-12-13:
+| question | answer | section |
+|---|---|---|
+| Can freenas-proxmox 2.4.0 survive the upgrade? | No. On PVE 9 its trigger picks `8.patch`, which fails against PVE 9's `ZFSPlugin.pm`, under `set -e`. Our role refuses it on trixie anyway (#286). | 3.1 |
+| Does our FreeNAS.pm patch (#313) still apply? | Yes, but that does not help: FreeNAS.pm is the plugin's own file, and the blocker is the ZFSPlugin.pm patch. | 3.1 |
+| truenas-proxmox 3.x/4.x? | No. It cannot be installed next to v2 (`Breaks: freenas-proxmox (<< 3.0.0)`), so getting there takes two disk moves, and it keeps the NAS and a third-party plugin in every VM's boot path. | 3.2 |
+| NFS bridge (the 12-13 plan)? | Superseded. It removes the plugin but leaves every VM running from the NAS. | 3.2 |
+| Storage route | Move the 13 iSCSI-rooted VMs to local LVM-thin per `docs/upgrades/local-lvm-disks.md` (#311), **before** either window. | 3.3 |
+| Host order | **pve first**, then pve2 at least a day later. Not pve2 first: see 4. | 4 |
+| command-center1 | Apply tf #47, cold boot, canary cross-vendor live migration, then set `maintenance_evacuate_cross_vendor_live: true`. All before the pve2 window. | 4.2 |
 
-| host | result | finding | fix | where |
-|---|---|---|---|---|
-| pve | FAIL | Hyper-converged Ceph 18 Reef too old | purge the unused Ceph monitor and manager (4.3) | runbook |
-| pve | WARN | Ceph HEALTH_WARN, `noout` not set | same: 0 OSDs, 0 pools, nothing to keep | runbook |
-| both | FAIL | custom role `AnsibleInventory` uses `VM.Monitor` | swap for `VM.GuestAgent.Audit` after the upgrade (6.4) | runbook |
-| pve2 | FAIL | mixed suites: `microsoft.list` (bullseye), `pve-no-subscription.list` (bookworm) | Microsoft repo removed (4.4); duplicate file removed by `pve/common` | runbook + PR |
-| pve2 | FAIL | `systemd-boot` meta-package installed | `apt remove systemd-boot` (4.5) | runbook |
-| pve | WARN | UEFI boot but `grub-efi-amd64` not installed (only `grub-pc`, `grub-efi-amd64-bin`) | install `grub-efi-amd64` (4.5) | runbook |
-| both | WARN | removable bootloader `/boot/efi/EFI/BOOT/BOOTX64.efi` not kept up to date | debconf `force_efi_extra_removable` + reinstall grub (4.5) | runbook |
-| pve2 | WARN | dkms modules: `nvidia 620.70.10` | purge the NVIDIA driver and CUDA repo (4.6) | runbook |
-| both | WARN | no CPU microcode package | `pve/common` installs intel/amd64-microcode from non-free-firmware | PR |
-| both | NOTICE | LVM guest volumes with autoactivation | run `pve-lvm-disable-autoactivation` (6.5) | runbook |
-| both | NOTICE | third-party suites: Cloudsmith `any-version`, Vector `stable`, Wazuh `stable`, CUDA `/` | Cloudsmith goes with the plugin (3); Vector and Wazuh ship suite-less, check after `apt update` | runbook |
-| both | WARN | running guests | expected, handled per window (5) | runbook |
+## 1. pve8to9 --full, 2026-12-14 (read only)
 
-Not in that list, and the biggest risk of all: the storage plugin (section 3).
+Full output in Appendix A. Summary: pve has 70 checks, 2 FAIL, 5 WARN. pve2 has 63
+checks, 3 FAIL, 3 WARN.
 
-Facts the brief had wrong, so nobody plans around them:
+| host | result | finding | fix |
+|---|---|---|---|
+| pve | FAIL | Hyper-converged Ceph 18 Reef too old | purge the unused Ceph monitor and manager (5.3) |
+| pve | WARN | Ceph `HEALTH_WARN`, `noout` not set | same: 0 OSDs, 0 pools, nothing to keep |
+| both | FAIL | custom role `AnsibleInventory` uses `VM.Monitor` | swap for `VM.GuestAgent.Audit` after the second host (8.4) |
+| pve2 | FAIL | mixed suites: `sources.list` bookworm, `microsoft.list` bullseye | remove the Microsoft repo (5.4); the suite switch is the upgrade itself |
+| pve2 | FAIL | `systemd-boot` meta-package installed | `apt remove systemd-boot` (5.5) |
+| pve | WARN | UEFI boot but `grub-efi-amd64` not installed | install `grub-efi-amd64` (5.5) |
+| both | WARN | removable bootloader `BOOTX64.efi` not kept up to date | debconf `force_efi_extra_removable` (5.5) |
+| pve2 | WARN | dkms modules (nvidia 620.70) | purge the NVIDIA driver and CUDA repo (5.6) |
+| both | WARN | running guests (pve 9, pve2 8) | handled per window (7) |
+| both | NOTICE | LVM guest volumes with autoactivation (SSD1, SSD2; nvme_1tb, ssd_1, ssd_2) | `pve-lvm-disable-autoactivation` after the upgrade (8.5) |
+| both | NOTICE | unusual suites: CUDA `/` (pve2), Vector `stable`, Cloudsmith `any-version`, Wazuh `stable` | Cloudsmith goes with the plugin (3.3), CUDA with NVIDIA (5.6); Vector and Wazuh are suite-less, check `apt update` |
 
-- Ceph is not absent. pve runs `ceph-mon@pve` and `ceph-mgr@pve` (18.2.8, since
-  2024-08) with 0 OSDs and 0 pools. Nothing in `storage.cfg` uses it.
-- No VM has a GPU. No `hostpci` line in any VM config. jellyfin (115) lost
-  passthrough on 2026-05-31; llm1 (121) runs on pve as a CPU box. pve's Quadro K620 is
-  bound to vfio-pci and unused; pve2's RTX 2080 Ti is dead (hardware) and still
-  bound to vfio-pci, while the NVIDIA host driver is installed next to it.
-- The QDevice is not on command-center1. corosync points at `192.168.1.16`, a
-  Debian 13 VM named `qdevice` with `corosync-qnetd 3.0.3`, on the NAS (#199).
-  qnetd 3.0.3 already serves corosync 3; corosync 3.2.0 on PVE 9 keeps the same
-  qdevice protocol, so nothing changes there.
-- The PVE 9 kernel is 7.0, not 6.14.
-- pbs1 (103) is a VM on pve, on local SSD1 and SSD2. The pve window takes the
-  backup target down.
+What changed since 2026-12-13: the microcode WARN is gone, because #286 is
+deployed. Everything else is the same.
+
+Other prerequisites, read on 2026-12-14:
+
+- **TrueNAS**: 25.10.8 (Window A done). freenas-proxmox 2.4.0-1 works only through
+  the #313 patch. It is installed on both nodes, with md5 afdf5bcd. REST v2.0 is
+  deprecated in 25.x and planned for removal in 26.x, so the plugin is on borrowed
+  time even on PVE 8.
+- **Kubernetes**: k8cluster1, 2 and 3, all `Ready`, control-plane, v1.35.12,
+  containerd 2.2.1. Calico v3.32.4 from the manifest (#315), calico-node 3/3,
+  calico-kube-controllers on k8cluster2 with a PDB. No pod outside Running or
+  Succeeded. Placement: k8cluster1 on pve, k8cluster2 and k8cluster3 on pve2, so
+  2 of 3 etcd members are on pve2.
+- **Memory**: pve 45.7 of 125.6 GiB used, pve2 75.4 of 125.7 GiB.
+- **Placement**:
+  - pve runs npm 100, pbs1 103, timescaleDB 104, musicbot 107, k8cluster1 110, nginx1 112, uptime-kuma 117, postgresql 119 and llm1 121.
+  - pve2 runs command-center1 105, k8cluster2 109, k8cluster3 111, nginx2 113, jellyfin 115 (HA moved it on 2026-12-14; tf #48), wazuh 116, authentik 118 and pbs2 120.
+- **command-center1**: `cpu: host`, with nothing pending (`qm pending 105`). tf #47
+  is merged but **not applied**.
+- **Boot**: both hosts UEFI. pve's root VG has 0 free (no snapshot rollback). pve2's
+  has 16G free, and its root has 28G free of 94G.
+- **Backups**: PBS, 12 daily snapshots per VM, all verified. pbs2 pulls from pbs1
+  every hour (details in `local-lvm-disks.md` 2.3).
 
 ## 2. Preflight, every window
 
-Read only, run on the host about to be upgraded:
+Read only, on the host about to be upgraded:
 
 ```
 pveversion -v | head -3
-pve8to9 --full                       # expect 0 FAIL after section 4
+pve8to9 --full                       # expect 0 FAIL after section 5
 pvecm status | sed -n '/Votequorum/,$p'   # Quorate, Qdevice vote present
-pvesm status                         # truenas-iscsi gone or disabled (section 3)
+pvesm status                         # no truenas-iscsi (section 3.3)
 grep -h -E '^(scsi|virtio|sata|ide|efidisk|tpmstate)[0-9]+:' /etc/pve/nodes/*/qemu-server/*.conf \
   | grep -c 'truenas-iscsi:'         # must be 0
+dpkg -l freenas-proxmox truenas-proxmox 2>/dev/null | grep ^ii   # must be empty
 apt-mark showhold                    # must be empty
-df -h / /boot/efi                    # pve2 root is 70% used: 28G free is enough
+df -h / /boot/efi
 ```
 
-And from command-center1:
+From command-center1:
 
 ```
-curl -s http://192.168.1.233:9093/api/v2/alerts | jq length   # note the baseline
+kubectl get nodes                    # 3 Ready
+kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded
+ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=<host> --check
+                                     # OPERATOR: prints the evacuation plan, changes nothing
 ```
 
-## 3. Storage: get every disk off the v2 plugin first
+## 3. Storage: get off the v2 plugin before either window
 
-### 3.1 Why this is the blocker
+### 3.1 Why freenas-proxmox 2.4.0 cannot come along
 
-Update 2026-12-14: TrueNAS is now on 25.10.8. The v2 plugin works there only
-through the two-edit patch in `roles/pve/freenas_iscsi/files/FreeNAS.pm-truenas-25.patch`
-(REST v2.0 probe, 25.x version parse). Upstream has no 2.x release for 25.x:
-`release/2.x` ends at 2.4.0, v3.0.0 is a rewrite (API key, new storage.cfg
-keys) and v3.1+ and v4 require PVE 9. REST v2.0 itself is deprecated in 25.x
-and planned for removal in 26.x, so the plugin is now on borrowed time on
-both sides. That strengthens the case for getting off it before PVE 9
-(this section, or `docs/upgrades/local-lvm-disks.md` if that lands).
+What `freenas-proxmox 2.4.0-1` installs (`dpkg -L`, on pve):
 
-30 of the 38 attached VM disks, every cloud-init drive and every template use
-`truenas-iscsi`, a `zfs:` storage with `iscsiprovider freenas`. That provider
-exists only because `freenas-proxmox 2.4.0-1` (held, Cloudsmith) patches
-`ZFSPlugin.pm`, `pvemanagerlib.js` and `apidoc.js`. Measured on TrueNAS
-24.10.2.4: 45 zvols attached, 236 GiB referenced, 1552 GiB provisioned.
+- `FreeNAS.pm`
+- patches for `ZFSPlugin` and `pvemanagerlib` in versions `7`, `8` and `8.4`, and none for 9
+- a dpkg trigger on `ZFSPlugin.pm`, `pvemanagerlib.js` and `apidoc.js`
 
-What goes wrong if the OS is upgraded with it in place:
+Its postinst runs under `set -e`. `find_patch` tries `<pve-manager major.minor>.patch`
+first, then walks down `<major>.patch`, `<major-1>.patch`, and so on.
 
-1. The package bundles patches for 7, 8 and 8.4 only. Its dpkg trigger on
-   `ZFSPlugin.pm` picks `8.patch` for PVE 9, and the `triggered` branch of its
-   postinst calls `apply_patch` without `||`, under `set -e`, so a failed patch
-   fails trigger processing in the middle of the dist-upgrade.
-2. Even if it did not, PVE 9's `ZFSPlugin.pm` has no `freenas` provider, so
-   every disk on that storage becomes unstartable. The data stays on TrueNAS;
-   the VMs do not start.
+On PVE 9 that is `9.3.patch` (absent), then `9.patch` (absent), then `8.patch`.
+Dry run against `ZFSPlugin.pm` from `libpve-storage-perl 9.1.26`, extracted from
+the trixie package on 2026-12-14:
 
-Why the plugin's own v2 to v3 guide does not work here: it says both versions
-can run side by side while disks are moved. They cannot on one node.
-`truenas-proxmox` 3.x declares `Breaks: freenas-proxmox (<< 3.0.0)` and
-`Replaces: freenas-proxmox`, and `freenas-proxmox` 3.x is a transitional stub
-for it. That is exactly what happened on pve on 2026-06-14: an unattended
-`apt-get dist-upgrade` took `freenas-proxmox` 2.2.0 to the 3.0.0 stub, pulled in
-`truenas-proxmox 3.0.0`, the v2 patches went away, and on 2026-06-16 someone
-ran `apt-get install --allow-downgrades freenas-proxmox=2.4.0-1 truenas-proxmox-`
-and held it (dpkg and apt history on pve).
+| patch | against PVE 9 ZFSPlugin.pm |
+|---|---|
+| `8.patch` (the one the trigger picks on PVE 9) | **FAILS** |
+| `7.patch` | fails |
+| `8.4.patch` (only picked when pve-manager is exactly 8.4) | applies |
 
-Plugin facts as of 2026-12-13 (TheGrandWazoo/freenas-proxmox, read from tags):
-v3.2.6 and v4.0.3 are current, both `api() = 15`. PVE 9.3 accepts 9 to 17, so
-v4 loads on PVE 9. PVE 8.4 (`APIVER 11`) loads only v3.0.0, which has no
-snapshot support. v4 talks REST to SCALE below 25.04, so it works with 24.10.
-The official iXsystems plugin is still beta (v2.1.25-beta12) and needs 25.10.
-Native PVE ZFS-over-iSCSI providers (comstar, istgt, iet, LIO) need SSH to a
-target running one of those daemons; TrueNAS SCALE uses SCST, so none applies.
+The dist-upgrade replaces `ZFSPlugin.pm` and fires the trigger, which calls
+`apply_patch` on `8.patch` and fails, aborting trigger processing in the middle
+of the upgrade. The postinst also prints "v2.x is not supported on Proxmox VE 9"
+and then carries on.
 
-### 3.2 The plan: an NFS bridge on the same TrueNAS pool
+Forcing `8.4.patch` by hand would apply as text. But PVE 9 moved QEMU to
+`-blockdev`, and nothing tests the v2 LunCmd against it. Not an option for VMs that
+matter.
 
-Move every disk, live, to a new NFS storage that PVE 8 and PVE 9 both support
-natively. Upgrade. Then decide whether to stay on NFS or move back to iSCSI
-through the v4 plugin (3.5). No disk is ever deleted by this plan: every move
-keeps the source zvol as `unusedN`, and the zvols stay on TrueNAS until the
-operator removes them after the second host has run a full week.
+Our own guard agrees: `roles/pve/freenas_iscsi` asserts `pve_freenas_v2_plugin` is
+false on anything but bookworm (#286). The #313 FreeNAS.pm patch would still apply
+on PVE 9, because FreeNAS.pm is the plugin's file and PVE does not ship it. That is
+irrelevant, since the provider hook in ZFSPlugin.pm is gone.
 
-Why NFS and not local LVM: the disks stay on the NAS (where PBS and the hourly
-TrueNAS snapshots already cover them), stay shared between nodes (cold
-migration keeps working, HA for jellyfin keeps meaning something), and the
-copy never leaves the 10G storage link. qcow2 on NFS 4.2 keeps thin
-provisioning: QEMU's discard punches holes over NFS 4.2.
+### 3.2 The options
 
-Capacity: 236 GiB referenced today; `tank` has 9.06 TiB free. The existing
-`isos` share is the wrong place (200G refquota, 141G free).
+| | local LVM-thin (#311) | truenas-proxmox v3 now, v4 after | NFS bridge (12-13 plan) |
+|---|---|---|---|
+| Plugin purged before PVE 9 | yes | replaced by another third-party plugin | yes |
+| NAS reboot stops VMs | **no** | yes | yes |
+| Coexists with v2 during the move | n/a (native storage) | **no**: `truenas-proxmox 3.0.0-1` has `Breaks: freenas-proxmox (<< 3.0.0)` and `Replaces: freenas-proxmox` (v3 apt `Packages`, gh-pages) | n/a |
+| Disk moves to finish | 1 | 2 (off v2 to somewhere else, then onto v3) | 1 |
+| PVE 8 support | n/a | only 3.0.0 (v3.1+ and v4 need PVE 9), REST only, which 25.x deprecates | n/a |
+| Credentials | none | a new TrueNAS API key in 1Password | none |
+| Live migration and HA | disk copy; jellyfin HA removed | kept | kept |
+| Snapshots and redundancy | PBS only, single SSD | ZFS mirror plus hourly snapshots | same |
 
-### 3.3 Pre-upgrade storage steps (both nodes still on PVE 8.4)
+The June break is the v3 coexistence problem in real life. On 2026-06-14 an
+unattended `dist-upgrade` on pve took `freenas-proxmox 2.2.0` to the 3.0.0
+transitional stub and pulled in `truenas-proxmox 3.0.0`. The v2 patches went away
+with the old package. On 2026-06-16, `apt-get install --allow-downgrades
+freenas-proxmox=2.4.0-1 truenas-proxmox-` restored it, and it was held (dpkg and apt
+history on pve). The upstream guide says v2 and v3 storages "can coexist while you
+migrate". On one node they cannot, because installing v3 removes v2's provider.
+Without that provider, PVE cannot even open the source of a Move Disk.
 
-All OPERATOR. Do them days before the first window; Move Disk is live.
+**Decision: local LVM-thin.** It is the only route that takes the NAS and every
+third-party plugin out of the boot path. PBS already covers the backup side. The
+costs are listed in `local-lvm-disks.md` 9, and condition 2 there is the one to
+decide: the recovery point for databases.
 
-1. TrueNAS (coordinate with expert-truenas, and do it in the TrueNAS IaC if
-   that exists by then): dataset `tank/proxmox_vm_nfs`, compression lz4,
-   recordsize 64K, sync standard, refquota 800G (3x today's footprint). NFS
-   share of `/mnt/tank/proxmox_vm_nfs`, networks `10.10.12.0/24` only, maproot
-   root. Check from both nodes:
-   `showmount -e 10.10.12.2 | grep proxmox_vm_nfs`.
-2. PVE, once, from either node:
+### 3.3 Capacity and steps (both nodes still on PVE 8.4)
+
+Running VMs with roots on `truenas-iscsi` today: 13. "used" is the zvol's
+referenced bytes.
+
+| host | VMs | provisioned | used | target pools (free today) |
+|---|---|---|---|---|
+| pve | 100 npm, 104 timescaleDB, 107 musicbot, 110 k8cluster1, 112 nginx1, 119 postgresql, 121 llm1 | 460.0G | 56.9G | SSD1 (897.8G), optional SSD3 from the empty sdc (870G) |
+| pve2 | 109 k8cluster2, 111 k8cluster3, 113 nginx2, 115 jellyfin, 116 wazuh, 118 authentik | 564.0G | 156.1G | ssd_1 (905.7G), ssd_2 (909.2G) |
+| total | 13 | 1024.0G | 213.0G | |
+
+Fits at full provisioned size on every target. pve's SSD2 (431G free) stays the
+pbs1 datastore and llm1 data disk and takes no roots.
+
+Per pool on pve2, worst case:
+- ssd_1: k8cluster2 150G, nginx2 53.5G, jellyfin 53.5G and authentik 53.5G, so 310.5G of 905.7G
+- ssd_2: k8cluster3 150G and wazuh 103.5G, so 253.5G of 909.2G
+
+Steps, in order, all OPERATOR, days before window 1:
+
+1. `local-lvm-disks.md` section 3 gates:
+   - restore test
+   - database recovery point decision
+   - jellyfin out of HA
+   - optional SSD3
+2. `local-lvm-disks.md` section 5, one VM at a time. At the 200 MiB/s cap, about
+   85 minutes of copying in all, online. The stopped VMs, templates (to `NAS`) and
+   cloud-init drives too.
+3. `local-lvm-disks.md` section 8: unused disks, `pvesm remove truenas-iscsi`, a PR
+   with `pve_freenas_v2_plugin: false` merged and deployed, then purge the plugin and
+   the Cloudsmith repo, and reinstall the pristine PVE files:
    ```
-   pvesm add nfs truenas-nfs --server 10.10.12.2 --export /mnt/tank/proxmox_vm_nfs \
-     --path /mnt/pve/truenas-nfs --content images --options vers=4.2
-   pvesm status | grep truenas-nfs      # active on both nodes
-   ```
-3. Move disks, one at a time, stopped and low-value VMs first, the control
-   plane one node at a time and never two in the same hour:
-   ```
-   qm disk move <vmid> <disk> truenas-nfs --format qcow2      # keeps the source as unusedN
-   ```
-   Order: the stopped VMs 101, 106, 108, 114; then 107, 104, 119, 100, 118, 116;
-   then 112 and 113 (the HAProxy pair, not together); then 115 and 121; then
-   the control plane 109, 110, 111, a day apart, each after `etcdctl endpoint health` is green on all
-   three. The etcd disks (`scsi1` on 109, 110, 111) are local and stay put.
-   `efidisk0` moves the same way. `tpmstate0` is already on the `NAS` NFS storage.
-4. Cloud-init drives. If `qm disk move` refuses `ide2`, recreate it:
-   `qm set <vmid> --delete ide2 && qm set <vmid> --ide2 truenas-nfs:cloudinit`.
-   The instance-id comes from the rendered user and network data, not the
-   storage, so cloud-init does not re-run and host keys stay (see
-   `roles/common/vm_baseline`, ssh_deletekeys).
-5. Templates 102, 9000, 9001, 9002 cannot have disks moved. Either clone each to
-   a new VMID on `truenas-nfs` and convert that to a template, or leave them and
-   rebuild templates after the upgrade. Nothing is a linked clone of them
-   (every zvol has `origin -`, checked 2026-09-21), so nothing breaks either way.
-6. Verify, both nodes:
-   ```
-   grep -h -E '^(scsi|virtio|sata|ide|efidisk|tpmstate)[0-9]+:' /etc/pve/nodes/*/qemu-server/*.conf \
-     | grep -c 'truenas-iscsi:'        # 0
-   ```
-   Reboot one VM of each kind (a k8s node, nginx, a database) from its new disk.
-7. Take the plugin out of Ansible: merge a one-line PR setting
-   `pve_freenas_v2_plugin: false` in `group_vars/proxmox/vars.yml`, and wait
-   for one `ansible-proxmox` run (it must not reinstall the package).
-8. Disable the old storage, then remove the plugin, both nodes:
-   ```
-   pvesm set truenas-iscsi --disable 1
    apt-mark unhold freenas-proxmox
    apt purge freenas-proxmox truenas-proxmox
-   apt install --reinstall libpve-storage-perl pve-manager pve-docs   # pristine, unpatched files
-   grep -c freenas /usr/share/perl5/PVE/Storage/ZFSPlugin.pm          # 0
+   apt install --reinstall libpve-storage-perl pve-manager pve-docs
+   grep -c freenas /usr/share/perl5/PVE/Storage/ZFSPlugin.pm     # 0
    rm -f /etc/apt/sources.list.d/ksatechnologies-repo.list
    ```
-   The `truenas-iscsi` entry stays in `storage.cfg`, disabled, and the zvols
-   stay on TrueNAS: that is the rollback until 7.
+4. Re-run `pve8to9 --full`: the Cloudsmith suite notice is gone.
 
-Rollback of 3.3 at any point before step 8: `qm disk move <vmid> <disk> truenas-iscsi`
-(or point the config back at the `unusedN` zvol). After step 8: reinstall
-`freenas-proxmox=2.4.0-1`, hold it, `pvesm set truenas-iscsi --disable 0`,
-set `pve_freenas_v2_plugin: true`.
+The TrueNAS boot gate (`pve-guests` waits for `/api/v2.0/system/info`) can go in
+the same PR as step 3, since no VM boots from the NAS any more. Keep it if the
+`NAS` NFS storage (ISOs, templates) should be up before guests start. It does
+not matter for boot.
 
-### 3.4 What the TrueNAS boot gate does now
+## 4. Host order: pve first
 
-`pve-guests` keeps waiting for `https://10.10.12.2/api/v2.0/system/info`
-(`roles/pve/freenas_iscsi`, unconditional). It still matters: the NFS disks
-are on the same box. On TrueNAS 26 the REST API goes away and that probe needs
-a different URL; that is a TrueNAS-upgrade task.
+The question was whether pve2 should go first, since it has the root snapshot and
+holds command-center1. Recommendation: **pve first**.
 
-### 3.5 After both nodes run PVE 9: stay on NFS, or go back to iSCSI
+1. **The pve window moves nothing.** pve holds one etcd member (k8cluster1, the
+   first member, which stays and goes down), so pve2's two keep quorum. The
+   evacuation planner (#309) plans no moves for pve. The first boot of PVE 9 then
+   tests only the upgrade itself, not the cross-vendor migration on top.
+2. **command-center1 is not ready.** pve2 first means command-center1 has to
+   live-migrate AMD to Intel (4.2), which needs tf #47 applied, a cold boot and a
+   canary first. None of that is done. pve first gives a day or more to do it on
+   PVE 8.
+3. **The migration direction is supported either way.** Live migration from
+   PVE 8 to PVE 9 is supported. From 9 to 8 it is not: QEMU 11 machine versions do
+   not exist on 9.2. With pve first, the pve2 window moves its evacuees from
+   pve2 (8) to pve (9), the supported direction, and back once both run 9.
+4. **pve's missing snapshot is smaller than it looks after 3.3.** Every guest disk
+   is on SSD1/SSD2/SSD3, not on the boot NVMe. A failed pve upgrade means
+   reinstalling PVE 8.4 on the NVMe, rejoining the cluster and re-adding the LVM-thin
+   storages: the guest volumes are still there (8). pve2's snapshot remains the
+   cheaper rollback, which is fine for the host with the bigger blast radius
+   (command-center1, two etcd members).
 
-Operator decision, no deadline. Staying on NFS removes the only third-party
-code in the storage path. Going back means `truenas-proxmox` from the
-GitHub Pages `v4` track (in-place updates from then on, REST on 24.10, websocket
-on 25.04+), a TrueNAS API key in 1Password (not the root password that sits in
-`storage.cfg` today), a new `truenas:` storage, and Move Disk back. That would
-be a new role replacing `pve/freenas_iscsi`, in its own PR.
+What would flip it to pve2 first: command-center1 already migrated by hand and
+the canary passed. Even then, pve first is no worse.
 
-## 4. Pre-upgrade host fixes
+### 4.1 Before window 1 (pve)
 
-All OPERATOR, on PVE 8, any day before the window. Re-run `pve8to9 --full` after.
+- Section 3 done on both nodes.
+- Section 5 host fixes on pve (Ceph purge, grub). Section 5 on pve2 can wait until
+  before window 2.
+- tf #48 merged (jellyfin on pve2; done 2026-12-14).
 
-### 4.1 Merge first
+### 4.2 Before window 2 (pve2): command-center1 must be live-movable
 
-- ansible-quasarlab PR "pve: prepare the roles for PVE 9": release-driven apt
-  suites, non-free-firmware, microcode, deb822 enterprise repos disabled,
-  duplicate repo file removed, v2 plugin guard, HA group migration.
-- ansible-quasarlab PR "pve: run both Proxmox hosts on UTC".
-- terraform-quasarlab PR "pin Telmate provider 3.0.2-rc04": rc01 refuses to
-  plan against PVE 9 because it insists on `VM.Monitor`.
+1. OPERATOR: `terraform apply` in `proxmox/command-center` (tf #47). The plan is
+   1 in-place change: `cpu type "host" -> "x86-64-v3"` plus the desc/description
+   rename. With `automatic_reboot = false` the provider does not reboot, and PVE
+   keeps `cpu` pending. Check that `qm pending 105` shows `new cpu: x86-64-v3`.
+2. OPERATOR: a cold boot of command-center1 (`qm shutdown 105 && qm start 105`;
+   a guest reboot is not enough). Run it from a laptop, since the session runs on
+   it. Check `qm config 105 --current | grep ^cpu` gives `x86-64-v3`, and inside
+   the guest `grep -c avx2 /proc/cpuinfo` is above 0.
+3. OPERATOR: canary, both hosts still on PVE 8. Live-migrate a throwaway VM with
+   `cpu: x86-64-v3` and a local disk from pve2 to pve and back
+   (`qm migrate <id> pve --online --with-local-disks --targetstorage SSD1`).
+   Then migrate command-center1 itself the same way, with a laptop session open
+   to both hosts. Proxmox makes no guarantee for Intel to AMD live migration; this
+   test is the evidence. Time it: with its 250G disk now local, expect about
+   9 minutes at the 500 MiB/s cap.
+4. PR: `maintenance_evacuate_cross_vendor_live: true` in
+   `group_vars/all/maintenance_windows.yml`. Merge only after step 3 passed both
+   ways.
+5. OPERATOR: `maintenance-window.yml -e maintenance_window=pve2 --check` must print
+   a plan with no `refuse`:
+   - command-center1 live to pve, disk nvme_1tb to SSD2
+   - k8cluster3 offline to pve, disks ssd_2 to SSD1
+   - k8cluster2 stays and goes down
+   - llm1 shed only if memory is short. At today's numbers no shed is needed: pve
+     has about 80 GiB free, the moves need 32 GiB, plus the 8 GiB reserve.
+6. After #311, k8cluster3's offline move copies its 150G root as well as its 20G
+   etcd disk. That is about 6 minutes each way at the cap (`local-lvm-disks.md` 6.5).
 
-### 4.2 Backups
+## 5. Host fixes on PVE 8, any day before the window (OPERATOR)
+
+Re-run `pve8to9 --full` after each.
+
+### 5.1 Merged already
+
+#286 (roles prepared for PVE 9), #309 and #310 (evacuation), #313 (the plugin
+patch), #311 (disk runbook), tf #46 to #48.
+
+### 5.2 Backups
 
 - Every VM on the host has a PBS backup newer than 24h:
   `pvesh get /nodes/<node>/storage/pbs-lab/content --content backup`.
-- Restore-test one VM per host to a scratch VMID with no network and boot it.
-  A green vzdump is not evidence (2026-10 finding: a `backup=0` disk produced a
-  1 KB archive).
-- Host config off the host, to command-center1:
+- One restore test per host, to a scratch VMID with no network, booted. A green
+  vzdump is not evidence (a `backup=0` disk produced a 1 KB archive).
+- Host config off the host:
   ```
   tar czf /root/pve-config-$(hostname)-$(date -u +%Y%m%dT%H%MZ).tgz /etc/pve /etc/network /etc/hosts \
-    /etc/apt /etc/modprobe.d /etc/modules /etc/default/grub /etc/kernel /etc/corosync /var/lib/pve-cluster
-  scp it to command-center1 and to the NAS.
+    /etc/apt /etc/modprobe.d /etc/modules /etc/default/grub /etc/kernel /etc/corosync /var/lib/pve-cluster \
+    /etc/lvm
   ```
-- pve2 only: the root VG has 16G free, so take an LVM snapshot of root right
-  before the upgrade: `lvcreate -s -L 15G -n root-pre-pve9 pve/root`. pve's VG
-  has 0 free, so pve has no snapshot rollback (section 7).
+  Then copy it to command-center1 and to the NAS. After #311 `/etc/lvm` matters:
+  it is how the LVM-thin storages come back after a reinstall.
+- pve2 only, right before the upgrade: `lvcreate -s -L 15G -n root-pre-pve9 pve/root`
+  (16G free in the VG).
 
-### 4.3 Ceph on pve (not on pve2)
+### 5.3 Ceph on pve
 
-0 OSDs, 0 pools, HEALTH_WARN for two years. Remove the daemons, keep the
-client packages PVE depends on:
+0 OSDs, 0 pools, `HEALTH_WARN` for two years. Remove the daemons, keep the client
+packages that `pve-qemu-kvm` depends on (`ceph-common`):
 
 ```
-ceph -s                                     # confirm: osd 0, pools 0
+ceph -s                                     # osd 0, pools 0
 pveceph mgr destroy pve
-pveceph stop && pveceph purge --crash --logs   # last monitor: purge handles it
+pveceph stop && pveceph purge --crash --logs
 apt purge ceph-mon ceph-mgr ceph-osd ceph-mds ceph-volume ceph
 test ! -e /etc/pve/ceph.conf && echo gone
 ```
 
-`/etc/pve/ceph.conf` is cluster-wide, so check pve2 still has a clean
-`pvesm status` after. Check `pveceph help purge` on the host first; the
-subcommand names above are from PVE 8.4. `pve/common` keeps a Ceph repo for
-the client packages (`ceph-squid` on trixie), because `pve-qemu-kvm` depends on
-`ceph-common` (`apt-cache rdepends --installed ceph-common`, checked on pve).
-Set `pve_apt_ceph_repo: ""` only if that ever stops being true.
+Check `pveceph help purge` on the host first. Check `pvesm status` on pve2
+afterwards, because `/etc/pve/ceph.conf` is cluster-wide.
 
-### 4.4 Third-party repos
+### 5.4 Third-party repos
 
-- pve2: `rm /etc/apt/sources.list.d/microsoft.list` (bullseye; only
-  `powershell 7.7.1` came from it). Reinstall PowerShell from the Debian 13
-  repo later only if someone needs it on a hypervisor.
-- Both: Cloudsmith goes with the plugin (3.3 step 8).
-- Vector (`apt.vector.dev stable`) and Wazuh (`packages.wazuh.com 4.x stable`)
-  publish suite-less repos; check `apt update` shows no error after the switch.
+- pve2: `rm /etc/apt/sources.list.d/microsoft.list` (bullseye, only PowerShell).
+- Both: Cloudsmith goes in 3.3. Vector and Wazuh are suite-less: check that
+  `apt update` is clean after the switch.
 
-### 4.5 Boot loader
+### 5.5 Boot loader
 
-pve (UEFI, grub-pc installed, systemd-boot not in use):
+pve (UEFI, `grub-pc` installed):
 ```
-apt install grub-efi-amd64                 # replaces grub-pc
+apt install grub-efi-amd64
 echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections -v -u
 apt install --reinstall grub-efi-amd64
-efibootmgr -v | head                       # proxmox entry still first
+efibootmgr -v | head
 ```
-pve2 (UEFI, grub-efi-amd64 present, systemd-boot meta-package installed but
-not used by proxmox-boot-tool, which is not set up on either host):
+pve2:
 ```
 apt remove systemd-boot
 echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections -v -u
 apt install --reinstall grub-efi-amd64
 ```
-Reboot each host once on PVE 8 after this, before the window, so a boot loader
-problem shows up on a known-good OS.
+Reboot each host once on PVE 8 afterwards, through its normal maintenance window,
+so a boot loader problem shows up on a known-good OS.
 
-### 4.6 NVIDIA on pve2
+### 5.6 NVIDIA on pve2
 
-The 2080 Ti is dead and bound to vfio-pci on the kernel command line; the host
-driver is not used, and dkms would have to build 620.70 against kernel 7.0.
+The 2080 Ti is dead and bound to vfio-pci.
 ```
 apt purge 'nvidia-*' 'libnvidia-*' cuda-keyring
 rm -f /etc/apt/sources.list.d/cuda-debian12-x86_64.list
-dkms status                                # empty
+dkms status                                 # empty
 ```
-Keep the `vfio-pci.ids=` command line and `/etc/modprobe.d` blacklists.
+Keep `vfio-pci.ids=` and the `/etc/modprobe.d` blacklists.
 
-## 5. The windows
+## 6. Alertmanager silences and the SQLite apps
 
-Two windows, a full day apart at least. Avoid 10:00 UTC (daily vzdump to pbs1).
-Do not reboot two members of the same cluster within the same hour, and check
-with expert-k8s-core that no kubeadm node upgrade is running.
+The maintenance window playbook does both, and these windows reuse its pieces.
 
-### 5.1 Before each window (OPERATOR)
+- **Silences**: one silence per label (`instance`, `node`, and the guest `name`
+  that PveGuestDown uses), because Alertmanager ANDs the matchers inside one
+  silence. They cover the host and every guest that moves or goes down, for the
+  window's length. OPERATOR, from command-center1, before step 1 of the window,
+  with the comment "PVE 9 upgrade <host> <date>". Expire them after section 8.
+  AnsiblePlaybookFailed is never silenced. lab_health owns the standing silences:
+  do not touch them.
+- **SQLite apps on NFS**: never evicted mid-write. Any k8s node that drains or goes
+  down goes through `tasks/k8s_sqlite_apps_stop.yml` before the drain and
+  `tasks/k8s_sqlite_apps_start.yml` after the node is back. That is
+  `k8s_sqlite_apps` in `group_vars/k8s.yml`, namespace `media`, scaled to 0 and
+  back through git, never `rollout restart` (memory: corrupts SQLite on NFS).
+  The evacuation in #309 and #310 already does this for k8cluster3. For the node
+  that stays and goes down with its host (k8cluster1 in window 1, k8cluster2 in
+  window 2) do it by hand: cordon, SQLite stop, drain, then after the upgrade
+  uncordon, SQLite start.
 
-1. Alertmanager silence for the host and its guests (matchers on `instance` and
-   `node` as the rules use them), comment naming the step. Expire it after.
-2. Stop the hourly Ansible run so it cannot race apt: on command-center1
-   `sudo systemctl stop ansible-proxmox.timer ansible-security.timer`. Start
-   them again after the post-checks.
-3. Preflight (section 2): 0 FAIL from `pve8to9 --full`.
+## 7. The windows
 
-### 5.2 Window 1: pve
+At least a day apart. Never at 10:00 UTC (vzdump), and not on a Sunday the
+scheduled `pve`/`pve2` maintenance window timer fires (11:30 UTC, first and third
+week). Allow 3 hours each. Check with expert-k8s-core that no kubeadm upgrade is
+running.
 
-Guests on pve today: npm 100, pbs1 103, timescaleDB 104, musicbot 107,
-k8cluster1 110, nginx1 112, jellyfin 115 (HA), uptime-kuma 117, postgresql 119,
-llm1 121; stopped 101, 108, 114 and templates.
+Before each, OPERATOR:
 
-- Move what can run elsewhere: with disks on `truenas-nfs` these are cold
-  migrations (Intel to AMD, no live migration): npm (external access),
-  postgresql (Grafana), then `ha-manager crm-command node-maintenance enable pve`
-  moves jellyfin. `qm shutdown <id> && qm migrate <id> pve2 && qm start <id>`
-  on pve2.
-- Stays down for the window: pbs1 (local disks, backups pause), uptime-kuma
-  (local disk), timescaleDB, musicbot, llm1, k8cluster1 (etcd keeps 2 of 3 on
-  pve2), nginx1 (keepalived moves the VIP to nginx2).
-- Upgrade:
-  ```
-  sed -i 's/bookworm/trixie/g' /etc/apt/sources.list /etc/apt/sources.list.d/ceph.list
-  apt update && apt dist-upgrade      # keep local lvm.conf and issue prompts default: N
-  ```
-  Ansible would write the same suites once the host reports trixie; this
-  `sed` is only to get there.
-- Reboot, then 6.
+1. Silences (section 6).
+2. Stop the timers on command-center1:
+   `sudo systemctl stop ansible-proxmox.timer ansible-security.timer 'ansible-maintenance-*.timer'`.
+3. Preflight (section 2): 0 FAIL, plan with no refuse.
 
-### 5.3 Window 2: pve2, after pve has run a full day
+### 7.1 Window 1: pve
 
-Guests on pve2: command-center1 105, k8cluster2 109, k8cluster3 111,
-nginx2 113, wazuh 116, authentik 118, pbs2 120.
+1. Cordon, SQLite stop, drain k8cluster1. Check `etcdctl endpoint health`: 2 of 3 healthy.
+2. Shut down the guests (they stay down for the window, about 45 minutes):
+   - npm 100: external access is down for the window; or migrate it to pve2 first, offline, about 5 minutes for 53.5G
+   - postgresql 119: Grafana is down; or migrate it the same way
+   - timescaleDB 104, musicbot 107
+   - nginx1 112: keepalived moves the VIP to nginx2
+   - uptime-kuma 117, llm1 121, k8cluster1 110
+   - pbs1 103 last: backups pause, pbs2 keeps the copies
+3. Upgrade:
+   ```
+   sed -i 's/bookworm/trixie/g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list
+   apt update                       # no errors, no bookworm left: grep -r bookworm /etc/apt
+   apt dist-upgrade                 # keep the local lvm.conf; default N on other config prompts
+   ```
+   `pve/common` writes the same suites once the host reports trixie (#286). The
+   `sed` is only to get there.
+4. Reboot. Then section 8, on pve.
+5. Start the guests: pbs1 first, then postgresql and timescaleDB, then the rest.
+   Then uncordon k8cluster1, SQLite start, and wait until etcd shows 3 healthy.
 
-- etcd: two of three members (109, 111) are here. Losing pve2 loses quorum
-  and the Kubernetes API. Before the window, with expert-k8s-core: move
-  k8cluster3 to pve (`qm shutdown 111`, `qm migrate 111 pve --with-local-disks
-  --targetstorage SSD1`, start, wait for `etcdctl endpoint health` on all three).
-  Then pve2 takes only one member down.
-- authentik (SSO) cold-migrates to pve the same way as npm.
-- command-center1 goes down with pve2 (local `nvme_1tb`): the Ansible timers,
-  ARA and these agent sessions stop. Run the
-  window from a laptop with SSH keys to both hosts; the QDevice is on the NAS
-  and is not affected.
-- pbs2, wazuh, nginx2 stay down for the window.
-- Upgrade as 5.2, then 6. Afterwards move k8cluster3 back (or leave it, and
-  update `terraform-quasarlab` `proxmox/kubernetes` target_node in a PR so the
-  next apply does not migrate it).
+### 7.2 Window 2: pve2, after pve has run a full day
 
-## 6. Post-upgrade checks, each host
+1. Evacuate, following the playbook's order (3 to 6). Either run it by hand from
+   the `--check` plan, or wait for the playbook PR in 10:
+   - Shut down shed guests if the plan says so (llm1).
+   - Live-migrate command-center1 to pve
+     (`qm migrate 105 pve --online --with-local-disks --targetstorage SSD2 --bwlimit 512000`).
+     The SSH session survives. Run this step from a laptop anyway.
+   - Move k8cluster3: cordon, SQLite stop, drain, shut down,
+     `qm migrate 111 pve --with-local-disks --targetstorage SSD1 --bwlimit 512000`,
+     start, uncordon, SQLite start. Then 5 minutes of `/readyz` through the VIP,
+     and `etcdctl endpoint health`: 3 of 3 before going on.
+2. Cordon, SQLite stop, drain k8cluster2 (it stays and goes down; 2 of 3 etcd
+   members remain on pve).
+3. Shut down: nginx2 113 (VIP to nginx1), wazuh 116, authentik 118 (SSO down for
+   the window; or migrate it to pve offline first), jellyfin 115, pbs2 120,
+   k8cluster2 109.
+4. Upgrade as 7.1 step 3, after the root snapshot (5.2). Reboot. Section 8 on pve2.
+5. Start the guests. Uncordon k8cluster2, SQLite start. Move k8cluster3 and
+   command-center1 back (the same commands, target pve2, storages ssd_2 and
+   nvme_1tb), or leave them, and record the placement in terraform-quasarlab by
+   PR so no apply migrates them.
+
+## 8. Verification, each host
 
 ```
-pveversion                          # pve-manager/9.3.x, kernel 7.0.x-pve
-uname -r
+pveversion                          # pve-manager/9.3.x, running kernel 7.0.x-pve
 pvecm status | sed -n '/Votequorum/,$p'   # 3 votes, Quorate, Qdevice
-systemctl --failed
-pvesm status                         # truenas-nfs, NAS, pbs-lab, local storages active
-ha-manager status                    # jellyfin started
-qm start <each stopped guest>; check the guest agent answers
+systemctl --failed                  # none
+pvesm status                        # SSD1/SSD2(/SSD3) or nvme_1tb/ssd_1/ssd_2, NAS, pbs-lab active
+grep -r bookworm /etc/apt            # nothing
+qm list                             # every guest back; then check the agent answers: qm agent <id> ping
 ```
 
-6.1 Start migrated guests back on their home node when wanted, then
-`ha-manager crm-command node-maintenance disable <node>`.
+From command-center1: `kubectl get nodes` (3 Ready), the non-running pods list
+empty, `etcdctl endpoint health` on all three, then calico-node 3/3.
 
-6.2 Restart the Ansible timers on command-center1 and watch the next
-`ansible-proxmox` run in ARA: `pve/common` must report the trixie suites as
-`ok`, `pve/freenas_iscsi` must skip the plugin, `deploy-ha` must pass.
+8.1 Restart the timers and watch the next `ansible-proxmox` run in ARA.
+`pve/common` must report the trixie suites `ok`, `pve/freenas_iscsi` must skip
+the plugin, and `deploy-ha` must pass.
 
-6.3 Backups: run one vzdump of a small VM to `pbs-lab` and restore it to a
-scratch VMID. That also answers the PBS question (section 8).
+8.2 Backups: run one vzdump of a small VM to `pbs-lab`, restore it to a scratch
+VMID, and boot it. That also settles PBS 3.4 against PVE 9 (9).
 
-6.4 After the second host only (privileges are cluster-wide):
+8.3 Expire the window's silences. Check Alertmanager has no firing alert beyond
+the pre-window baseline.
+
+8.4 After the second host only, because privileges are cluster-wide:
 ```
 pveum role modify AnsibleInventory --privs Datastore.Audit,Sys.Audit,VM.Audit,VM.GuestAgent.Audit
 ```
-Then check the inventory still sees guest IPs with a read-only
-`ansible-inventory --list` from command-center1 when 1Password quota allows,
-or watch the next timer run's host count in ARA.
+Then check that the inventory still sees guest IPs (host count of the next timer
+run in ARA).
 
-6.5 `/usr/share/pve-manager/migrations/pve-lvm-disable-autoactivation` on both.
+8.5 `/usr/share/pve-manager/migrations/pve-lvm-disable-autoactivation` on both
+hosts. It matters more now that every root is on LVM-thin.
 
-6.6 HA: once both nodes run 9, the CRM migrates group `gpu-vms` to a
-node-affinity rule and `failback 0` on vm:115 and deletes `groups.cfg`
-(`journalctl -u pve-ha-crm | grep 'groups migration'`). `pve/ha` now accepts that.
+8.6 HA: if jellyfin is still in HA, the CRM migrates group `gpu-vms` to a rule
+once both nodes run 9 (`journalctl -u pve-ha-crm | grep 'groups migration'`);
+`pve/ha` accepts that. After #311 it is out of HA, and this is moot.
 
-6.7 Terraform: `terraform init -upgrade` and `terraform plan` per stack with
-the rc04 pin; expect no changes.
+8.7 Terraform: `terraform plan` per stack with the rc04 pin. Expect only the
+known desc/description rename, and no disk changes (`scripts/check-plan.py`).
 
-## 7. Rollback
+## 9. Rollback
 
-- Before 3.3 step 8: nothing to roll back, the OS is untouched.
-- During a window, before reboot: a failed `apt dist-upgrade` is fixed forward
-  (`apt -f install`, `dpkg --configure -a`), not rolled back. Proxmox does not
-  support downgrading 9 to 8 in place.
-- pve2: `lvconvert --merge pve/root-pre-pve9` and reboot returns root to the
-  pre-upgrade state. Remove the snapshot after a good week
-  (`lvremove pve/root-pre-pve9`); a full COW snapshot is invalidated.
-- pve (no snapshot), or pve2 if the snapshot is gone: reinstall PVE 8.4 from
-  ISO, restore `/etc/network`, rejoin the cluster from the surviving node
-  (`pvecm add`), copy guest configs back from the tarball. Guest disks are on
-  TrueNAS and untouched; local-disk guests (pbs1, uptime-kuma, command-center1,
-  pbs2) restore from PBS, which is why 4.2's restore test is mandatory.
-- Storage: the old zvols stay on TrueNAS (as `unusedN` and in the disabled
-  `truenas-iscsi`) until both hosts have run PVE 9 for a week.
+- Section 3 (storage) is reversible per VM until the old zvols are deleted
+  (`local-lvm-disks.md` 10). Keep them until both hosts have run PVE 9 for a week.
+- During a window, before the reboot: a failed `apt dist-upgrade` is fixed forward
+  (`apt -f install`, `dpkg --configure -a`). Proxmox does not support downgrading
+  9 to 8 in place.
+- pve2: `lvconvert --merge pve/root-pre-pve9`, then reboot, restores root as it was
+  before the upgrade. Remove the snapshot after a good week; it is invalidated if
+  it fills.
+- pve (no snapshot), or pve2 without one:
+  1. Reinstall PVE 8.4 on the boot disk only. The guest SSDs are separate disks:
+     do not select them in the installer.
+  2. Restore `/etc/network`, `/etc/hosts` and `/etc/lvm` from the tarball.
+     `vgscan` finds the guest VGs.
+  3. Rejoin the cluster from the surviving node (`pvecm add`).
+  4. Re-add the LVM-thin storages with their old names.
+  5. Copy the guest configs back.
 
-## 8. PBS 3.4.9 to 4.x
+  The guest disks are untouched. Anything lost restores from PBS: pbs2 holds every
+  backup if pbs1's host is the one that failed.
+- Live migration from 9 back to 8 is not supported. A guest that ran on the
+  upgraded host comes back to an 8 host only with a cold migration.
 
-Not part of these windows. PVE 9 talks to PBS 3.4 over the same backup
-protocol; the check is 6.3 on real data. If that passes, PBS waits, and is
-upgraded later pbs1 then pbs2, each in its own window, after PVE 9 is settled.
-If it fails, PBS 4 becomes a prerequisite and gets its own runbook.
+## 10. Follow-up PRs
 
-## 9. Timezone
+- `maintenance_evacuate_cross_vendor_live: true`, after the 4.2 canary.
+- `pve_freenas_v2_plugin: false`, with the boot gate decision (3.3).
+- Optional: a `maintenance-window.yml` mode that stops after the evacuation and
+  waits for the operator to signal the host is back. It would let both windows
+  run steps 1 to 4 and 6 to 8 of the playbook unchanged around a manual
+  dist-upgrade. Until then, section 7 by hand.
+- PBS 3.4.9 to 4.x: not part of these windows. Only if 8.2 fails does it become a
+  prerequisite.
 
-`pve/common` sets both hosts to UTC (its own PR). The backup job is already
-pinned to `10:00 UTC`. Host-local timers move: `apt-daily-upgrade` (06:00) and
-`pve-daily-update` (01:00) then fire at the same instant on both nodes instead
-of three hours apart. unattended-upgrades on these hosts never reboots and
-never touches `pve-*`, `proxmox-*` or kernels (`group_vars/proxmox`).
+## Appendix A. pve8to9 --full, 2026-12-14, raw
+
+### pve
+
+```
+= CHECKING VERSION INFORMATION FOR PVE PACKAGES =
+
+Checking for package updates..
+PASS: all packages up-to-date
+
+Checking proxmox-ve package version..
+PASS: proxmox-ve package has version >= 8.4-0
+
+Checking running kernel version..
+PASS: running kernel '6.8.12-43-pve' is considered suitable for upgrade.
+
+= CHECKING CLUSTER HEALTH/SETTINGS =
+
+PASS: systemd unit 'pve-cluster.service' is in state 'active'
+PASS: systemd unit 'corosync.service' is in state 'active'
+PASS: Cluster Filesystem is quorate.
+
+Analzying quorum settings and state..
+INFO: configured votes - nodes: 2
+INFO: configured votes - qdevice: 1
+INFO: current expected votes: 3
+INFO: current total votes: 3
+
+Checking nodelist entries..
+PASS: nodelist settings OK
+
+Checking totem settings..
+PASS: totem settings OK
+
+INFO: run 'pvecm status' to get detailed cluster status..
+
+= CHECKING HYPER-CONVERGED CEPH STATUS =
+
+INFO: hyper-converged ceph setup detected!
+INFO: getting Ceph status/health information..
+WARN: Ceph health reported as 'HEALTH_WARN'.
+      Use the PVE dashboard or 'ceph -s' to determine the specific issues and try to resolve them.
+INFO: checking local Ceph version..
+FAIL: Hyper-converged Ceph 18 Reef is to old for upgrade!
+      Upgrade Ceph first to Squid following our how-to:
+      <https://pve.proxmox.com/wiki/Category:Ceph_Upgrade>
+INFO: getting Ceph daemon versions..
+PASS: single running version detected for daemon type monitor.
+PASS: single running version detected for daemon type manager.
+SKIP: unable to determine versions of running Ceph MDS instances.
+SKIP: unable to determine versions of running Ceph OSD instances.
+PASS: single running overall version detected for all Ceph daemon types.
+WARN: 'noout' flag not set - recommended to prevent rebalancing during upgrades.
+INFO: checking Ceph config..
+
+= CHECKING CONFIGURED STORAGES =
+
+PASS: storage 'NAS' enabled and active.
+PASS: storage 'SSD1' enabled and active.
+PASS: storage 'SSD2' enabled and active.
+PASS: storage 'isos' enabled and active.
+PASS: storage 'local' enabled and active.
+SKIP: storage 'nvme_1tb' disabled.
+PASS: storage 'pbs-lab' enabled and active.
+PASS: storage 'pve-storage' enabled and active.
+SKIP: storage 'ssd_1' disabled.
+SKIP: storage 'ssd_2' disabled.
+PASS: storage 'truenas-iscsi' enabled and active.
+INFO: Checking storage content type configuration..
+PASS: no storage content problems found
+PASS: no storage re-uses a directory for multiple content types.
+INFO: Check for usage of native GlusterFS storage plugin...
+PASS: No GlusterFS storage found.
+INFO: Checking whether all external RBD storages have the 'keyring' option configured
+SKIP: No RBD storage configured.
+
+= VIRTUAL GUEST CHECKS =
+
+INFO: Checking for running guests..
+WARN: 9 running guest(s) detected - consider migrating or stopping them.
+INFO: Checking if LXCFS is running with FUSE3 library, if already upgraded..
+SKIP: not yet upgraded, no need to check the FUSE library version LXCFS uses
+INFO: Checking for VirtIO devices that would change their MTU...
+PASS: All guest config descriptions fit in the new limit of 8 KiB
+INFO: Checking container configs for deprecated lxc.cgroup entries
+PASS: No legacy 'lxc.cgroup' keys found.
+INFO: Checking VM configurations for outdated machine versions
+PASS: All VM machine versions are recent enough
+
+= MISCELLANEOUS CHECKS =
+
+INFO: Checking common daemon services..
+PASS: systemd unit 'pveproxy.service' is in state 'active'
+PASS: systemd unit 'pvedaemon.service' is in state 'active'
+PASS: systemd unit 'pvescheduler.service' is in state 'active'
+PASS: systemd unit 'pvestatd.service' is in state 'active'
+INFO: Checking for supported & active NTP service..
+PASS: Detected active time synchronisation unit 'chrony.service'
+INFO: Checking if the local node's hostname 'pve' is resolvable..
+INFO: Checking if resolved IP is configured on local node..
+PASS: Resolved node IP '192.168.1.10' configured and active on single interface.
+INFO: Check node certificate's RSA key size
+PASS: Certificate 'pve-root-ca.pem' passed Debian Busters (and newer) security level for TLS connections (4096 >= 2048 RSA)
+PASS: Certificate 'pve-ssl.pem' passed Debian Busters (and newer) security level for TLS connections (2048 >= 2048 RSA)
+INFO: Checking backup retention settings..
+PASS: no backup retention problems found.
+INFO: checking CIFS credential location..
+PASS: no CIFS credentials at outdated location found.
+INFO: Checking permission system changes..
+INFO: Checking custom role IDs
+NOTICE: Proxmox VE 9 replaced the ambiguously named 'VM.Monitor' privilege with 'Sys.Audit' for QEMU HMP monitor access and new dedicated 'VM.GuestAgent.*' privileges for access to a VM's guest agent.
+	The guest agent sub-privileges are 'Audit' for all informational commands, 'FileRead' and 'FileWrite' for file-read and file-write, 'FileSystemMgmt' for filesystem freeze, thaw and trim, and 'Unrestricted' for everything, including command execution. Operations that affect the VM runstate require 'VM.PowerMgmt' or 'VM.GuestAgent.Unrestricted'
+FAIL: 1 custom role(s) use the to-be-dropped 'VM.Monitor' privilege and need to be adapted after the upgrade
+INFO: Checking node and guest description/note length..
+PASS: All node config descriptions fit in the new limit of 64 KiB
+INFO: Checking if the suite for the Debian security repository is correct..
+NOTICE: found unusual suites that are neither old 'bookworm' nor new 'trixie':
+    found suite any-version at in /etc/apt/sources.list.d/ksatechnologies-repo.list:5
+    found suite stable at in /etc/apt/sources.list.d/wazuh.list:1
+    found suite stable at in /etc/apt/sources.list.d/vector.list:1
+  Please ensure these repositories are shipping compatible packages for the upgrade!
+NOTICE: found no suite mismatches, but found at least one strange suite
+INFO: Checking for existence of NVIDIA vGPU Manager..
+PASS: No NVIDIA vGPU Service found.
+INFO: Checking bootloader configuration...
+WARN: System booted in uefi mode but grub-efi-amd64 meta-package not installed, new grub versions will not be installed to /boot/efi! Install grub-efi-amd64.
+WARN: Removable bootloader found at '/boot/efi/EFI/BOOT/BOOTX64.efi', but GRUB packages not set up to update it!
+Run the following command:
+echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections -v -u
+Then reinstall GRUB with 'apt install --reinstall grub-efi-amd64'
+INFO: Check for dkms modules...
+SKIP: could not get dkms status
+INFO: Check for legacy 'filter' or 'group' sections in /etc/pve/notifications.cfg...
+PASS: No legacy 'filter' or 'group' sections found!
+INFO: Check for legacy 'notification-policy' or 'notification-target' options in /etc/pve/jobs.cfg...
+PASS: No legacy 'notification-policy' or 'notification-target' options found!
+INFO: Check for LVM autoactivation settings on LVM and LVM-thin storages...
+NOTICE: storage 'SSD1' has guest volumes with autoactivation enabled
+NOTICE: storage 'SSD2' has guest volumes with autoactivation enabled
+SKIP: storage 'nvme_1tb' (lvmthin) is disabled or inactive
+SKIP: storage 'ssd_1' (lvmthin) is disabled or inactive
+SKIP: storage 'ssd_2' (lvmthin) is disabled or inactive
+NOTICE: Starting with PVE 9, autoactivation will be disabled for new LVM/LVM-thin guest volumes. This system has some volumes that still have autoactivation enabled. All volumes with autoactivations reside on local storage, where this normally does not cause any issues.
+You can run the following command to disable autoactivation for existing LVM/LVM-thin guest volumes:
+
+	/usr/share/pve-manager/migrations/pve-lvm-disable-autoactivation
+
+INFO: Checking lvm config for thin_check_options...
+PASS: Check for correct thin_check_options passed
+INFO: Check space requirements for RRD migration...
+PASS: Enough free disk space for increased RRD metric granularity requirements, which is roughly 48.63 MiB.
+INFO: Checking for IPAM DB files that have not yet been migrated.
+PASS: No legacy IPAM DB found.
+PASS: No legacy MAC DB found.
+INFO: Checking if the legacy sysctl file '/etc/sysctl.conf' needs to be migrated to new '/etc/sysctl.d/' path.
+PASS: Legacy file '/etc/sysctl.conf' exists but does not contain any settings.
+INFO: Checking if matching CPU microcode package is installed.
+PASS: Found matching CPU microcode package 'intel-microcode' installed.
+SKIP: No containers on node detected.
+
+= SUMMARY =
+
+TOTAL:    70
+PASSED:   45
+SKIPPED:  12
+WARNINGS: 5
+FAILURES: 2
+
+ATTENTION: Please check the output for detailed information!
+Try to solve the problems one at a time and then run this checklist tool again.
+```
+
+### pve2
+
+```
+= CHECKING VERSION INFORMATION FOR PVE PACKAGES =
+
+Checking for package updates..
+PASS: all packages up-to-date
+
+Checking proxmox-ve package version..
+PASS: proxmox-ve package has version >= 8.4-0
+
+Checking running kernel version..
+PASS: running kernel '6.8.12-43-pve' is considered suitable for upgrade.
+
+= CHECKING CLUSTER HEALTH/SETTINGS =
+
+PASS: systemd unit 'pve-cluster.service' is in state 'active'
+PASS: systemd unit 'corosync.service' is in state 'active'
+PASS: Cluster Filesystem is quorate.
+
+Analzying quorum settings and state..
+INFO: configured votes - nodes: 2
+INFO: configured votes - qdevice: 1
+INFO: current expected votes: 3
+INFO: current total votes: 3
+
+Checking nodelist entries..
+PASS: nodelist settings OK
+
+Checking totem settings..
+PASS: totem settings OK
+
+INFO: run 'pvecm status' to get detailed cluster status..
+
+= CHECKING HYPER-CONVERGED CEPH STATUS =
+
+SKIP: no hyper-converged ceph setup detected!
+
+= CHECKING CONFIGURED STORAGES =
+
+PASS: storage 'NAS' enabled and active.
+SKIP: storage 'SSD1' disabled.
+SKIP: storage 'SSD2' disabled.
+SKIP: storage 'isos' disabled.
+PASS: storage 'local' enabled and active.
+PASS: storage 'nvme_1tb' enabled and active.
+PASS: storage 'pbs-lab' enabled and active.
+PASS: storage 'pve-storage' enabled and active.
+PASS: storage 'ssd_1' enabled and active.
+PASS: storage 'ssd_2' enabled and active.
+PASS: storage 'truenas-iscsi' enabled and active.
+INFO: Checking storage content type configuration..
+PASS: no storage content problems found
+PASS: no storage re-uses a directory for multiple content types.
+INFO: Check for usage of native GlusterFS storage plugin...
+PASS: No GlusterFS storage found.
+INFO: Checking whether all external RBD storages have the 'keyring' option configured
+SKIP: No RBD storage configured.
+
+= VIRTUAL GUEST CHECKS =
+
+INFO: Checking for running guests..
+WARN: 8 running guest(s) detected - consider migrating or stopping them.
+INFO: Checking if LXCFS is running with FUSE3 library, if already upgraded..
+SKIP: not yet upgraded, no need to check the FUSE library version LXCFS uses
+INFO: Checking for VirtIO devices that would change their MTU...
+PASS: All guest config descriptions fit in the new limit of 8 KiB
+INFO: Checking container configs for deprecated lxc.cgroup entries
+PASS: No legacy 'lxc.cgroup' keys found.
+INFO: Checking VM configurations for outdated machine versions
+PASS: All VM machine versions are recent enough
+
+= MISCELLANEOUS CHECKS =
+
+INFO: Checking common daemon services..
+PASS: systemd unit 'pveproxy.service' is in state 'active'
+PASS: systemd unit 'pvedaemon.service' is in state 'active'
+PASS: systemd unit 'pvescheduler.service' is in state 'active'
+PASS: systemd unit 'pvestatd.service' is in state 'active'
+INFO: Checking for supported & active NTP service..
+PASS: Detected active time synchronisation unit 'chrony.service'
+INFO: Checking if the local node's hostname 'pve2' is resolvable..
+INFO: Checking if resolved IP is configured on local node..
+PASS: Resolved node IP '192.168.1.11' configured and active on single interface.
+INFO: Check node certificate's RSA key size
+PASS: Certificate 'pve-root-ca.pem' passed Debian Busters (and newer) security level for TLS connections (4096 >= 2048 RSA)
+PASS: Certificate 'pve-ssl.pem' passed Debian Busters (and newer) security level for TLS connections (2048 >= 2048 RSA)
+INFO: Checking backup retention settings..
+PASS: no backup retention problems found.
+INFO: checking CIFS credential location..
+PASS: no CIFS credentials at outdated location found.
+INFO: Checking permission system changes..
+INFO: Checking custom role IDs
+NOTICE: Proxmox VE 9 replaced the ambiguously named 'VM.Monitor' privilege with 'Sys.Audit' for QEMU HMP monitor access and new dedicated 'VM.GuestAgent.*' privileges for access to a VM's guest agent.
+	The guest agent sub-privileges are 'Audit' for all informational commands, 'FileRead' and 'FileWrite' for file-read and file-write, 'FileSystemMgmt' for filesystem freeze, thaw and trim, and 'Unrestricted' for everything, including command execution. Operations that affect the VM runstate require 'VM.PowerMgmt' or 'VM.GuestAgent.Unrestricted'
+FAIL: 1 custom role(s) use the to-be-dropped 'VM.Monitor' privilege and need to be adapted after the upgrade
+INFO: Checking node and guest description/note length..
+PASS: All node config descriptions fit in the new limit of 64 KiB
+INFO: Checking if the suite for the Debian security repository is correct..
+NOTICE: found unusual suites that are neither old 'bookworm' nor new 'trixie':
+    found suite / at in /etc/apt/sources.list.d/cuda-debian12-x86_64.list:1
+    found suite stable at in /etc/apt/sources.list.d/vector.list:1
+    found suite any-version at in /etc/apt/sources.list.d/ksatechnologies-repo.list:5
+    found suite stable at in /etc/apt/sources.list.d/wazuh.list:1
+  Please ensure these repositories are shipping compatible packages for the upgrade!
+FAIL: Found mixed old and new package repository suites, fix before upgrading! Mismatches:
+    found suite bookworm at in /etc/apt/sources.list:1
+    found suite bullseye at in /etc/apt/sources.list.d/microsoft.list:1
+  Configure the same base-suite for all Proxmox and Debian provided repos and ask original vendor for any third-party repos.
+  E.g., for the upgrade to Proxmox VE 9 use the 'trixie' suite.
+INFO: Checking for existence of NVIDIA vGPU Manager..
+PASS: No NVIDIA vGPU Service found.
+INFO: Checking bootloader configuration...
+WARN: Removable bootloader found at '/boot/efi/EFI/BOOT/BOOTX64.efi', but GRUB packages not set up to update it!
+Run the following command:
+echo 'grub-efi-amd64 grub2/force_efi_extra_removable boolean true' | debconf-set-selections -v -u
+Then reinstall GRUB with 'apt install --reinstall grub-efi-amd64'
+FAIL: systemd-boot meta-package installed. This will cause problems on upgrades of other boot-related packages. Remove 'systemd-boot' See https://pve.proxmox.com/wiki/Upgrade_from_8_to_9#sd-boot-warning for more information.
+INFO: Check for dkms modules...
+WARN: dkms modules found, this might cause issues during upgrade.
+INFO: Check for legacy 'filter' or 'group' sections in /etc/pve/notifications.cfg...
+PASS: No legacy 'filter' or 'group' sections found!
+INFO: Check for legacy 'notification-policy' or 'notification-target' options in /etc/pve/jobs.cfg...
+PASS: No legacy 'notification-policy' or 'notification-target' options found!
+INFO: Check for LVM autoactivation settings on LVM and LVM-thin storages...
+SKIP: storage 'SSD1' (lvmthin) is disabled or inactive
+SKIP: storage 'SSD2' (lvmthin) is disabled or inactive
+NOTICE: storage 'nvme_1tb' has guest volumes with autoactivation enabled
+NOTICE: storage 'ssd_1' has guest volumes with autoactivation enabled
+NOTICE: storage 'ssd_2' has guest volumes with autoactivation enabled
+NOTICE: Starting with PVE 9, autoactivation will be disabled for new LVM/LVM-thin guest volumes. This system has some volumes that still have autoactivation enabled. All volumes with autoactivations reside on local storage, where this normally does not cause any issues.
+You can run the following command to disable autoactivation for existing LVM/LVM-thin guest volumes:
+
+	/usr/share/pve-manager/migrations/pve-lvm-disable-autoactivation
+
+INFO: Checking lvm config for thin_check_options...
+PASS: Check for correct thin_check_options passed
+INFO: Check space requirements for RRD migration...
+PASS: Enough free disk space for increased RRD metric granularity requirements, which is roughly 48.31 MiB.
+INFO: Checking for IPAM DB files that have not yet been migrated.
+PASS: No legacy IPAM DB found.
+PASS: No legacy MAC DB found.
+INFO: Checking if the legacy sysctl file '/etc/sysctl.conf' needs to be migrated to new '/etc/sysctl.d/' path.
+PASS: Legacy file '/etc/sysctl.conf' exists but does not contain any settings.
+INFO: Checking if matching CPU microcode package is installed.
+PASS: Found matching CPU microcode package 'amd64-microcode' installed.
+SKIP: No containers on node detected.
+
+= SUMMARY =
+
+TOTAL:    63
+PASSED:   42
+SKIPPED:  9
+WARNINGS: 3
+FAILURES: 3
+
+ATTENTION: Please check the output for detailed information!
+Try to solve the problems one at a time and then run this checklist tool again.
+```
