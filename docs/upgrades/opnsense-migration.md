@@ -150,7 +150,7 @@ collide:
    terraform-quasarlab `proxmox/opnsense-stage` (VM 254, OVMF like the FW4B,
    links down until the console shows .254 and DHCP off). The disk is the
    pre-seeded image from section 7 with `--nic vtnet --wan-index 1
-   --lan-index 0 --opt-count 0 --lan-ip 192.168.1.254 --hostname core-stage`.
+   --lan-index 0 --opt-count 1 --lan-ip 192.168.1.254 --hostname core-stage`.
    The hostname differs from `core` so that staging syslog never lands in
    Loki as `host="core.home.arpa"`, which would hide a silent pfSense from
    LogSourceSilent.
