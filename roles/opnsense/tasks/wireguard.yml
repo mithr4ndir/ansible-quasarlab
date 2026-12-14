@@ -22,6 +22,18 @@
   loop_control:
     label: "{{ item.name }}"
 
+# oxlorg.opnsense 26.1.11 against OPNsense 26.7.11: search_server now returns
+# its own (empty) allowed_ips field, which overwrites the module's
+# allowed_ips <- tunneladdress translation, so the module reports a change on
+# every run although the stored address is right. Compare here and call the
+# module only when something really differs. no_log: the row has the private key.
+- name: Read the WireGuard servers
+  oxlorg.opnsense.raw:
+    url: wireguard/server/search_server
+    action: get
+  register: opnsense_wg_servers
+  no_log: true
+
 - name: WireGuard server {{ opnsense_wireguard_server.name }}
   oxlorg.opnsense.wireguard_server:
     name: "{{ opnsense_wireguard_server.name }}"
@@ -31,6 +43,20 @@
     mtu: "{{ opnsense_wireguard_server.mtu }}"
     allowed_ips: ["{{ opnsense_wireguard_server.address }}"]
     peers: "{{ opnsense_wireguard_peers | map(attribute='name') | list }}"
+  vars:
+    opnsense_wg_row: >-
+      {{ opnsense_wg_servers.response.rows | default([])
+         | selectattr('name', 'equalto', opnsense_wireguard_server.name) | first | default({}) }}
+  when: >-
+    opnsense_wg_row | length == 0
+    or opnsense_wg_row.enabled != '1'
+    or opnsense_wg_row.privkey != opnsense_wireguard_private_key
+    or opnsense_wg_row.pubkey != opnsense_wireguard_server.public_key
+    or opnsense_wg_row.port | string != opnsense_wireguard_server.port | string
+    or opnsense_wg_row.mtu | string != opnsense_wireguard_server.mtu | string
+    or opnsense_wg_row.tunneladdress.split(',') | sort != [opnsense_wireguard_server.address]
+    or opnsense_wg_row['%peers'].split(',') | map('trim') | sort
+       != opnsense_wireguard_peers | map(attribute='name') | sort
   no_log: true
 
 - name: Enable WireGuard

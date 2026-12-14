@@ -11,6 +11,9 @@
     name: "{{ item.name }}"
     action: allow
     networks: "{{ item.networks }}"
+    # Optional in the module, required by OPNsense 26.7: without it the module
+    # stops with "Field 'description' must be set".
+    description: "{{ item.description | default(item.name) }}"
   loop: "{{ opnsense_unbound_acls }}"
   loop_control:
     label: "{{ item.name }}"

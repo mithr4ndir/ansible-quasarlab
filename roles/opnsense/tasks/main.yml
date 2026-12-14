@@ -33,6 +33,30 @@
       ssl_verify: "{{ opnsense_ssl_verify }}"
       ssl_ca_file: "{{ opnsense_ssl_ca_file if opnsense_ssl_verify else omit }}"
   block:
+    # The 26.7 release image ships lighttpd 1.4.85, which frames HTTP/1.1
+    # chunked responses over 64 KB wrongly (a 65528 byte chunk, no terminator).
+    # httpx then fails with "malformed chunk footer" on firmware/info and, once
+    # a few rules exist, on firewall/filter/get. lighttpd 1.4.85_1 in 26.7.11p1
+    # is fine (staging VM, 2026-12-14). A fresh install or a pre-seeded image
+    # is 26.7, so update first (bootstrap step B5).
+    - name: Read the firmware version
+      oxlorg.opnsense.raw:
+        url: core/firmware/status
+        action: get
+      register: opnsense_firmware
+      tags: [always]
+
+    - name: Assert the firmware is past the broken 26.7 release web server
+      ansible.builtin.assert:
+        that:
+          - opnsense_firmware.response.product.product_version | default('0') is version(opnsense_min_version, '>=')
+        fail_msg: >-
+          OPNsense {{ opnsense_firmware.response.product.product_version | default('unknown') }}
+          is older than {{ opnsense_min_version }}. Update it first (System,
+          Firmware, Updates), then run again.
+        quiet: true
+      tags: [always]
+
     - name: Gateways
       ansible.builtin.import_tasks: gateways.yml
       tags: [opnsense_gateways]
