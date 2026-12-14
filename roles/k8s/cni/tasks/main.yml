@@ -7,6 +7,9 @@
     dest: "/tmp/calico-{{ calico_version }}.yaml"
     checksum: "sha256:{{ calico_manifest_sha256 }}"
     mode: "0644"
+  # Download in --check too, so the apply task below has a file to read and
+  # check mode reports which objects would change instead of failing.
+  check_mode: false
   run_once: true
 
 # force: true makes every object a PUT (replace), so each one ends up exactly as

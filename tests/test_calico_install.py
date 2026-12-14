@@ -66,6 +66,12 @@ def test_download_is_the_versioned_manifest_with_its_checksum():
     assert "{{ calico_version }}" in args["dest"]
 
 
+def test_download_also_runs_in_check_mode():
+    # Without it, --check skips the download and the apply fails on a missing file.
+    task = [t for t in tasks() if "ansible.builtin.get_url" in t][0]
+    assert task.get("check_mode") is False
+
+
 def test_apply_replaces_objects_from_the_verified_file():
     args = one("kubernetes.core.k8s")
     assert args["src"] == one("ansible.builtin.get_url")["dest"]
