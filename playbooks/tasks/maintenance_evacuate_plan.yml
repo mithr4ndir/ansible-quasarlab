@@ -36,8 +36,12 @@
   check_mode: false
   become: true
 
+# --current 1: without it the API returns PENDING values. After a cpu type
+# change applied with automatic_reboot = false (terraform-quasarlab), the
+# config says x86-64-v3 while the running QEMU still has cpu host until its
+# next cold boot, and the planner would wrongly allow a cross-vendor live move.
 - name: Read the configs of the guests running on the host
-  ansible.builtin.command: "pvesh get /nodes/{{ mw_hosts[0] }}/qemu/{{ mw_evac_vmid }}/config --output-format json"
+  ansible.builtin.command: "pvesh get /nodes/{{ mw_hosts[0] }}/qemu/{{ mw_evac_vmid }}/config --current 1 --output-format json"
   delegate_to: "{{ mw_hosts[0] }}"
   loop: >-
     {{ mw_evac_resources.stdout | from_json | selectattr('type', 'equalto', 'qemu')

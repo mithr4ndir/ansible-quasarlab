@@ -512,3 +512,10 @@ def test_the_plan_only_reads_and_runs_in_check_mode():
     for t in reads:
         assert t["ansible.builtin.command"].startswith("pvesh get "), t["name"]
         assert t["check_mode"] is False and t["changed_when"] is False, t["name"]
+
+
+def test_the_plan_reads_the_running_config_not_the_pending_one():
+    # A pending cpu change (applied without a reboot) must not count until the
+    # VM has been cold booted onto it.
+    read = task(load("maintenance_evacuate_plan.yml"), "Read the configs of the guests running on the host")
+    assert "--current 1" in read["ansible.builtin.command"]
