@@ -30,15 +30,30 @@
   when: key_format_check.rc == 0
   become: true
 
-- name: Add the Kubernetes APT repository
-  ansible.builtin.apt_repository:
-    repo: >-
-      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
-      https://pkgs.k8s.io/core:/stable:/v{{ kube_pkg_short_version }}/deb/ /
-    filename: kubernetes
-    state: present
-    update_cache: true
+# The whole file, not ansible.builtin.apt_repository: that module adds a line
+# per channel and never removes the old one, so the 1.33 to 1.35 pin on
+# 2026-12-14 left both channels in kubernetes.list. Owning the file means a
+# channel change replaces the old line. kubectl and kube_pkg write the same
+# file the same way.
+- name: Point the Kubernetes APT repository at the pinned channel only
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    content: |
+      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ kube_pkg_short_version }}/deb/ /
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
   register: repo_added
+
+# Not a handler: the lists must be fresh for the very next task, and a
+# flush_handlers here would also flush other roles' pending handlers (k8s_init
+# runs containerd before this).
+- name: Refresh the apt lists after a channel change  # noqa: no-handler
+  ansible.builtin.apt:
+    update_cache: true
+  become: true
+  when: repo_added is changed
 
 - name: Install kubelet, kubeadm
   ansible.builtin.apt:

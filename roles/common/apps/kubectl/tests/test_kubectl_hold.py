@@ -75,7 +75,7 @@ class PinnedVersionTests(unittest.TestCase):
     def test_no_unpinned_state_anywhere_in_the_role(self) -> None:
         for task in walk(load_tasks()):
             apt = task.get("ansible.builtin.apt")
-            if apt:
+            if apt and "name" in apt:
                 self.assertNotEqual(apt.get("state"), "latest", task["name"])
                 for name in apt["name"]:
                     self.assertIn("={{ kube_version }}", name, task["name"])
@@ -92,7 +92,8 @@ class HoldHandlingTests(unittest.TestCase):
             (i, t) for i, t in enumerate(cls.tasks) if "block" in t)
 
     def test_install_allows_changing_the_hold_for_kubectl_only(self) -> None:
-        installs = [t for t in walk(self.tasks) if "ansible.builtin.apt" in t]
+        installs = [t for t in walk(self.tasks)
+                    if "name" in t.get("ansible.builtin.apt", {})]
         self.assertEqual(len(installs), 1)
         apt = installs[0]["ansible.builtin.apt"]
         self.assertEqual(apt["name"], ["kubectl={{ kube_version }}"])
@@ -196,3 +197,89 @@ class GuardScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+KUBE_PKG = REPO / "roles" / "k8s" / "kube_pkg" / "tasks" / "main.yml"
+
+
+def render(expr: str, variables: dict):
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar
+
+    return Templar(loader=DataLoader(), variables=variables).template(expr)
+
+
+class SingleChannelTests(unittest.TestCase):
+    """kubernetes.list holds exactly one channel.
+
+    ansible.builtin.apt_repository adds a line per channel and never removes
+    the old one: the 1.33 to 1.35 pin on 2026-12-14 left both v1.33 and v1.35
+    in /etc/apt/sources.list.d/kubernetes.list on command-center1.
+    """
+
+    def repo_task(self, path: Path, var: str) -> dict:
+        tasks = yaml.safe_load(path.read_text())
+        self.assertFalse([t for t in walk(tasks) if "ansible.builtin.apt_repository" in t])
+        writes = [t for t in walk(tasks) if t.get("ansible.builtin.copy", {}).get("dest")
+                  == "/etc/apt/sources.list.d/kubernetes.list"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["register"], "repo_added")
+        refresh = [t for t in walk(tasks) if t.get("ansible.builtin.apt", {}).get("update_cache")]
+        self.assertEqual(len(refresh), 1)
+        self.assertEqual(refresh[0]["when"], "repo_added is changed")
+        return writes[0]["ansible.builtin.copy"]
+
+    def test_both_roles_write_the_whole_file_with_one_channel(self) -> None:
+        for path, var in ((TASKS, "kubectl_short_version"), (KUBE_PKG, "kube_pkg_short_version")):
+            with self.subTest(path=str(path.relative_to(REPO))):
+                copy = self.repo_task(path, var)
+                content = render(copy["content"], {var: "1.35"})
+                self.assertEqual(content.splitlines(), [
+                    "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] "
+                    "https://pkgs.k8s.io/core:/stable:/v1.35/deb/ /"
+                ])
+                self.assertEqual(copy["mode"], "0644")
+
+    def test_both_roles_write_identical_content(self) -> None:
+        a = render(self.repo_task(TASKS, "kubectl_short_version")["content"],
+                   {"kubectl_short_version": "1.35"})
+        b = render(self.repo_task(KUBE_PKG, "kube_pkg_short_version")["content"],
+                   {"kube_pkg_short_version": "1.35"})
+        self.assertEqual(a, b)
+
+
+class CheckModeChannelChangeTests(unittest.TestCase):
+    """Under --check a channel change is reported, not applied, so apt cannot
+    see the new version: the guard failed with "Version 1.35.12-1.1 for kubectl
+    was not found" on 2026-12-14. The guard and the install skip only then."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tasks = load_tasks()
+        cls.guard = next(t for t in tasks if "apt-get --simulate" in t.get("ansible.builtin.shell", ""))
+        cls.note = next(t for t in tasks if "ansible.builtin.debug" in t)
+        block = next(t for t in tasks if "block" in t)
+        cls.install = next(t for t in block["block"] if "name" in t.get("ansible.builtin.apt", {}))
+
+    def runs(self, task: dict, check: bool, changed: bool) -> bool:
+        variables = {"ansible_check_mode": check, "repo_added": {"changed": changed}}
+        return render("{{ %s }}" % task["when"], variables) is True
+
+    def test_guard_and_install_skip_only_in_check_mode_with_a_channel_change(self) -> None:
+        for task in (self.guard, self.install):
+            with self.subTest(task=task["name"]):
+                self.assertFalse(self.runs(task, check=True, changed=True))
+                self.assertTrue(self.runs(task, check=True, changed=False))
+                self.assertTrue(self.runs(task, check=False, changed=True))
+                self.assertTrue(self.runs(task, check=False, changed=False))
+
+    def test_note_shows_only_when_they_skip(self) -> None:
+        self.assertTrue(self.runs(self.note, check=True, changed=True))
+        for check, changed in ((True, False), (False, True), (False, False)):
+            self.assertFalse(self.runs(self.note, check=check, changed=changed))
+
+    def test_hold_still_runs_in_every_case(self) -> None:
+        block = next(t for t in load_tasks() if "block" in t)
+        self.assertNotIn("when", block)
+        for task in block["always"]:
+            self.assertNotIn("when", task)
