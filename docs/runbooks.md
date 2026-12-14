@@ -830,3 +830,72 @@ Per the decommissioning and maintenance rules, confirm after any node reboot:
 - `vector.service` is active on every K8s node (it does not always survive a
   Loki outage during boot; it exhausts its systemd restart budget and gives
   up, needing `systemctl reset-failed vector && systemctl start vector`)
+
+## pfSense remote syslog
+
+pfSense (core.home.arpa, 192.168.1.1) is not managed by this repo. It sends
+syslog over **UDP** to the Vector aggregator at 192.168.1.232:5514 (its
+built-in syslogd has no TCP mode). Loki raises `LogSourceSilent`
+(`log_source="pfsense"`) after about an hour without a line from
+`host="core.home.arpa"`.
+
+### Two failure modes, two guards
+
+| Failure | What happens | Guard |
+|---|---|---|
+| syslogd **drops the target** | When the aggregator has no endpoint, pfSense gets ICMP port unreachable and syslogd logs `sendto: Connection refused`. FreeBSD syslogd then marks that remote target unused (`F_UNUSED` in `fprintlog_write`) for the life of the process. The process keeps running and keeps writing local logs, but sends nothing until restarted. Seen 2026-11-14 to 2026-12-13. | `pfsense-syslog-heal.timer` on command-center1 (below) |
+| syslogd **dies** | No process at all, local `/var/log/system.log` stops too. Seen 2026-12-14 01:01Z, during the k8s outage for the TrueNAS window. | pfSense Service Watchdog package, checks every minute |
+
+Service Watchdog only checks that the process exists, so it cannot see the
+first mode. The heal timer covers both (a restart revives a dead syslogd too),
+but only after the alert fires, so the watchdog is the fast path for a crash.
+
+### Service Watchdog (manual, on pfSense)
+
+Installed 2026-12-14, package `pfSense-pkg-Service_Watchdog` 1.8.7_4, watching
+`syslogd` only. To rebuild after a pfSense reinstall:
+
+1. System > Package Manager > Available Packages, install **Service_Watchdog**.
+   Or through the REST API: `POST /api/v2/system/package` with
+   `{"name":"pfSense-pkg-Service_Watchdog"}`.
+2. Services > Service Watchdog, add **syslogd: System Logger Daemon**. Leave
+   notifications off (Discord alerting goes through Prometheus).
+3. Check `/etc/crontab` has `*/1 * * * * root /usr/local/pkg/servicewatchdog_cron.php`.
+4. Test: `kill -9 $(cat /var/run/syslog.pid)`, wait up to a minute, then
+   `pgrep -lf /usr/sbin/syslogd` shows a new process and
+   `logger -t test hello` reaches Loki (`{host="core.home.arpa"} |= "hello"`).
+   Measured 2026-12-14: restarted 56 s after the kill.
+
+The setting lives in config.xml (`installedpackages/servicewatchdog`), so a
+config.xml restore brings it back once the package is installed.
+
+### pfsense-syslog-heal (this repo)
+
+`roles/cmd_center/tasks/pfsense_syslog_heal.yml`, enabled on command-center1
+only. Every 5 minutes it asks Alertmanager (192.168.1.233:9093) for an
+active, unsilenced `LogSourceSilent{log_source="pfsense"}`. If one is firing,
+it restarts syslogd through the pfSense REST API (`status/service`, action
+`restart`), then waits a 30 minute cooldown before it will restart again. The
+API key comes from the secret cache (`pfsense_api_key`) without a 1Password
+token, so it costs no quota; TLS is checked against the pinned
+webConfigurator certificate.
+
+- Deploy: `scripts/run-cmd-center.sh --tags pfsense_syslog_heal` (the
+  cmd_center role is operator-run, so a merge deploys nothing).
+- Logs: `journalctl -t pfsense-syslog-heal`, and
+  `systemctl status pfsense-syslog-heal.service` for the last run.
+- Off switch: silence the pfSense `LogSourceSilent` alert; the script only
+  acts on unsilenced alerts. To remove it, set
+  `cmd_center_pfsense_syslog_heal_enabled: false` and disable the timer.
+- The pinned certificate (`roles/monitoring/node_exporter/files/pfsense-webconfigurator.pem`)
+  **expires 2027-01-17**. When pfSense renews it, replace that file; until
+  then both this check and the pfSense version reader fail TLS.
+- Retire both guards with the OPNsense migration
+  (`docs/upgrades/opnsense-migration.md`): OPNsense sends over TCP with
+  syslog-ng, which reconnects by itself.
+
+### Restarting by hand
+
+Status > Services, restart **syslogd**, or REST API `POST /api/v2/status/service`
+with `{"id":<syslogd id from GET status/services>,"action":"restart"}`. Saving
+Status > System Logs > Settings also restarts it.

@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Check every few minutes whether pfSense syslogd needs a restart
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec={{ cmd_center_pfsense_syslog_heal_interval }}
+AccuracySec=30s
+Unit=pfsense-syslog-heal.service
+
+[Install]
+WantedBy=timers.target

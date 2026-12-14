@@ -1,0 +1,85 @@
+{
+ "code": 200,
+ "status": "ok",
+ "response_id": "SUCCESS",
+ "message": "",
+ "data": [
+  {
+   "id": 0,
+   "name": "pfb_dnsbl",
+   "description": "pfBlockerNG DNSBL service",
+   "enabled": false,
+   "status": false
+  },
+  {
+   "id": 1,
+   "name": "pfb_filter",
+   "description": "pfBlockerNG firewall filter service",
+   "enabled": false,
+   "status": false
+  },
+  {
+   "id": 2,
+   "name": "wireguard",
+   "description": "WireGuard",
+   "enabled": false,
+   "status": false
+  },
+  {
+   "id": 3,
+   "name": "unbound",
+   "description": "DNS Resolver",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 4,
+   "name": "ntpd",
+   "description": "NTP clock sync",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 5,
+   "name": "syslogd",
+   "description": "System Logger Daemon",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 6,
+   "name": "dhcpd",
+   "description": "ISC DHCP Server",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 7,
+   "name": "dpinger",
+   "description": "Gateway Monitoring Daemon",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 8,
+   "name": "miniupnpd",
+   "description": "UPnP IGD & PCP Service",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 9,
+   "name": "sshd",
+   "description": "Secure Shell Daemon",
+   "enabled": true,
+   "status": true
+  },
+  {
+   "id": 10,
+   "name": "openvpn",
+   "description": "OpenVPN server: ",
+   "enabled": true,
+   "status": true
+  }
+ ]
+}

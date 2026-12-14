@@ -43,3 +43,8 @@
   ansible.builtin.systemd:
     name: agent-cmd-audit.timer
     state: restarted
+
+- name: Restart pfsense-syslog-heal timer
+  ansible.builtin.systemd:
+    name: pfsense-syslog-heal.timer
+    state: restarted

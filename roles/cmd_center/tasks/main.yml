@@ -62,6 +62,10 @@
   ansible.builtin.import_tasks: cmd_audit.yml
   when: cmd_center_cmd_audit_enabled | bool
 
+- name: Restart pfSense syslogd when Loki reports it silent
+  ansible.builtin.import_tasks: pfsense_syslog_heal.yml
+  when: cmd_center_pfsense_syslog_heal_enabled | bool
+
 - name: Memory write-back timer
   ansible.builtin.import_tasks: memory_sync.yml
 
