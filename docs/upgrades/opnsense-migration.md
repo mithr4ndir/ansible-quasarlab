@@ -146,9 +146,14 @@ collide:
 1. VM `opnsense-stage` on pve: 2 vCPU, 2 GB, 16 GB disk, OPNsense 26.7 DVD
    image. vNIC 1 (vtnet0, "LAN") on vmbr0 with LAN address **192.168.1.254/24,
    DHCP server disabled**. vNIC 2 (vtnet1, "WAN") on vmbr0 as a DHCP client
-   (double NAT through pfSense, fine for testing). A Terraform PR in
-   terraform-quasarlab is the IaC path (`proxmox/opnsense-stage`), the operator
-   creates it; until then `qm create` by hand is acceptable for a throwaway VM.
+   (double NAT through pfSense, fine for testing). Terraform:
+   terraform-quasarlab `proxmox/opnsense-stage` (VM 254, OVMF like the FW4B,
+   links down until the console shows .254 and DHCP off). The disk is the
+   pre-seeded image from section 7 with `--nic vtnet --wan-index 1
+   --lan-index 0 --opt-count 0 --lan-ip 192.168.1.254 --hostname core-stage`.
+   The hostname differs from `core` so that staging syslog never lands in
+   Loki as `host="core.home.arpa"`, which would hide a silent pfSense from
+   LogSourceSilent.
 2. Bootstrap it as in section 6 (B1 to B7), with 192.168.1.254 in place of
    192.168.1.1 and the DHCP range left disabled: `-e opnsense_api_host=192.168.1.254`
    and set the Dnsmasq range task to disabled by running with
@@ -343,20 +348,152 @@ disk. All three need hands or a KVM.
 | Installer writes to the pfSense disk | low with care | no fast rollback | check disk model at B1 | no |
 | Box fails to boot either disk | very low | total | spare USB installer; restore W2 backup | no |
 
-What cannot be recovered without hands on the box or a KVM: anything before
-OPNsense has a working LAN and WAN (install, interface assignment, first
-boot), a wrong disk choice, a hang, firmware boot-order surprises.
+What cannot be recovered without hands on the box or a KVM: a wrong disk
+choice, a hang, firmware boot-order surprises. With the pre-seeded image
+(below), install, interface assignment and first boot no longer need a
+console. They did before.
+
+### Pre-seeded image: rehearsed 2026-12-14
+
+Question: can an OPNsense image with a pre-seeded `conf/config.xml`, written
+raw to a blank UEFI disk, boot to a working LAN, WAN and API with **no console
+interaction**? That is what makes a remote one-shot cut-over possible, because
+install, interface assignment and first boot are exactly the steps that
+otherwise need hands or a KVM.
+
+**Verdict: yes, on OVMF.** Proven twice, with zero keystrokes on the console
+and a blank UEFI NVRAM, the state of a new machine:
+
+| Run | Firmware, NICs | Power-on to API 200 (TLS verified, pre-seeded key) | WAN | Other checks |
+|---|---|---|---|---|
+| local qemu, isolated (slirp only) | OVMF, 4 x Intel 82576 (`igb`), the FW4B driver | 47 s | DHCP lease | LAN igb1 up; XFINITY igb2, OPT2 igb3 disabled; Dnsmasq off |
+| same image on a blank **32 GB** disk | as above | 48 s | lease | only "secondary GPT header is not in the last LBA" (`gpart recover`) |
+| pve VM 250 `opnsense-ddtest` (terraform-quasarlab `proxmox/opnsense-stage`) | OVMF q35, Secure Boot keys not enrolled, 4 x virtio | **27 s** (image write before it: 52 s) | 192.168.1.212 from pfSense, 27 s | ping 1.1.1.1, DNS, pkg repo OK; nothing listens on 67/547; on-disk sha256 = image sha256 |
+
+Image flavours, OPNsense 26.7 (all four are in the official checksum list):
+
+| Flavour | UEFI on OVMF | Use |
+|---|---|---|
+| nano (`.img`, preinstalled UFS) | **no**: MBR with a dedicated BSD label, no EFI system partition; OVMF drops to the UEFI shell | BIOS/CSM boxes only. Not for the FW4B, which boots UEFI. |
+| serial (`.img`, installer, serial console) | yes | used here: its installer writes "ZFS GPT/UEFI Hybrid" |
+| vga (`.img`, installer, VGA console) | not tested; same installer and loader as serial | same as serial, VGA console |
+| dvd (`.iso`) | not tested | installer from optical/virtual media |
+
+The image that gets written is **not** an official image. It is a disk that
+the official installer produced, never booted, with our config.xml injected.
+The installer's layout on 16 GB: EFI 260 MB, freebsd-boot 512 KB, swap 8 GB,
+ZFS 7.7 GB. It boots through the fallback path `\EFI\BOOT\BOOTX64.EFI`, so the
+firmware needs no boot entry for it.
+
+#### Procedure (exactly as rehearsed)
+
+Tooling: `scripts/opnsense-preseed/mkconfig.py` (tests:
+`tests/test_opnsense_preseed.py`). Everything else is stock FreeBSD and qemu.
+Throwaway VMs use 192.168.1.250 to .253, the staging VM .254, and never a DHCP
+server.
+
+1. **Download and verify** `OPNsense-26.7-serial-amd64.img.bz2`,
+   `OPNsense-26.7-checksums-amd64.sha256`, `.sha256.sig` and `OPNsense-26.7.pub`
+   from `https://pkg.opnsense.org/releases/26.7/`.
+   `sha256sum -c` against the checksum file (serial: `259b4416...7e32`), then
+   `openssl base64 -d -in *.sig -out sig.bin; openssl dgst -sha256 -verify OPNsense-26.7.pub -signature sig.bin OPNsense-26.7-checksums-amd64.sha256`
+   prints `Verified OK`. The key comes from the same server. Cross-check its
+   fingerprint against the OPNsense release announcement before the real window.
+   Also downloaded and verified on pve in `isos:/template/iso/opnsense-26.7/`.
+2. **Build the golden disk** in a UEFI VM with no network: the serial image as
+   disk 1 (read-only), a blank 16 GB raw disk as disk 2.
+   - Log in as `installer` / `opnsense`, keep the default keymap, then choose
+     Install (ZFS), Proceed anyway (the RAM warning below 3 GB is harmless), stripe.
+   - Select the disk with SPACE. At "Last Chance" press **`y`**: Enter means NO.
+   - Complete Install. Power off before the target ever boots.
+   - Keep this file untouched and work on copies. Booting a copy in place
+     changes it: one test image had to be rebuilt because of exactly that.
+3. **Generate the config.** The base is `/conf/config.xml` of an installed
+   26.7. For the box:
+   `mkconfig.py --base default-config.xml --secrets DIR --nic igb --lan-ip 192.168.1.1 --console video --out config.xml`
+   For the pve VM: `--nic vtnet --lan-ip 192.168.1.250`.
+   - What it writes: WAN on igb0 (DHCP, block private and bogons), LAN on igb1,
+     XFINITY on igb2 and OPT2 on igb3 assigned but disabled. Dnsmasq DHCP and RA
+     off. No IPv6 on LAN. A root bcrypt password and an ssh key, sshd on LAN with
+     keys only. A root API key. The web cert, signed by our CA (the CA key is not
+     included). No first-login wizard.
+   - For the real window, inject the config exported from the staging VM instead
+     (section 4 step 5), with `<if>` renamed to the igb names and the LAN set to
+     .1. Then the box comes up already converged.
+4. **Inject offline**, so the golden disk never boots. Boot the live serial
+   image with a copy of the golden disk and a small FAT disk holding
+   config.xml. Log in as root, choose 8 (shell), run `exec /bin/sh`, then:
+   ```
+   zpool import -f -N -R /tmp/z zroot      # -f: the installer leaves the pool marked in use
+   zfs mount zroot/ROOT/default
+   mount_msdosfs /dev/vtbd2 /tmp/x
+   cp /tmp/x/config.xml /tmp/z/conf/config.xml
+   chown wwwonly:wheel /tmp/z/conf/config.xml; chmod 640 /tmp/z/conf/config.xml
+   sha256 -q /tmp/z/conf/config.xml        # compare with the generated file
+   umount /tmp/x; zfs umount zroot/ROOT/default; zpool export zroot
+   ```
+   Send one short command per line: over a serial console, long lines get
+   truncated. This took 2 min 10 s, scripted.
+5. **Write raw**:
+   `zstd -c image.raw | ssh <host> 'zstd -dc | dd of=<blank disk> bs=4M conv=sparse,fsync'`.
+   `conv=sparse` is correct only on a blank target: use `blkdiscard -f` first,
+   or drop `sparse`. Then compare sha256 over the first 16 GiB of the device
+   with the image's sha256.
+6. **Power on.** Nothing else is needed. On a larger disk run
+   `gpart recover <disk>` once afterwards.
+
+#### Gotchas found
+
+- **API key format.** `apikeys` must be `key|crypt($6$)`, exactly two fields.
+  `ApiKeyField::get()` matches only lines with two fields, although `add()`
+  writes four. A four-field pre-seed boots fine and every API call answers 401.
+- **NIC names must be right.** The same igb image booted on virtio NICs did
+  not stop at a prompt. It silently remapped to the factory default, LAN on
+  vtnet0 (the first NIC, cabled as WAN here) and WAN on vtnet1, and it turned
+  on WAN DHCPv6. On the box that would put LAN 192.168.1.1 on the ISP cable.
+  The FW4B uses the same FreeBSD igb driver as pfSense, so the names match
+  pfSense's (igb0 WAN, igb1 LAN) as long as the config says igb.
+- **A stock 26.7 config is dangerous on the LAN.** It serves DHCP from
+  Dnsmasq (.100 to .199) and router advertisements, on 192.168.1.1. Every
+  staging and throwaway VM is created with its links down (Terraform
+  `links_up = false`). The serial console is checked before the links come up.
+- **nano will not boot UEFI**: see the table above.
+
+#### What this does and does not settle
+
+Settled: the image path needs no console for install, interface assignment
+or first boot, and it comes up with LAN, WAN, API and ssh.
+
+Still unproven on the real box:
+- the Protectli AMI firmware booting a second disk by the fallback path, or by
+  a `BootNext` entry;
+- writing the image to the second SSD from pfSense itself (`fetch` plus `dd`
+  to `ada1`; `efibootmgr -c -l ada1p1:/EFI/BOOT/BOOTX64.EFI -L OPNsense`, then
+  `efibootmgr -n -b <new>`);
+- the timed revert living inside the image, so that it is armed before anyone
+  can log in.
+
+Each of these can be rehearsed on a two-disk OVMF VM first.
 
 ### Recommendation
 
-On site, as planned. A remote cut-over is acceptable only when all of these
-hold: (1) a KVM over IP is attached to the FW4B and reachable over a cellular
-path that does not use the router, tested by unplugging the WAN; (2) OPNsense
-is installed on a second disk with pfSense untouched on the first, and the
-BootNext plus `at` revert above has been rehearsed once; (3) the staged config
-has converged twice with `changed=0`; (4) someone at home can power-cycle the
-box if the KVM fails. Without all four, a remote attempt risks a lab with no
-way back in until someone is on site.
+On site is still the plan. The pre-seeded image changes what a remote
+cut-over needs. Install, interface assignment and first boot no longer need a
+console (rehearsed above), so a KVM is a safety net rather than a requirement.
+A remote cut-over is acceptable only when all of these hold:
+
+1. The second SSD is fitted, with pfSense untouched on the first. This is one
+   visit, any time before.
+2. The pre-seeded image (the converged staging config, igb names, LAN .1) is
+   written to the second SSD from pfSense and verified by sha256.
+3. The `BootNext` one-shot plus timed revert has been rehearsed on a two-disk
+   OVMF VM, and once on the box: a power cycle must return to pfSense.
+4. The staged config has converged twice with `changed=0`.
+5. Someone at home can power-cycle the box, or a KVM over IP on a cellular
+   path is attached, for the failures the revert cannot catch: a hang before
+   the revert is armed, or the firmware ignoring `BootNext`.
+
+Without all five, stay on site.
 
 ## 8. After the window
 
