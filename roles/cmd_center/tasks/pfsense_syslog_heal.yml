@@ -68,6 +68,30 @@
   tags:
     - pfsense_syslog_heal
 
+# Under --check the template tasks above write nothing, so on a host that
+# has never had the units the systemd module fails with "Could not find the
+# requested service" (it does so in check mode too). stat runs under --check,
+# and the enable, plus the restart handler in handlers/main.yml, are skipped
+# only in that one case. check_mode: false on the template tasks would be
+# wrong: they would write during a dry run.
+- name: Check whether the pfsense-syslog-heal timer unit is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/pfsense-syslog-heal.timer
+  register: cmd_center_pfsense_syslog_heal_timer_unit
+  tags:
+    - pfsense_syslog_heal
+
+- name: Note that check mode cannot enable a timer it has not written
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: pfsense-syslog-heal.timer is not installed yet, so enabling
+      it is skipped. A real run writes the units first and then enables it.
+  when:
+    - ansible_check_mode
+    - not cmd_center_pfsense_syslog_heal_timer_unit.stat.exists
+  tags:
+    - pfsense_syslog_heal
+
 # daemon_reload here as well as in the handler: on the first run the timer is
 # enabled before handlers fire, and systemd would not know the new unit yet.
 - name: Enable and start pfsense-syslog-heal timer
@@ -76,5 +100,6 @@
     enabled: true
     state: started
     daemon_reload: true
+  when: not (ansible_check_mode and not cmd_center_pfsense_syslog_heal_timer_unit.stat.exists)
   tags:
     - pfsense_syslog_heal
