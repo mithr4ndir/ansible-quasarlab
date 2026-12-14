@@ -1,3 +1,10 @@
+# The apt channel follows kube_version (group_vars/all/main.yml), the same way
+# roles/common/apps/kubectl derives it. Both roles write the same repo file, so
+# a hardcoded channel here would fight the kubectl role on every k8s_init run.
+- name: Set short version for URL
+  ansible.builtin.set_fact:
+    kube_pkg_short_version: "{{ kube_version.split('.')[0] }}.{{ kube_version.split('.')[1] }}"
+
 - name: Ensure /etc/apt/keyrings exists
   ansible.builtin.file:
     path: /etc/apt/keyrings
@@ -6,7 +13,7 @@
 
 - name: Download Kubernetes APT signing key
   ansible.builtin.get_url:
-    url: https://pkgs.k8s.io/core:/stable:/v1.33/deb/Release.key
+    url: https://pkgs.k8s.io/core:/stable:/v{{ kube_pkg_short_version }}/deb/Release.key
     dest: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
     mode: '0644'
 
@@ -27,7 +34,7 @@
   ansible.builtin.apt_repository:
     repo: >-
       deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg]
-      https://pkgs.k8s.io/core:/stable:/v1.33/deb/ /
+      https://pkgs.k8s.io/core:/stable:/v{{ kube_pkg_short_version }}/deb/ /
     filename: kubernetes
     state: present
     update_cache: true
