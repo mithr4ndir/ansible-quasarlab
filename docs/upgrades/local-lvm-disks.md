@@ -59,19 +59,19 @@ Running VMs, root disks. "used" is the zvol's referenced bytes; snapshots are on
 | pve | 107 musicbot | scsi0 | 32.0G | 3.9G | SSD1 |
 | pve | 110 k8cluster1 | scsi0 | 150.0G | 30.5G | SSD1 (its etcd disk is already there) |
 | pve | 112 nginx1 | scsi0 | 53.5G | 1.9G | SSD1 |
-| pve | 115 jellyfin | scsi0 | 53.5G | 6.6G | SSD3 (or SSD1) |
 | pve | 119 postgresql | scsi0 | 53.5G | 2.1G | SSD3 (or SSD1) |
 | pve | 121 llm1 | scsi0 | 64.0G | 10.4G | SSD1 (data disk stays on SSD2) |
-| pve | **total** | | **513.5G** | **63.5G** | |
+| pve | **total** | | **460.0G** | **56.9G** | |
 | pve2 | 109 k8cluster2 | scsi0 | 150.0G | 56.9G | ssd_1 (with its etcd disk) |
 | pve2 | 111 k8cluster3 | scsi0 | 150.0G | 56.4G | ssd_2 (with its etcd disk) |
 | pve2 | 113 nginx2 | scsi0 | 53.5G | 2.0G | ssd_1 |
 | pve2 | 116 wazuh | scsi0 | 103.5G | 30.1G | ssd_2 |
 | pve2 | 118 authentik | scsi0 | 53.5G | 4.1G | ssd_1 |
-| pve2 | **total** | | **510.5G** | **149.5G** | |
+| pve2 | 115 jellyfin (HA moved it here on 2026-12-14) | scsi0 | 53.5G | 6.6G | ssd_1 |
+| pve2 | **total** | | **564.0G** | **156.1G** | |
 
-Worst case, a thin target fills to the provisioned size. pve: 513.5G into SSD1's 897.8G
-leaves 384G. pve2: ssd_1 gets 257G of 905.7G and ssd_2 253.5G of 909.2G. Both fit even
+Worst case, a thin target fills to the provisioned size. pve: 460G into SSD1's 897.8G
+leaves 438G. pve2: ssd_1 gets 310.5G of 905.7G and ssd_2 253.5G of 909.2G. Both fit even
 at full size. SSD2 on pve stays the PBS and llm-data disk and takes no VM root, so a
 backup and the disk it protects never share one SSD.
 
@@ -114,14 +114,14 @@ Also on truenas-iscsi:
    After the move, it can only be rolled back to 10:00 UTC. Either accept that, or add a
    second vzdump job for those three every 6 hours (PBS dedup keeps it cheap) and raise
    keep-hourly to match. Lands in Ansible `roles/pve` and `roles/pbs`, by PR.
-3. **jellyfin out of HA first** (section 6.2). Otherwise a pve failure makes HA try to
+3. **jellyfin out of HA first** (section 6.2). Otherwise a node failure makes HA try to
    recover vm:115 on pve2 with a disk that is not there.
 4. **Optional, recommended: turn pve's empty sdc into SSD3.** It holds the `isos` dir
    storage with 56K on it and nothing references it. OPERATOR: `pvesm remove isos`,
    unmount, `wipefs -a /dev/sdc`,
    `pvcreate /dev/sdc && vgcreate SSD3 /dev/sdc && lvcreate -l 100%FREE --thinpool SSD3 SSD3`,
    `pvesm add lvmthin SSD3 --vgname SSD3 --thinpool SSD3 --content images,rootdir --nodes pve`.
-   This spreads pve's VMs over two SSDs (databases and jellyfin on SSD3), so one SSD
+   This spreads pve's VMs over two SSDs (databases on SSD3), so one SSD
    failure does not take every pve guest. Without it, use SSD1 for all of pve.
 
 Also check before starting: no maintenance window or backup is due in the next 3 hours
@@ -165,9 +165,8 @@ service up, `dmesg` clean), then `fstrim -av`. Stop on the first surprise.
 2. **Canary, running, low stakes:** 107 musicbot to SSD1. Time it: it calibrates the
    estimate above.
 3. **Standalone on pve:** 100 npm (external access: do it off-peak), 112 nginx1 only
-   after step 5 below, 121 llm1 root, 104 timescaleDB, 119 postgresql, 115 jellyfin
-   (after condition 3).
-4. **Standalone on pve2:** 118 authentik, 116 wazuh (its indexer is write-heavy: expect
+   after step 5 below, 121 llm1 root, 104 timescaleDB, 119 postgresql.
+4. **Standalone on pve2:** 118 authentik, 115 jellyfin (after condition 3), 116 wazuh (its indexer is write-heavy: expect
    the mirror to take longer than the size suggests).
 5. **Load balancers, one at a time:** nginx2 (113) to ssd_1, check that the VIP and
    HAProxy are healthy on both (the `lb` gates in `playbooks/tasks/maintenance_gates_lb.yml`
@@ -277,7 +276,7 @@ Rollback until step 2: every old zvol is still attached as `unusedN`. After step
 | lost | replaced by |
 |---|---|
 | Shared storage: fast live migration, any VM can run on either node | `qm migrate --online --with-local-disks` still works, as a disk copy (minutes, not seconds); the maintenance window evacuation already does it |
-| HA recovery of jellyfin (vm:115) after a node failure | nothing; HA removed (6.2). A failed pve means jellyfin is down until pve is back or it is restored from PBS on pve2 |
+| HA recovery of jellyfin (vm:115) after a node failure | nothing; HA removed (6.2). A failed host means jellyfin is down until that host is back or it is restored from PBS on the other |
 | Hourly ZFS snapshots, 1 week | PBS daily, 12 days of history plus weekly and monthly, verified, copied to pbs2 hourly; optional 6-hourly job for databases (condition 2) |
 | 2-way mirror under every VM disk | one SSD per VM. SMART healthy, low wear, no Inland. A failed SSD loses the VMs on it until restored from PBS on the other host; with SSD3, pve's guests are split over two SSDs |
 | The plugin and the NAS in every VM's boot path | gone; that is the point |
