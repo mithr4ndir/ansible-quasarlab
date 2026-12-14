@@ -4,7 +4,7 @@ Takes one etcd snapshot a day on each control-plane node, encrypts it and stores
 it on the NAS. Applied by `playbooks/vm_baseline.yml`, which
 `ansible-proxmox.timer` runs hourly.
 
-**The role installs nothing until `etcd_snapshot_recipient_cert` is set.**
+**The role installs nothing until `k8s_etcd_snapshot_recipient_cert` is set.**
 
 ## What a run does
 
@@ -39,7 +39,7 @@ openssl req -x509 -newkey rsa:4096 -nodes -days 36500 -subj "/CN=etcd-snapshot" 
    file. Without it every snapshot is unreadable. Keep a copy somewhere that does
    not need the cluster.
 2. Put the contents of `etcd-snapshot.crt` in `group_vars/k8s.yml` as
-   `etcd_snapshot_recipient_cert: |`. It is public.
+   `k8s_etcd_snapshot_recipient_cert: |`. It is public.
 3. After the next hourly run, start `etcd-snapshot.service` on one node and check
    that a file appears and decrypts.
 

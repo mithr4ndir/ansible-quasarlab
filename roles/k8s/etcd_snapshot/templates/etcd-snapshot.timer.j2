@@ -4,7 +4,7 @@ Description=Daily etcd snapshot
 
 [Timer]
 # Staggered by position in the k8s group, so two nodes never run together.
-OnCalendar=*-*-* {{ '%02d' | format((etcd_snapshot_first_hour + (groups['k8s'] | sort).index(inventory_hostname)) % 24) }}:{{ '%02d' | format(etcd_snapshot_minute) }}:00 UTC
+OnCalendar=*-*-* {{ '%02d' | format((k8s_etcd_snapshot_first_hour + (groups['k8s'] | sort).index(inventory_hostname)) % 24) }}:{{ '%02d' | format(k8s_etcd_snapshot_minute) }}:00 UTC
 AccuracySec=1min
 # A catch-up run at boot would start on every node at once after a lab outage,
 # before etcd has recovered. The other members cover a missed slot.
