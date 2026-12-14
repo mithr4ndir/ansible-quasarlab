@@ -1,0 +1,23 @@
+--- a/FreeNAS.pm
++++ b/FreeNAS.pm
+@@ -20,7 +20,7 @@
+ my $freenas_global_config = undef;         # Pointer to entry in $freenas_global_config_list
+ my $dev_prefix = "";
+ my $product_name = undef;
+-my $apiping = '/api/v1.0/system/version/'; # Initial API method for setup
++my $apiping = '/api/v2.0/system/version'; # Initial API method for setup
+ my $runawayprevent = 0;                    # Recursion prevention variable
+ 
+ # FreeNAS API definitions
+@@ -417,6 +417,11 @@
+             $product_name = $1;
+             $truenas_version = sprintf("%02d%02d%02d%02d", $2, $3 || 0, $5 || 0, $7 || 0);
+             $truenas_release_type = $4 || "Production";
++        } elsif ($result =~ /^(TrueNAS)-(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/) {
++            $product_name = $1;
++            $truenas_version = sprintf("%02d%02d%02d%02d", $2, $3 || 0, $4 || 0, $5 || 0);
++            $truenas_release_type = "Production";
++
+         } else {
+             $product_name = "Unknown";
+             $truenas_release_type = "Unknown";
