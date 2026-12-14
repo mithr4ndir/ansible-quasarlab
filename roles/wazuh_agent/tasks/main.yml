@@ -30,14 +30,26 @@
     filename: wazuh
     state: present
 
-- name: Install Wazuh Agent
-  ansible.builtin.apt:
-    name: wazuh-agent
-    state: present
-    update_cache: true
-  environment:
-    WAZUH_MANAGER: "{{ wazuh_manager_ip }}"
-    WAZUH_AGENT_GROUP: "{{ wazuh_agent_groups }}"
+# Installing a held package by name clears its hold (dpkg shows "ii", not
+# "hi"), so the hold is reasserted in `always`: a failed install still ends
+# held. A pin bump moves the package; a pin lowered below the installed version
+# fails the task instead of downgrading.
+- name: Install and hold the Wazuh agent at the pinned version
+  block:
+    - name: Install Wazuh Agent
+      ansible.builtin.apt:
+        name: "wazuh-agent={{ wazuh_agent_package_version }}"
+        state: present
+        allow_change_held_packages: true
+        update_cache: true
+      environment:
+        WAZUH_MANAGER: "{{ wazuh_manager_ip }}"
+        WAZUH_AGENT_GROUP: "{{ wazuh_agent_groups }}"
+  always:
+    - name: Hold the Wazuh agent at the pinned version
+      ansible.builtin.dpkg_selections:
+        name: wazuh-agent
+        selection: hold
 
 - name: Configure Wazuh Agent
   ansible.builtin.template:

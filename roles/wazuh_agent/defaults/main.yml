@@ -2,6 +2,13 @@
 wazuh_manager_ip: "192.168.1.171"
 wazuh_agent_groups: "linux"
 
+# Pinned and held. Never ahead of wazuh_package_version in
+# roles/wazuh_manager/defaults/main.yml: an agent newer than the manager cannot
+# connect. Bump this in a separate PR after the manager is confirmed upgraded,
+# because vm_baseline (hourly) also applies this role and can run before the
+# security timer upgrades the manager.
+wazuh_agent_package_version: "4.14.11-1"
+
 # Detection-lab hosts set this true so Wazuh active response cannot fire during
 # an Atomic Red Team run. Every other host keeps active response enabled, and
 # renders byte-identical to before this variable existed.
