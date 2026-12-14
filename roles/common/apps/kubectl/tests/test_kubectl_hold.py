@@ -45,8 +45,21 @@ def walk(tasks: list[dict]):
 class PinnedVersionTests(unittest.TestCase):
     def test_kube_version_matches_the_cluster_exactly(self) -> None:
         kube_version = yaml.safe_load(GROUP_VARS.read_text())["kube_version"]
-        self.assertEqual(kube_version, "1.33.11-1.1")
+        # The nodes run v1.35.12 (kubectl get nodes, 2026-12-14). kubectl
+        # supports one minor of skew; 1.33.11 against 1.35.12 was two.
+        self.assertEqual(kube_version, "1.35.12-1.1")
         self.assertRegex(kube_version, r"^\d+\.\d+\.\d+-\d+\.\d+$")
+
+    def test_both_roles_take_the_apt_channel_from_kube_version(self) -> None:
+        # kube_pkg and this role write the same repo file. A hardcoded channel
+        # in either one fights the other and installs from the wrong minor.
+        kube_pkg = REPO / "roles" / "k8s" / "kube_pkg" / "tasks" / "main.yml"
+        for path in (TASKS, kube_pkg):
+            text = path.read_text()
+            with self.subTest(path=path.name if path == TASKS else "kube_pkg"):
+                self.assertNotRegex(text, r"stable:/v\d+\.\d+/")
+                self.assertEqual(len(re.findall(r"stable:/v\{\{ \w+_short_version \}\}/deb/", text)), 2)
+                self.assertIn("kube_version.split('.')[0] }}.{{ kube_version.split('.')[1]", text)
 
     def test_no_unpinned_state_anywhere_in_the_role(self) -> None:
         for task in walk(load_tasks()):

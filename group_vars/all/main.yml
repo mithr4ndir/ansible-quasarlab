@@ -10,12 +10,12 @@ nginx_lb_key:  "/etc/nginx/certs/tls.key"
 # Kubernetes package version, the single source of truth for kubectl
 # (roles/common/apps/kubectl) and kubelet/kubeadm (roles/k8s/kube_pkg).
 # Pinned to exactly what the cluster runs, so the client never drifts from the
-# server. roles/common/apps/kubectl derives its apt channel from this value;
-# roles/k8s/kube_pkg still hardcodes the v1.33 channel, so a MINOR upgrade must
-# bump that too. A patch upgrade is this one line. Never use `latest` or an
-# unpinned state: that is how command-center1 silently sat at 1.33.3 against a
-# 1.33.11 cluster.
-kube_version: "1.33.11-1.1"
+# server. Both roles derive their apt channel (v<major>.<minor>) from this
+# value, so a patch or a minor upgrade is this one line. Never use `latest` or
+# an unpinned state: that is how command-center1 silently sat at 1.33.3 against
+# a 1.33.11 cluster, and how it sat at 1.33.11 against a 1.35.12 cluster after
+# the 2026-12 node upgrades (two minors of skew; kubectl supports one).
+kube_version: "1.35.12-1.1"
 
 # Alertmanager base URL, the single source for everything that posts to it or
 # probes it: the Wazuh integration (wazuh_alertmanager_url), PVE notifications
