@@ -108,7 +108,9 @@ def test_pve2_without_the_control_node_moves_k8cluster3_offline_with_its_etcd_di
         "name": "k8cluster3", "vmid": 111, "cluster": "k8s_control_plane", "mode": "offline",
         "why": "cpu host across AMD Ryzen 9 5950X 16-Core Processor and Intel(R) Xeon(R) CPU E5-2678 v3 @ 2.50GHz",
         "maxmem_gib": 16.0, "targetstorage": "ssd_2:SSD1", "return_targetstorage": "SSD1:ssd_2",
+        "local_disk_gib": {"SSD1": 20.0},
     }]
+    assert result["storage"] == {"SSD1": {"need_gib": 20.0, "free_gib": 897.8}}
     assert "k8cluster2" in result["staying"] and "command-center1" in result["staying"]
     assert result["shed"] == []  # 16 GiB fits in pve's 35.9 GiB with 8 to spare
 
@@ -124,6 +126,10 @@ def test_pve2_once_the_control_node_is_portable_and_opted_in():
     assert (result["target_free_gib"], result["need_gib"], result["reserve_gib"]) == (35.9, 32.0, 8.0)
     assert result["shed"] == [{"name": "llm1", "vmid": 121, "mem_gib": 45.2}]
     assert result["staying"] == ["k8cluster2", "nginx2", "wazuh", "authentik", "pbs2"]
+    # command-center1's 250G root disk counts at full size on SSD2, the
+    # cloud-init drive on shared truenas-iscsi not at all.
+    assert result["storage"] == {"SSD1": {"need_gib": 20.0, "free_gib": 897.8},
+                                 "SSD2": {"need_gib": 250.0, "free_gib": 431.1}}
 
 
 def test_a_portable_type_alone_is_not_enough_without_the_opt_in():
@@ -174,6 +180,35 @@ def test_enough_memory_sheds_nothing():
 
 # --- refusals before anything changes -------------------------------------------
 
+def storage_row(fixture: dict, node_name: str, store: str) -> dict:
+    return next(r for r in fixture["resources"]
+                if r.get("type") == "storage" and r["node"] == node_name and r["storage"] == store)
+
+
+def test_too_little_room_on_the_target_storage_refuses_before_shedding():
+    fixture = with_cpu(105, "x86-64-v3")
+    row = storage_row(fixture, "pve", "SSD2")
+    row["disk"] = row["maxdisk"] - 100 * 1024 ** 3
+    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    assert result["refuse"] == ("SSD2 on pve has 100.0 GiB free and the disks moving onto it are 250.0 GiB. "
+                                "Nothing was changed.")
+    assert result["moves"] == [] and result["shed"] == []
+
+
+def test_an_unavailable_target_storage_refuses():
+    fixture = copy.deepcopy(FIXTURE)
+    storage_row(fixture, "pve", "SSD1")["status"] = "unknown"
+    result = plan("pve2", fixture=fixture, control_node=False)
+    assert result["refuse"].startswith("Storage SSD1 is not available on pve")
+
+
+def test_disk_sizes_parse_every_unit():
+    assert mw_evacuation._size_gib("nvme_1tb:vm-105-disk-0,aio=io_uring,size=250G,ssd=1") == 250.0
+    assert mw_evacuation._size_gib("x:y,size=54784M") == 53.5
+    assert mw_evacuation._size_gib("x:y,size=4M") == 4 / 1024
+    assert mw_evacuation._size_gib("x:y,size=1T") == 1024.0
+    assert mw_evacuation._size_gib("x:y") == 0.0
+
 def test_an_ha_resource_is_refused():
     fixture = copy.deepcopy(FIXTURE)
     fixture["ha_resources"].append({"sid": "vm:111"})
@@ -220,6 +255,7 @@ def test_the_shipped_settings_are_the_ones_these_tests_assume():
     assert SETTINGS["cross_vendor_live"] is False
     assert SETTINGS["sheddable"] == ["llm1"]
     assert SETTINGS["soak_seconds"] == 300
+    assert SETTINGS["bwlimit_kib"] == 512000
     assert "host" not in SETTINGS["cross_vendor_cpu_types"]
 
 
@@ -350,18 +386,32 @@ def test_the_way_back_uses_the_return_storage_map():
     assert [t["name"] for t in ctl["tasks"]][-1] == "Start the guests that were shut down for room"
 
 
-@pytest.mark.parametrize("mode,storage,expected", [
-    ("live", "nvme_1tb:SSD2",
-     ["qm", "migrate", "105", "pve", "--online", "--with-local-disks", "--targetstorage", "nvme_1tb:SSD2"]),
-    ("offline", "ssd_2:SSD1", ["qm", "migrate", "111", "pve", "--with-local-disks", "--targetstorage", "ssd_2:SSD1"]),
-    ("live", "", ["qm", "migrate", "105", "pve", "--online"]),
+@pytest.mark.parametrize("mode,storage,bwlimit,expected", [
+    ("live", "nvme_1tb:SSD2", 512000,
+     ["qm", "migrate", "105", "pve", "--online", "--with-local-disks", "--targetstorage", "nvme_1tb:SSD2",
+      "--bwlimit", "512000"]),
+    ("offline", "ssd_2:SSD1", 512000,
+     ["qm", "migrate", "111", "pve", "--with-local-disks", "--targetstorage", "ssd_2:SSD1", "--bwlimit", "512000"]),
+    ("live", "", 0, ["qm", "migrate", "105", "pve", "--online"]),
 ])
-def test_the_migrate_command(mode, storage, expected):
+def test_the_migrate_command(mode, storage, bwlimit, expected):
     migrate = task(load("maintenance_migrate.yml"), "Migrate to the other host: {{ mw_mig_name }}")
     vmid = 105 if expected[2] == "105" else 111
     argv = template(migrate["ansible.builtin.command"]["argv"],
-                    {"mw_mig_vmid": vmid, "mw_mig_to": "pve", "mw_mig_mode": mode, "mw_mig_storage": storage})
+                    {"mw_mig_vmid": vmid, "mw_mig_to": "pve", "mw_mig_mode": mode, "mw_mig_storage": storage,
+                     "maintenance_evacuate_bwlimit_kib": bwlimit})
     assert argv == expected
+
+
+def test_a_failed_location_read_retries_instead_of_crashing():
+    check = task(load("maintenance_migrate.yml"), "Check that it runs on the other host: {{ mw_mig_name }}")
+    variables = {"mw_mig_vmid": 111, "mw_mig_to": "pve", "mw_mig_where": {"rc": 255, "stdout": ""}}
+    variables["here"] = template(check["vars"]["here"], variables)
+    assert variables["here"] == {}
+    assert not all(evaluate(c, variables) for c in check["until"])
+    variables["mw_mig_where"] = {"rc": 0, "stdout": json.dumps([{"vmid": 111, "node": "pve", "status": "running"}])}
+    variables["here"] = template(check["vars"]["here"], variables)
+    assert all(evaluate(c, variables) for c in check["until"])
 
 
 def test_the_migration_survives_the_control_node_losing_its_session():
@@ -400,15 +450,60 @@ def test_an_offline_move_drains_like_a_rolling_reboot():
 
 def test_a_failed_move_says_where_the_vm_is_and_moves_nothing_back():
     rescue = load("maintenance_move_k8s.yml")[0]["rescue"]
-    assert [list(t)[1] for t in rescue] == ["ansible.builtin.command", "ansible.builtin.fail"]
-    msg = template(rescue[1]["ansible.builtin.fail"]["msg"], {
+    assert [t["name"] for t in rescue][-2:] == ["Read where the node's VM is after a failure",
+                                                "Stop the run and say what state the node is in"]
+    msg = template(rescue[-1]["ansible.builtin.fail"]["msg"], {
         "ansible_failed_task": {"name": "Wait for the migration of k8cluster3"}, "inventory_hostname": "k8cluster3",
         "mw_move": {"vmid": 111, "mode": "offline"}, "mw_move_from": "pve2", "mw_move_to": "pve",
         "mw_move_where": {"stdout": json.dumps([{"vmid": 111, "node": "pve2", "status": "stopped"}])},
         "mw_move_cordon": {"changed": True, "failed": False}})
     assert "Its VM is now stopped on pve2" in msg
-    assert "Nothing was moved back" in msg
+    assert "The VM was not moved back" in msg
     assert "k8cluster3 IS LEFT CORDONED" in msg
+    assert "SQLite" not in msg  # none were stopped
+
+
+RESCUE = load("maintenance_move_k8s.yml")[0]["rescue"]
+
+
+def rescue_message(**sqlite) -> str:
+    return template(task(RESCUE, "Stop the run and say what state the node is in")["ansible.builtin.fail"]["msg"], {
+        "ansible_failed_task": {"name": "Drain the node before an offline move"}, "inventory_hostname": "k8cluster3",
+        "mw_move": {"vmid": 111, "mode": "offline"}, "mw_move_from": "pve2", "mw_move_to": "pve",
+        "mw_move_where": {"stdout": "[]"}, "mw_move_cordon": {"changed": True, "failed": False},
+        "k8s_sqlite_apps_namespace": "media", "k8s_sqlite_apps_argocd_project": "default",
+        "k8s_sqlite_apps_pause_minutes": 60, **sqlite})
+
+
+def test_rescue_scales_the_sqlite_apps_back_only_once_their_pods_were_gone():
+    scale = task(RESCUE, "Bring the SQLite apps back after a failure")
+    assert scale["when"] == "k8s_sqlite_quiesced | default(false) | bool"
+    assert template(scale["loop"], {"k8s_sqlite_stopped": {"sonarr": 1, "radarr": 1}}) == [
+        {"key": "radarr", "value": 1}, {"key": "sonarr", "value": 1}]
+    window = task(RESCUE, "Remove the deny sync window after a failure")
+    assert window["when"] == "k8s_sqlite_project.rc | default(1) == 0"
+
+
+def test_rescue_message_when_the_apps_were_brought_back():
+    # The drain failed after the SQLite stop confirmed the pods gone: the
+    # message cm-automation found silent in the first version.
+    msg = rescue_message(k8s_sqlite_stopped={"sonarr": 1}, k8s_sqlite_quiesced=True,
+                         k8s_sqlite_rescue_window={"rc": 0})
+    assert "SQLite apps sonarr were scaled to 0 for the drain" in msg
+    assert "They were scaled back and the Argo CD window was removed" in msg
+
+
+def test_rescue_message_when_bringing_them_back_failed():
+    msg = rescue_message(k8s_sqlite_stopped={"sonarr": 1}, k8s_sqlite_quiesced=True,
+                         k8s_sqlite_rescue_window={"rc": 1})
+    assert "removing the Argo CD deny window on project default failed" in msg
+    assert "expires by itself within 60 minutes" in msg
+
+
+def test_rescue_message_when_the_pods_were_not_confirmed_gone():
+    msg = rescue_message(k8s_sqlite_stopped={"sonarr": 1}, k8s_sqlite_quiesced=False)
+    assert "LEFT AT 0" in msg and "never rollout restart" in msg
+    assert "expires by itself within 60 minutes" in msg
 
 
 def test_the_plan_only_reads_and_runs_in_check_mode():
@@ -417,3 +512,10 @@ def test_the_plan_only_reads_and_runs_in_check_mode():
     for t in reads:
         assert t["ansible.builtin.command"].startswith("pvesh get "), t["name"]
         assert t["check_mode"] is False and t["changed_when"] is False, t["name"]
+
+
+def test_the_plan_reads_the_running_config_not_the_pending_one():
+    # A pending cpu change (applied without a reboot) must not count until the
+    # VM has been cold booted onto it.
+    read = task(load("maintenance_evacuate_plan.yml"), "Read the configs of the guests running on the host")
+    assert "--current 1" in read["ansible.builtin.command"]

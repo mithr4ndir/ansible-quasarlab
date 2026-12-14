@@ -48,8 +48,10 @@ maintenance_clusters:
 
 # Before a Proxmox host reboots, guests that must not go down with it move to
 # the other host, and come back once the host has passed its gates. Planned by
-# playbooks/filter_plugins/mw_evacuation.py, carried out by
-# playbooks/tasks/maintenance_evacuate.yml and maintenance_return.yml.
+# playbooks/filter_plugins/mw_evacuation.py from
+# playbooks/tasks/maintenance_evacuate_plan.yml, carried out by the evacuate
+# and return plays of maintenance-window.yml with
+# playbooks/tasks/maintenance_migrate.yml and maintenance_move_k8s.yml.
 #
 # pve is an Intel Xeon E5-2678 v3 and pve2 an AMD Ryzen 9 5950X, and these VMs
 # use cpu type host. Proxmox: "Live migrations between Intel and AMD host CPUs
@@ -80,6 +82,12 @@ maintenance_evacuate_cross_vendor_cpu_types: [x86-64-v2-AES, x86-64-v3]
 maintenance_evacuate_cross_vendor_live: false
 # Disks on these storages are reachable from both hosts and do not move.
 maintenance_evacuate_shared_storages: [truenas-iscsi, NAS]
+# qm migrate --bwlimit, KiB/s, for every move. The migration network
+# (10.10.12.0/24, 10G) also carries iSCSI for every VM disk, and
+# datacenter.cfg sets no migration bwlimit (checked 2026-12-14). 512000 KiB/s
+# is about 4 Gbit/s, leaving the rest to iSCSI; command-center1's 179G of data
+# then takes about 6 minutes each way. 0 means no limit.
+maintenance_evacuate_bwlimit_kib: 512000
 # Node-local storage: source host -> target host -> source storage: target
 # storage. command-center1's root disk is on nvme_1tb and the etcd disks of
 # k8cluster2 and k8cluster3 on ssd_1 and ssd_2, all local to pve2.

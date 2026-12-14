@@ -1,5 +1,5 @@
 {
- "captured": "2026-12-13, pvesh read-only, trimmed to the keys the planner reads",
+ "captured": "2026-12-13, pvesh read-only, trimmed to the keys the planner reads (storage rows added 2026-12-14)",
  "configs": {
   "100": {
    "cpu": "cputype=host",
@@ -442,6 +442,182 @@
    "node": "pve",
    "status": "online",
    "type": "node"
+  },
+  {
+   "disk": 517183167371,
+   "id": "storage/pve/SSD2",
+   "maxdisk": 980070432768,
+   "node": "pve",
+   "plugintype": "lvmthin",
+   "shared": 0,
+   "status": "available",
+   "storage": "SSD2",
+   "type": "storage"
+  },
+  {
+   "disk": 577065470813,
+   "id": "storage/pve2/nvme_1tb",
+   "maxdisk": 980070432768,
+   "node": "pve2",
+   "plugintype": "lvmthin",
+   "shared": 0,
+   "status": "available",
+   "storage": "nvme_1tb",
+   "type": "storage"
+  },
+  {
+   "disk": 57344,
+   "id": "storage/pve/isos",
+   "maxdisk": 983350071296,
+   "node": "pve",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "available",
+   "storage": "isos",
+   "type": "storage"
+  },
+  {
+   "disk": 65724485632,
+   "id": "storage/pve2/pve-storage",
+   "maxdisk": 100861726720,
+   "node": "pve2",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "available",
+   "storage": "pve-storage",
+   "type": "storage"
+  },
+  {
+   "disk": 21445529600,
+   "id": "storage/pve/pve-storage",
+   "maxdisk": 978019340288,
+   "node": "pve",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "available",
+   "storage": "pve-storage",
+   "type": "storage"
+  },
+  {
+   "disk": 16073155097,
+   "id": "storage/pve/SSD1",
+   "maxdisk": 980070432768,
+   "node": "pve",
+   "plugintype": "lvmthin",
+   "shared": 0,
+   "status": "available",
+   "storage": "SSD1",
+   "type": "storage"
+  },
+  {
+   "disk": 7546542332,
+   "id": "storage/pve2/ssd_1",
+   "maxdisk": 980070432768,
+   "node": "pve2",
+   "plugintype": "lvmthin",
+   "shared": 0,
+   "status": "available",
+   "storage": "ssd_1",
+   "type": "storage"
+  },
+  {
+   "disk": 3822274687,
+   "id": "storage/pve2/ssd_2",
+   "maxdisk": 980070432768,
+   "node": "pve2",
+   "plugintype": "lvmthin",
+   "shared": 0,
+   "status": "available",
+   "storage": "ssd_2",
+   "type": "storage"
+  },
+  {
+   "disk": 371609554944,
+   "id": "storage/pve2/pbs-lab",
+   "maxdisk": 632984600576,
+   "node": "pve2",
+   "plugintype": "pbs",
+   "shared": 1,
+   "status": "available",
+   "storage": "pbs-lab",
+   "type": "storage"
+  },
+  {
+   "disk": 371609554944,
+   "id": "storage/pve/pbs-lab",
+   "maxdisk": 632984600576,
+   "node": "pve",
+   "plugintype": "pbs",
+   "shared": 1,
+   "status": "available",
+   "storage": "pbs-lab",
+   "type": "storage"
+  },
+  {
+   "disk": 63361253376,
+   "id": "storage/pve2/NAS",
+   "maxdisk": 214748364800,
+   "node": "pve2",
+   "plugintype": "nfs",
+   "shared": 1,
+   "status": "available",
+   "storage": "NAS",
+   "type": "storage"
+  },
+  {
+   "disk": 63361253376,
+   "id": "storage/pve/NAS",
+   "maxdisk": 214748364800,
+   "node": "pve",
+   "plugintype": "nfs",
+   "shared": 1,
+   "status": "available",
+   "storage": "NAS",
+   "type": "storage"
+  },
+  {
+   "disk": 869154279424,
+   "id": "storage/pve2/truenas-iscsi",
+   "maxdisk": 5267200692224,
+   "node": "pve2",
+   "plugintype": "zfs",
+   "shared": 1,
+   "status": "available",
+   "storage": "truenas-iscsi",
+   "type": "storage"
+  },
+  {
+   "disk": 869154496512,
+   "id": "storage/pve/truenas-iscsi",
+   "maxdisk": 5267200909312,
+   "node": "pve",
+   "plugintype": "zfs",
+   "shared": 1,
+   "status": "available",
+   "storage": "truenas-iscsi",
+   "type": "storage"
+  },
+  {
+   "disk": 65724485632,
+   "id": "storage/pve2/local",
+   "maxdisk": 100861726720,
+   "node": "pve2",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "available",
+   "storage": "local",
+   "type": "storage"
+  },
+  {
+   "disk": 21445529600,
+   "id": "storage/pve/local",
+   "maxdisk": 978019340288,
+   "node": "pve",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "available",
+   "storage": "local",
+   "type": "storage"
   }
  ]
 }

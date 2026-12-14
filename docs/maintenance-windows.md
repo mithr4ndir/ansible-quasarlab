@@ -127,12 +127,18 @@ and `maintenance_evacuate_cross_vendor_live` is true. Otherwise:
 `--with-local-disks --targetstorage`, mapped by `maintenance_evacuate_local_storage_map`, and
 return to the storage they came from. command-center1's 250G root disk is on `nvme_1tb` and
 the k8cluster2/3 etcd disks on `ssd_1`/`ssd_2`, all local to pve2: about 179G and 8G of data
-over the 10G migration network (10.10.12.0/24, shared with iSCSI).
+over the 10G migration network (10.10.12.0/24, shared with iSCSI). Every move passes
+`--bwlimit maintenance_evacuate_bwlimit_kib` (512000 KiB/s, about 4 Gbit/s), because
+datacenter.cfg sets no migration limit and an unthrottled copy would starve the iSCSI
+disks of every VM. The target storage must have room for each disk at its full virtual
+size (a thin pool can fill to that), checked in the plan before anything else.
 
 **Memory.** The target must keep `maintenance_evacuate_reserve_gib` (8) free after the moved
 guests arrive, counted at their full memory (balloon is off). If not, guests in
 `maintenance_evacuate_sheddable` (llm1) on the target are shut down for the window, only as
 many as needed; if that is still not enough, the window refuses before changing anything.
+Node memory as Proxmox reports it includes the ZFS ARC on hosts that use ZFS, so free memory
+reads low and the plan errs toward shedding or refusing, never toward overcommitting.
 
 **command-center1 moving itself.** The migration runs with `async` on the source Proxmox host
 and is polled from there, so the `qm migrate` process does not depend on the SSH session that
@@ -142,8 +148,11 @@ SSH retries stops the run. The migration still finishes on the Proxmox side; the
 stay until the window ends, and the operator finishes by hand. Not tested on this cluster yet,
 because it has never been live-migrated across vendors.
 
-**Failure.** A failed move stops the run and says where the VM is, whether the node is
-cordoned and whether SQLite apps were left at 0. Nothing is moved back automatically. If the
+**Failure.** A failed move stops the run and says where the VM is and whether the node is
+cordoned. The VM is not moved back automatically. The SQLite apps follow the rolling reboot's
+rescue: once their old pods were confirmed gone they are scaled back (the node is cordoned, so
+they start elsewhere) and the Argo CD deny window removed; otherwise they stay at 0 and the
+message says how to bring them back and when the window expires. If the
 host fails its gates, the moved guests stay running on the other host.
 
 **HA resources** (jellyfin, vm:115) and guests with a passed-through device are refused:

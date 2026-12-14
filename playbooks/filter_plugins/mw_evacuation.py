@@ -1,9 +1,10 @@
 """Plan which guests leave a Proxmox host before its maintenance window.
 
-Used by playbooks/maintenance-window.yml as the filter ``mw_evacuation_plan``.
+Used by playbooks/maintenance-window.yml as the filter ``mw_evacuation_plan``,
+from playbooks/tasks/maintenance_evacuate_plan.yml.
 It is a pure function of what the window read from the cluster (pvesh
-/cluster/resources, each node's CPU model, the VM configs) and the settings in
-group_vars/all/maintenance_windows.yml, so tests/test_maintenance_evacuation.py
+/cluster/resources, each node's CPU model, the VM configs) and the maintenance_evacuate_* settings
+in group_vars/all/maintenance_windows.yml, so tests/test_maintenance_evacuation.py
 can run it against real cluster state without touching a host.
 
 What it decides, for the host being patched:
@@ -25,6 +26,10 @@ What it decides, for the host being patched:
           would otherwise be left with less than reserve_gib free. Only guests
           listed as sheddable, in the listed order, and only as many as needed.
 
+  storage the node-local disks each target storage receives, and its free
+          space. A disk is counted at its full virtual size, because a thin
+          target can fill to that. Not enough room refuses.
+
   refuse  a sentence saying why the window must not start, or "" when it may.
           Every refusal happens before anything has changed.
 
@@ -40,6 +45,13 @@ import re
 
 GIB = 1024 ** 3
 DISK_KEY = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate)\d+$")
+SIZE = re.compile(r"(?:^|,)size=(\d+(?:\.\d+)?)([KMGT]?)(?:,|$)")
+UNIT = {"": 1 / GIB, "K": 1 / 1024 ** 2, "M": 1 / 1024, "G": 1, "T": 1024}
+
+
+def _size_gib(value: str) -> float:
+    m = SIZE.search(str(value))
+    return float(m.group(1)) * UNIT[m.group(2)] if m else 0.0
 
 
 def _vendor(model: str) -> str:
@@ -58,7 +70,7 @@ def _cpu_type(config: dict) -> str:
 
 
 def _disks(config: dict) -> list[tuple[str, str]]:
-    """(slot, storage) for every disk that holds data, cloud-init drives included."""
+    """(slot, storage, raw value) for every disk that holds data, cloud-init drives included."""
     out = []
     for key, value in config.items():
         if not DISK_KEY.match(key):
@@ -69,31 +81,33 @@ def _disks(config: dict) -> list[tuple[str, str]]:
             continue
         if "media=cdrom" in value and "cloudinit" not in volume:
             continue
-        out.append((key, volume.split(":")[0]))
+        out.append((key, volume.split(":")[0], value))
     return sorted(out)
 
 
 def _storage_maps(config: dict, source: str, target: str, evacuation: dict):
-    """(targetstorage, return_targetstorage, problem). Empty strings when all disks are shared."""
+    """(targetstorage, return_targetstorage, problem, {target storage: GiB}).
+    Empty strings and {} when all disks are shared."""
     shared = set(evacuation.get("shared_storages", []))
     pair = (evacuation.get("local_storage_map") or {}).get(source, {}).get(target, {})
-    there = {}
-    for slot, storage in _disks(config):
+    there, sizes = {}, {}
+    for slot, storage, value in _disks(config):
         if storage in shared:
             continue
         if storage not in pair:
             return "", "", (f"{slot} is on {storage}, which is neither shared nor in "
-                            f"local_storage_map[{source}][{target}]")
+                            f"local_storage_map[{source}][{target}]"), {}
         there[storage] = pair[storage]
+        sizes[pair[storage]] = sizes.get(pair[storage], 0.0) + _size_gib(value)
     back = {}
     for src, dst in there.items():
         if dst in back:
             return "", "", (f"{back[dst]} and {src} would both land on {dst}, so the way "
-                            f"back could not tell them apart")
+                            f"back could not tell them apart"), {}
         back[dst] = src
     fwd = ",".join(f"{s}:{d}" for s, d in sorted(there.items()))
     rev = ",".join(f"{d}:{s}" for d, s in sorted(back.items()))
-    return fwd, rev, ""
+    return fwd, rev, "", sizes
 
 
 def mw_evacuation_plan(resources, configs, node_models, host, evacuation, clusters, control_node,
@@ -104,7 +118,7 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
     configs          {vmid (str or int): VM config dict} for the VMs on ``host``
     node_models      {node: CPU model string}, from /nodes/<node>/status cpuinfo.model
     host             the Proxmox host being patched
-    evacuation       maintenance_evacuation from group_vars
+    evacuation       the maintenance_evacuate_* group_vars, without the prefix
     clusters         maintenance_clusters from group_vars
     control_node     maintenance_control_node
     inventory_hosts  groups['all'], to keep shed guests the inventory knows
@@ -115,7 +129,7 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
     """
     configs = {str(k): v for k, v in (configs or {}).items()}
     ha_vmids = {str(r.get("sid", "")).split(":")[-1] for r in (ha_resources or [])}
-    plan = {"host": host, "target": "", "moves": [], "shed": [], "staying": [],
+    plan = {"host": host, "target": "", "moves": [], "shed": [], "staying": [], "storage": {},
             "target_free_gib": 0.0, "need_gib": 0.0, "reserve_gib": 0.0, "refuse": ""}
 
     nodes = {r["node"]: r for r in resources if r.get("type") == "node"}
@@ -140,7 +154,7 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
 
     # Who leaves: every member of an evacuated cluster beyond the first in the
     # cluster's own order, then the control node. The control node goes first
-    # in execution (see maintenance_evacuate.yml), but is planned here last.
+    # in execution (see the "Make room on the target" play), but is planned here last.
     leaving = []
     for cluster in evacuation.get("clusters", []):
         here = [m for m in clusters.get(cluster, []) if m in by_name]
@@ -168,7 +182,7 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
             plan["refuse"] = (f"{name} has a passed-through PCI device and cannot leave {host}. "
                               f"Nothing was changed.")
             break
-        fwd, rev, problem = _storage_maps(config, host, target, evacuation)
+        fwd, rev, problem, sizes = _storage_maps(config, host, target, evacuation)
         if problem:
             plan["refuse"] = f"{name} cannot leave {host}: {problem}. Nothing was changed."
             break
@@ -191,6 +205,7 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
             "name": name, "vmid": int(vm["vmid"]), "cluster": cluster, "mode": mode, "why": why,
             "maxmem_gib": round(vm.get("maxmem", 0) / GIB, 1),
             "targetstorage": fwd, "return_targetstorage": rev,
+            "local_disk_gib": {k: round(v, 1) for k, v in sorted(sizes.items())},
         })
 
     moving = {m["name"] for m in plan["moves"]}
@@ -198,6 +213,29 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
     if plan["refuse"]:
         plan["moves"] = []
         plan["staying"] = names_here
+        return plan
+
+    # Room on the target's node-local storage. Checked before memory, so a
+    # move that cannot land never sheds a guest first.
+    stores = {r.get("storage"): r for r in resources
+              if r.get("type") == "storage" and r.get("node") == target}
+    for move in plan["moves"]:
+        for store, gib in move["local_disk_gib"].items():
+            entry = plan["storage"].setdefault(store, {"need_gib": 0.0, "free_gib": 0.0})
+            entry["need_gib"] = round(entry["need_gib"] + gib, 1)
+    for store, entry in sorted(plan["storage"].items()):
+        row = stores.get(store)
+        if row is None or row.get("status") != "available":
+            plan["refuse"] = (f"Storage {store} is not available on {target}, so the local disks bound for it "
+                              f"cannot move. Nothing was changed.")
+            break
+        entry["free_gib"] = round((row.get("maxdisk", 0) - row.get("disk", 0)) / GIB, 1)
+        if entry["free_gib"] < entry["need_gib"]:
+            plan["refuse"] = (f"{store} on {target} has {entry['free_gib']:.1f} GiB free and the disks moving onto "
+                              f"it are {entry['need_gib']:.1f} GiB. Nothing was changed.")
+            break
+    if plan["refuse"]:
+        plan["moves"], plan["staying"] = [], names_here
         return plan
 
     # Headroom on the target, in GiB. The moving guests are counted at their
