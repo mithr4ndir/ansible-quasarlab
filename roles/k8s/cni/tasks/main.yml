@@ -7,28 +7,149 @@
     dest: "/tmp/calico-{{ calico_version }}.yaml"
     checksum: "sha256:{{ calico_manifest_sha256 }}"
     mode: "0644"
-  # Download in --check too, so the apply task below has a file to read and
-  # check mode reports which objects would change instead of failing.
+  # Download in --check too, so the server dry-run below has a file to read.
   check_mode: false
   run_once: true
 
-# force: true makes every object a PUT (replace), so each one ends up exactly as
-# the manifest says. The cluster was first installed with a kubectl client-side
-# apply in 2025-07, and both a strategic-merge patch (this task's old behaviour)
-# and a server-side apply keep list entries the new manifest drops, because the
-# old field manager still owns them. In 3.32 the calico-node init container
+# Every object is replaced (a PUT of the whole object), never patched or
+# server-side applied. The cluster was first installed with a kubectl
+# client-side apply in 2025-07, and both a strategic-merge patch and a
+# server-side apply keep list entries the new manifest drops, because the old
+# field manager still owns them. In 3.32 the calico-node init container
 # mount-bpffs was renamed ebpf-bootstrap: a server-side dry-run of the 3.32.4
 # DaemonSet against the live cluster kept mount-bpffs on the 3.30.2 image next
 # to the new one, while a replace dry-run left only the three 3.32 containers.
-# Replace also writes no last-applied annotation, so CRD size is no issue.
-# wait: true holds the play until calico-node has rolled on every node and the
-# kube-controllers Deployment is available.
-- name: Apply the Calico manifest by replacing every object
-  kubernetes.core.k8s:
-    kubeconfig: "{{ kubeconfig_path }}"
-    state: present
-    src: "/tmp/calico-{{ calico_version }}.yaml"
-    force: true
-    wait: true
-    wait_timeout: 900
+#
+# The replace is kubectl replace, not kubernetes.core.k8s with force: true.
+# The module PUTs the manifest as it is, without the live resourceVersion, and
+# kinds that refuse unconditional updates answer 422: the 2026-12-14 run of
+# 3.32.4 failed that way on the first object, the calico-kube-controllers
+# PodDisruptionBudget (CRDs refuse it too). kubectl replace reads the live
+# resourceVersion first, which is also why its server dry-run passed. No
+# module offers a replace that does this, so the apply steps are commands.
+# Objects that do not exist yet (a CRD the new version adds) cannot be
+# replaced, so they are created instead.
+- name: Replace the Calico objects, after a server dry-run of every one
   run_once: true
+  block:
+    - name: Read the Calico manifest
+      ansible.builtin.slurp:
+        src: "/tmp/calico-{{ calico_version }}.yaml"
+      register: calico_manifest
+
+    - name: Parse the Calico manifest into objects
+      ansible.builtin.set_fact:
+        calico_objects: "{{ calico_manifest.content | b64decode | from_yaml_all | select | list }}"
+
+    - name: Check that every Calico object names its kind and name
+      ansible.builtin.assert:
+        that:
+          - calico_objects | length > 0
+          - calico_objects | rejectattr('kind', 'defined') | list | length == 0
+          - calico_objects | map(attribute='metadata') | rejectattr('name', 'defined') | list | length == 0
+        quiet: true
+
+    - name: Look up each Calico object in the cluster
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ kubeconfig_path }}"
+        api_version: "{{ item.apiVersion }}"
+        kind: "{{ item.kind }}"
+        name: "{{ item.metadata.name }}"
+        namespace: "{{ item.metadata.namespace | default(omit) }}"
+      loop: "{{ calico_objects }}"
+      loop_control:
+        label: "{{ item.kind }}/{{ item.metadata.name }}"
+      register: calico_live
+
+    - name: Split the Calico objects into ones to replace and ones to create
+      ansible.builtin.set_fact:
+        calico_to_replace: "{{ calico_live.results | selectattr('resources') | map(attribute='item') | list }}"
+        calico_to_create: "{{ calico_live.results | rejectattr('resources') | map(attribute='item') | list }}"
+
+    - name: Show what the run will replace and create
+      ansible.builtin.debug:
+        msg:
+          - "replace {{ calico_to_replace | length }} objects"
+          - "create {{ calico_to_create | map(attribute='kind') | zip(calico_to_create | map(attribute='metadata.name')) | map('join', '/') | list }}"
+
+    - name: Make a private directory for the split manifests
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: calico
+      # Local scratch only, so the dry-run also runs under --check.
+      check_mode: false
+      register: calico_tmp
+
+    # A v1 List holds the objects as JSON, so nothing is re-serialised as YAML.
+    - name: Write the objects to replace and to create
+      ansible.builtin.copy:
+        content: "{{ {'apiVersion': 'v1', 'kind': 'List', 'items': item.objects} | to_json }}"
+        dest: "{{ calico_tmp.path }}/{{ item.file }}"
+        mode: "0600"
+      check_mode: false
+      loop:
+        - { file: replace.json, objects: "{{ calico_to_replace }}" }
+        - { file: create.json, objects: "{{ calico_to_create }}" }
+      loop_control:
+        label: "{{ item.file }}"
+
+    # The gate: nothing is touched unless the API server accepts every object.
+    # kubectl exits non-zero if any object fails, and the asserts below also
+    # count one success line per object, so a partial answer cannot pass.
+    - name: Server dry-run of the replace
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, "{{ kubeconfig_path }}", replace, --dry-run=server,
+               -f, "{{ calico_tmp.path }}/replace.json"]
+      changed_when: false
+      check_mode: false
+      register: calico_dry_replace
+      when: calico_to_replace | length > 0
+
+    - name: Server dry-run of the create
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, "{{ kubeconfig_path }}", create, --dry-run=server,
+               -f, "{{ calico_tmp.path }}/create.json"]
+      changed_when: false
+      check_mode: false
+      register: calico_dry_create
+      when: calico_to_create | length > 0
+
+    - name: Check the dry-run accepted every object
+      ansible.builtin.assert:
+        that:
+          - (calico_dry_replace.stdout_lines | default([]) | select('search', ' replaced [(]server dry run[)]$') | list | length) == calico_to_replace | length
+          - (calico_dry_create.stdout_lines | default([]) | select('search', ' created [(]server dry run[)]$') | list | length) == calico_to_create | length
+        fail_msg: "the server dry-run did not accept every Calico object; nothing was changed"
+
+    # Create first: the new calico-node pods may watch a CRD that is new in
+    # this version.
+    - name: Create the Calico objects that do not exist yet
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, "{{ kubeconfig_path }}", create, -f, "{{ calico_tmp.path }}/create.json"]
+      changed_when: true
+      when: calico_to_create | length > 0
+
+    - name: Replace the existing Calico objects
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, "{{ kubeconfig_path }}", replace, -f, "{{ calico_tmp.path }}/replace.json"]
+      changed_when: true
+      when: calico_to_replace | length > 0
+
+    # Holds the play until calico-node has rolled on every node and the
+    # kube-controllers Deployment is available, as the module's wait did.
+    - name: Wait for the Calico rollout
+      ansible.builtin.command:
+        argv: [kubectl, --kubeconfig, "{{ kubeconfig_path }}", -n, kube-system, rollout, status,
+               "{{ item }}", --timeout=900s]
+      changed_when: false
+      loop:
+        - daemonset/calico-node
+        - deployment/calico-kube-controllers
+
+  always:
+    - name: Remove the split manifests
+      ansible.builtin.file:
+        path: "{{ calico_tmp.path }}"
+        state: absent
+      check_mode: false
+      when: calico_tmp.path is defined

@@ -584,37 +584,60 @@ operator and no Argo CD app. The version and the manifest sha256 are pinned in
 `group_vars/all/main.yml`. No timer runs `cmd_center.yml`, so a merge changes
 nothing until the run below.
 
-The role replaces every object (`force: true`) instead of patching or
+The role replaces every object (a whole-object PUT) instead of patching or
 server-side applying it. The first install in 2025-07 was a kubectl client-side
 apply, and that field manager still owns the old list entries, so a patch or a
 server-side apply keeps entries the new manifest dropped (in 3.32 the init
 container `mount-bpffs` was renamed `ebpf-bootstrap`; a server-side apply keeps
 both, the old one on the old image).
 
+The replace is `kubectl replace`, not `kubernetes.core.k8s` with `force: true`.
+The module PUTs each object without the live `resourceVersion`, and kinds that
+refuse unconditional updates answer 422 (`metadata.resourceVersion: Invalid
+value: 0`). The first 3.32.4 run on 2026-12-14 failed that way on the first
+object in the manifest, the calico-kube-controllers PodDisruptionBudget, and
+changed nothing; a dry-run showed every CRD fails the same way (23 of 37
+objects). `kubectl replace` reads the live `resourceVersion` first.
+
+What the role does, in order: download and verify the manifest; look up every
+object; write the ones that exist to a `replace` list and the ones that do not
+(a CRD the new version adds) to a `create` list; server dry-run both
+(`kubectl replace --dry-run=server`, `kubectl create --dry-run=server`); stop
+unless kubectl exits 0 and reports one `(server dry run)` success per object;
+only then create, replace, and wait for both rollouts (15 min each). The
+dry-run part also runs under `--check`, so a check run is the full gate and
+changes nothing.
+
 Order matters: 3.32 is tested on Kubernetes 1.34 to 1.36 and 3.33 on 1.35 to
 1.37, and 3.33 accepts upgrades only from 3.31 or 3.32. So: 3.30 to 3.32 before
 the cluster goes to 1.36, then 3.32 to 3.33 before 1.37.
 
+Run it as ladino from `/var/lib/ansible-quasarlab/repo` at `origin/main`, with
+`-i inventory-cache.ini` so the Proxmox dynamic inventory is not resolved.
+
 ```bash
 # 1. Gates: 3 nodes Ready, etcd 3/3 healthy, all Argo CD apps Healthy.
 kubectl get nodes
-kubectl -n kube-system get ds calico-node deploy/calico-kube-controllers -o wide
+kubectl -n kube-system get ds/calico-node deploy/calico-kube-controllers -o wide
 
-# 2. Verify the pinned manifest and dry-run it on the API server. Expect
-#    "replaced (server dry run)" for every object and one NotFound for any CRD
-#    the new version adds (3.32: clusternetworkpolicies.policy.networking.k8s.io).
-V=$(awk -F'"' '/^calico_version:/{print $2}' group_vars/all/main.yml)
-S=$(awk -F'"' '/^calico_manifest_sha256:/{print $2}' group_vars/all/main.yml)
-curl -sfLo /tmp/calico-$V.yaml \
-  https://raw.githubusercontent.com/projectcalico/calico/$V/manifests/calico.yaml
-echo "$S  /tmp/calico-$V.yaml" | sha256sum -c
-kubectl replace --dry-run=server -f /tmp/calico-$V.yaml
+# 2. Check run: downloads and verifies the manifest, prints what it will
+#    replace and create, and server dry-runs every object. It must end with
+#    failed=0; the create and replace tasks show as skipped. For 3.30.2 to
+#    3.32.4: replace 37, create clusternetworkpolicies.policy.networking.k8s.io.
+ansible-playbook playbooks/cmd_center.yml -i inventory-cache.ini --tags calico --check
 
 # 3. Take an etcd snapshot (same procedure as before a Kubernetes minor).
 
-# 4. Apply. calico-node rolls one node at a time; the task waits up to 15 min.
-ansible-playbook playbooks/cmd_center.yml --tags calico
+# 4. Apply. The same dry-run gate runs again first; then calico-node rolls one
+#    node at a time and the play waits for it.
+ansible-playbook playbooks/cmd_center.yml -i inventory-cache.ini --tags calico
 ```
+
+If the gate fails, nothing was written: read the kubectl error in the failed
+dry-run task. If the create or replace task itself fails after the gate (the
+cluster changed in between), rerun step 4: objects already on the new version
+replace again cleanly, and an object the first run created is now on the
+replace list.
 
 Verify:
 
@@ -632,7 +655,7 @@ Verify:
 
 Rollback: set `calico_version` back to the previous tag and its manifest sha256
 (v3.30.2 is `76f763d9d6ae4d3f13552a67cf805883831e5a6a40f1a0cbf3693798d90a0854`)
-and rerun step 4. The replace restores the old objects exactly. A CRD the new
+and rerun steps 2 and 4. The replace restores the old objects exactly. A CRD the new
 version added stays behind, empty and harmless. Upstream does not document
 downgrades, so prefer fixing forward once pods have been scheduled on the new
 version for a while.

@@ -72,19 +72,144 @@ def test_download_also_runs_in_check_mode():
     assert task.get("check_mode") is False
 
 
-def test_apply_replaces_objects_from_the_verified_file():
-    args = one("kubernetes.core.k8s")
-    assert args["src"] == one("ansible.builtin.get_url")["dest"]
-    assert args.get("force") is True
-    # apply or server_side_apply would bring back the stale-field problem.
-    assert "apply" not in args
-    assert "server_side_apply" not in args
+def apply_block():
+    blocks = [t for t in tasks() if "block" in t]
+    assert len(blocks) == 1
+    return blocks[0]
+
+
+def block_task(name):
+    matches = [t for t in apply_block()["block"] if t["name"] == name]
+    assert len(matches) == 1, name
+    return matches[0]
+
+
+def kubectl_tasks():
+    return [
+        t for t in apply_block()["block"]
+        if "ansible.builtin.command" in t
+        and t["ansible.builtin.command"]["argv"][0] == "kubectl"
+    ]
+
+
+def render(expr, variables):
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar
+
+    return Templar(loader=DataLoader(), variables=variables).template(expr)
+
+
+def test_no_kubernetes_core_k8s_put():
+    # kubernetes.core.k8s force: true PUTs without the live resourceVersion,
+    # and the PDB and every CRD answer 422 (the 2026-12-14 run failed on the
+    # first object). Only kubectl replace, which reads it first, may write.
+    names = [list(t) for t in apply_block()["block"]] + [list(t) for t in tasks()]
+    assert not any("kubernetes.core.k8s" in keys for keys in names)
+
+
+def test_writes_are_kubectl_replace_and_create_only():
+    verbs = [t["ansible.builtin.command"]["argv"][3:5] for t in kubectl_tasks()]
+    for argv in (t["ansible.builtin.command"]["argv"] for t in kubectl_tasks()):
+        # apply or server-side apply would bring back the stale-field problem.
+        assert "apply" not in argv and "--server-side" not in argv, argv
+    assert ["replace", "--dry-run=server"] in verbs
+    assert ["create", "--dry-run=server"] in verbs
+    assert ["replace", "-f"] in verbs
+    assert ["create", "-f"] in verbs
+
+
+def test_every_write_comes_after_the_dry_run_gate():
+    names = [t["name"] for t in apply_block()["block"]]
+    gate = names.index("Check the dry-run accepted every object")
+    for t in kubectl_tasks():
+        argv = t["ansible.builtin.command"]["argv"]
+        if "--dry-run=server" in argv:
+            assert names.index(t["name"]) < gate
+            # The gate also runs under --check, so a check run proves the apply.
+            assert t.get("check_mode") is False
+            assert t.get("changed_when") is False
+        elif argv[3] in ("replace", "create"):
+            assert names.index(t["name"]) > gate
+            assert "check_mode" not in t, "a real write must skip under --check"
+
+
+def test_create_runs_before_replace():
+    names = [t["name"] for t in apply_block()["block"]]
+    assert names.index("Create the Calico objects that do not exist yet") < names.index(
+        "Replace the existing Calico objects"
+    )
+
+
+def test_split_sends_live_objects_to_replace_and_new_ones_to_create():
+    split = block_task("Split the Calico objects into ones to replace and ones to create")
+    facts = split["ansible.builtin.set_fact"]
+    a, b, c = ({"kind": "X", "metadata": {"name": n}} for n in "abc")
+    live = {"results": [
+        {"item": a, "resources": [{"metadata": {"name": "a"}}]},
+        {"item": b, "resources": []},
+        {"item": c, "resources": [{"metadata": {"name": "c"}}]},
+    ]}
+    variables = {"calico_live": live}
+    assert render(facts["calico_to_replace"], variables) == [a, c]
+    assert render(facts["calico_to_create"], variables) == [b]
+
+
+def gate_ok(replace_lines, create_lines, n_replace, n_create):
+    gate = block_task("Check the dry-run accepted every object")
+    variables = {
+        "calico_dry_replace": {"stdout_lines": replace_lines},
+        "calico_dry_create": {"stdout_lines": create_lines},
+        "calico_to_replace": [{}] * n_replace,
+        "calico_to_create": [{}] * n_create,
+    }
+    return all(
+        render("{{ %s }}" % c, variables) is True
+        for c in gate["ansible.builtin.assert"]["that"]
+    )
+
+
+def test_gate_passes_only_when_every_object_is_accepted():
+    ok = [
+        "poddisruptionbudget.policy/calico-kube-controllers replaced (server dry run)",
+        "daemonset.apps/calico-node replaced (server dry run)",
+    ]
+    new = ["customresourcedefinition.apiextensions.k8s.io/x created (server dry run)"]
+    assert gate_ok(ok, new, 2, 1)
+    # One object short, on either side, fails the gate.
+    assert not gate_ok(ok[:1], new, 2, 1)
+    assert not gate_ok(ok, [], 2, 1)
+    # A plain (not dry-run) answer is not acceptance.
+    assert not gate_ok([ok[0], "daemonset.apps/calico-node replaced"], new, 2, 1)
+
+
+def test_gate_tolerates_nothing_to_create():
+    # The create dry-run is skipped when there is nothing new, so its register
+    # has no stdout_lines.
+    ok = ["configmap/calico-config replaced (server dry run)"]
+    assert gate_ok(ok, [], 1, 0)
+
+
+def test_dry_runs_read_the_files_the_writes_use():
+    argvs = [t["ansible.builtin.command"]["argv"] for t in kubectl_tasks()]
+    for verb, f in (("replace", "replace.json"), ("create", "create.json")):
+        files = {a[-1] for a in argvs if a[3] == verb}
+        assert files == {"{{ calico_tmp.path }}/" + f}, files
 
 
 def test_apply_waits_for_the_rollout():
-    args = one("kubernetes.core.k8s")
-    assert args.get("wait") is True
-    assert int(args.get("wait_timeout", 0)) >= 600
+    wait = block_task("Wait for the Calico rollout")
+    argv = wait["ansible.builtin.command"]["argv"]
+    assert "rollout" in argv and "status" in argv
+    assert set(wait["loop"]) == {"daemonset/calico-node", "deployment/calico-kube-controllers"}
+    timeout = [a for a in argv if a.startswith("--timeout=")]
+    assert timeout and int(timeout[0].split("=")[1].rstrip("s")) >= 600
+
+
+def test_temporary_manifests_are_private_and_removed():
+    write = block_task("Write the objects to replace and to create")
+    assert write["ansible.builtin.copy"]["mode"] == "0600"
+    always = apply_block()["always"]
+    assert any(t.get("ansible.builtin.file", {}).get("state") == "absent" for t in always)
 
 
 def test_tasks_run_once_for_the_cluster():
