@@ -83,3 +83,13 @@ def test_no_other_copy_of_the_address_and_no_dead_one():
             dead.append(rel)
     assert copies == [], f"use alertmanager_url instead of a literal: {copies}"
     assert dead == [], f"192.168.1.230 is Prometheus, nothing listens on 9093: {dead}"
+
+
+def test_pfsense_syslog_heal_unit_renders_to_the_shared_address():
+    defaults = yaml.safe_load((REPO / "roles/cmd_center/defaults/main.yml").read_text())
+    text = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
+        (REPO / "roles/cmd_center/templates/pfsense-syslog-heal.service.j2").read_text()).render(
+            **{**defaults, **GROUP_ALL, "ansible_user": "ladino", "ansible_managed": "managed",
+               "ansible_automation_repo_path": "/var/lib/ansible-quasarlab/repo"})
+    assert f"Environment=PSH_ALERTMANAGER_URL={URL}\n" in text
+

@@ -202,3 +202,15 @@ cmd_center_memory_sync_enabled: true
 cmd_center_memory_sync_repo: "/home/{{ ansible_user }}/code/claude-config"
 cmd_center_memory_sync_schedule: "*-*-* 00/6:17:00"
 cmd_center_memory_sync_prom_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/memory_sync.prom"
+
+# Restart pfSense syslogd when Loki reports pfSense silent
+# (tasks/pfsense_syslog_heal.yml). Off by default; enabled only for
+# command-center1, whose secret cache holds pfsense_api_key.
+cmd_center_pfsense_syslog_heal_enabled: false
+cmd_center_pfsense_syslog_heal_api_address: 192.168.1.1
+# The only SAN of the pinned webConfigurator certificate.
+cmd_center_pfsense_syslog_heal_api_name: pfSense-6472a30d900a2
+cmd_center_pfsense_syslog_heal_interval: 5min
+# LogSourceSilent stays active until Loki sees a new line and the ruler
+# resolves it, so without a cooldown every run would restart syslogd again.
+cmd_center_pfsense_syslog_heal_cooldown_secs: 1800

@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Restart pfSense syslogd when Loki reports pfSense silent
+Documentation=https://github.com/mithr4ndir/ansible-quasarlab/blob/main/docs/runbooks.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The owner of the secret cache. No OP_SERVICE_ACCOUNT_TOKEN is set (and the
+# script unsets it), so the cache is only ever read, never refreshed.
+User={{ ansible_user }}
+Group={{ ansible_user }}
+ExecStart=/usr/local/bin/pfsense-syslog-heal
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# The one Alertmanager address, alertmanager_url in group_vars/all (#235).
+Environment=PSH_ALERTMANAGER_URL={{ alertmanager_url }}
+Environment=PSH_OP_CACHE_LIB={{ ansible_automation_repo_path }}/scripts/lib/op-secret-cache.sh
+Environment=PSH_PFSENSE_CA=/etc/pfsense-syslog-heal/pfsense-webconfigurator.pem
+Environment=PSH_PFSENSE_API_NAME={{ cmd_center_pfsense_syslog_heal_api_name }}
+Environment=PSH_PFSENSE_API_ADDRESS={{ cmd_center_pfsense_syslog_heal_api_address }}
+Environment=PSH_COOLDOWN_SECS={{ cmd_center_pfsense_syslog_heal_cooldown_secs }}
+Environment=PSH_STATE_DIR=%S/pfsense-syslog-heal
+StateDirectory=pfsense-syslog-heal
+StateDirectoryMode=0700
+# Bound the oneshot: systemd never re-triggers a timer whose service is still
+# activating, so a hung run would silently end every later check.
+TimeoutStartSec=300
+PrivateTmp=yes
+NoNewPrivileges=yes

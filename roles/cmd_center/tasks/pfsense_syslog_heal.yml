@@ -1,0 +1,80 @@
+---
+# Restart pfSense's syslogd when Loki reports pfSense silent. See
+# files/pfsense-syslog-heal.sh for why the pfSense Service Watchdog package
+# alone does not cover the failure (FreeBSD syslogd drops a UDP remote target
+# after ECONNREFUSED and keeps running).
+#
+#   /usr/local/bin/pfsense-syslog-heal          the script, root-owned so the
+#                                               user it runs as cannot rewrite it
+#   /etc/pfsense-syslog-heal/pfsense-webconfigurator.pem
+#                                               pinned pfSense GUI certificate
+#   pfsense-syslog-heal.timer (system)          every 5 minutes as ansible_user
+#
+# Gated in main.yml on cmd_center_pfsense_syslog_heal_enabled, which defaults
+# to false and is set true only in host_vars/command-center1, the host whose
+# secret cache holds pfsense_api_key. Retire it with the pfSense to OPNsense
+# migration (docs/upgrades/opnsense-migration.md): OPNsense ships syslog over
+# TCP with syslog-ng, which reconnects on its own.
+#
+# Depends on:
+#   - ansible_timers.yml   the automation checkout whose scripts/lib provides
+#                          the secret cache
+
+- name: Install pfsense-syslog-heal script
+  ansible.builtin.copy:
+    src: pfsense-syslog-heal.sh
+    dest: /usr/local/bin/pfsense-syslog-heal
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - pfsense_syslog_heal
+
+- name: Create the pfSense certificate directory
+  ansible.builtin.file:
+    path: /etc/pfsense-syslog-heal
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - pfsense_syslog_heal
+
+# One copy of the certificate in the repo: the pfSense version reader in
+# roles/monitoring/node_exporter pins the same one.
+- name: Pin the pfSense webConfigurator certificate
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../monitoring/node_exporter/files/pfsense-webconfigurator.pem"
+    dest: /etc/pfsense-syslog-heal/pfsense-webconfigurator.pem
+    owner: root
+    group: root
+    mode: '0644'
+  tags:
+    - pfsense_syslog_heal
+
+- name: Deploy pfsense-syslog-heal systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - pfsense-syslog-heal.service
+    - pfsense-syslog-heal.timer
+  notify:
+    - Reload systemd
+    - Restart pfsense-syslog-heal timer
+  tags:
+    - pfsense_syslog_heal
+
+# daemon_reload here as well as in the handler: on the first run the timer is
+# enabled before handlers fire, and systemd would not know the new unit yet.
+- name: Enable and start pfsense-syslog-heal timer
+  ansible.builtin.systemd:
+    name: pfsense-syslog-heal.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  tags:
+    - pfsense_syslog_heal
