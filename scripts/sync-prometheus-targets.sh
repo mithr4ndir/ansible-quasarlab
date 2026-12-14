@@ -38,33 +38,19 @@ cd "$(dirname "$0")/.."
 
 # Capture stderr from ansible-inventory so plugin errors are visible
 inventory_stderr=$(mktemp)
-ansible-inventory --list 2>"$inventory_stderr" | python3 -c "
-import json, sys
+inventory_json=$(mktemp)
+previous_json=$(mktemp)
+ansible-inventory --list 2>"$inventory_stderr" >"$inventory_json"
 
-data = json.load(sys.stdin)
-hostvars = data.get('_meta', {}).get('hostvars', {})
+# What the ConfigMap holds now. A running host that has no address this time
+# keeps its entry from here instead of silently dropping out (k8cluster3,
+# 2026-12-13). Empty when the ConfigMap does not exist yet.
+kubectl get configmap "${CONFIGMAP_NAME}" --namespace="${NAMESPACE}" \
+  -o jsonpath='{.data.vm-targets\.json}' >"$previous_json" 2>/dev/null || : >"$previous_json"
 
-def get_hosts(group_name):
-    group = data.get(group_name, {})
-    hosts = set(group.get('hosts', []))
-    for child in group.get('children', []):
-        hosts.update(get_hosts(child))
-    return hosts
-
-linux_hosts = get_hosts('linux')
-
-targets = []
-for host in sorted(linux_hosts):
-    hv = hostvars.get(host, {})
-    ip = hv.get('ansible_host', '')
-    if ip:
-        targets.append({
-            'targets': [f'{ip}:${PORT}'],
-            'labels': {'instance': host}
-        })
-
-print(json.dumps(targets, indent=2))
-" > /tmp/vm-targets.json
+python3 "${SCRIPT_DIR}/lib/file_sd_targets.py" "$inventory_json" "$previous_json" "${PORT}" \
+  >/tmp/vm-targets.json
+rm -f "$inventory_json" "$previous_json"
 
 if [[ -s "$inventory_stderr" ]]; then
     echo "${LOG_PREFIX} ansible-inventory stderr:" >&2

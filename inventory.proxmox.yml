@@ -14,7 +14,21 @@ want_proxmox_nodes_ansible_host: false
 
 # Map VM name to inventory hostname
 compose:
-  ansible_host: proxmox_agent_interfaces | selectattr('name', 'ne', 'lo') | map(attribute='ip-addresses') | first | select('match', '^[0-9]') | first | regex_replace('/.*', '')
+  # The first IPv4 address on a real interface, in the order the guest agent
+  # lists them. The old expression took the first interface that was not lo.
+  # On 2026-12-13 k8cluster3's agent listed a Calico veth (cali3ea804811c9,
+  # IPv6 link-local only) ahead of eth0, so it got no ansible_host: its name
+  # does not resolve, and it dropped out of the Prometheus file_sd targets
+  # (PveGuestNotScraped from 22:26Z). Container, CNI, bridge and tunnel
+  # interfaces are skipped by name; they never carry the address the host is
+  # reached on. tests/test_inventory_ansible_host.py replays every running
+  # Linux VM's live interface list through this.
+  ansible_host: >-
+    proxmox_agent_interfaces
+    | rejectattr('name', 'match', '^(lo|cali|docker|br-|veth|virbr|kube-|tunl|vxlan|flannel|cni|wg|tailscale)')
+    | map(attribute='ip-addresses') | flatten
+    | select('match', '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/')
+    | map('regex_replace', '/.*', '') | first
   ansible_user: "'ladino'"
 
 # Group VMs by their Proxmox tags: each tag becomes a group of the same name.
