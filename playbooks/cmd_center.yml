@@ -5,7 +5,9 @@
     - common/apps/kubectl
     - cmd_center
     - onepassword_cli
-    - k8s/cni
+    # Tagged so a Calico upgrade can run alone: --tags calico
+    - role: k8s/cni
+      tags: [calico]
     # Tagged so an Argo CD upgrade can run alone: --tags argocd
     - role: k8s/argocd
       tags: [argocd]

@@ -1,12 +1,34 @@
-- name: Download Calico manifest
-  get_url:
-    url: https://raw.githubusercontent.com/projectcalico/calico/v3.30.2/manifests/calico.yaml
-    dest: /tmp/calico.yaml
+# Calico is installed from the upstream manifest (no operator, no Argo CD app).
+# The manifest is pinned by version and sha256 in group_vars/all/main.yml, so a
+# moved tag or a tampered download fails here instead of reaching the cluster.
+- name: Download the pinned Calico manifest
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests/calico.yaml"
+    dest: "/tmp/calico-{{ calico_version }}.yaml"
+    checksum: "sha256:{{ calico_manifest_sha256 }}"
+    mode: "0644"
+  # Download in --check too, so the apply task below has a file to read and
+  # check mode reports which objects would change instead of failing.
+  check_mode: false
   run_once: true
 
-- name: Apply Calico manifests declaratively
+# force: true makes every object a PUT (replace), so each one ends up exactly as
+# the manifest says. The cluster was first installed with a kubectl client-side
+# apply in 2025-07, and both a strategic-merge patch (this task's old behaviour)
+# and a server-side apply keep list entries the new manifest drops, because the
+# old field manager still owns them. In 3.32 the calico-node init container
+# mount-bpffs was renamed ebpf-bootstrap: a server-side dry-run of the 3.32.4
+# DaemonSet against the live cluster kept mount-bpffs on the 3.30.2 image next
+# to the new one, while a replace dry-run left only the three 3.32 containers.
+# Replace also writes no last-applied annotation, so CRD size is no issue.
+# wait: true holds the play until calico-node has rolled on every node and the
+# kube-controllers Deployment is available.
+- name: Apply the Calico manifest by replacing every object
   kubernetes.core.k8s:
     kubeconfig: "{{ kubeconfig_path }}"
     state: present
-    src: /tmp/calico.yaml
+    src: "/tmp/calico-{{ calico_version }}.yaml"
+    force: true
+    wait: true
+    wait_timeout: 900
   run_once: true
