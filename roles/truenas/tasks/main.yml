@@ -8,7 +8,10 @@
   ansible.builtin.file:
     path: "{{ truenas_textfile_dir }}"
     state: directory
-    mode: "1777"
+    # The exporter runs as root; nothing else needs to write here.
+    owner: "{{ node_exporter_textfile_dir_owner | default('root') }}"
+    group: root
+    mode: "{{ node_exporter_textfile_dir_mode | default('1755') }}"
   become: true
 
 - name: Deploy the ZFS and SMART textfile exporter

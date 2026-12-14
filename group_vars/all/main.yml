@@ -32,4 +32,17 @@ argocd_version: "v3.6.6"
 argocd_namespace: "argocd"
 argocd_server_service_type: "LoadBalancer"
 
+# node_exporter textfile collector directory (issue #164). It was 1777, so any
+# local process could add a .prom file that node_exporter serves as real, or
+# redeclare a metric and fail the whole textfile scrape. Now it is owned by the
+# one account per host that writes to it besides root, mode 1755: root and that
+# owner write, node_exporter and everyone else only read. Every role that
+# creates the directory uses these two values, so they cannot fight. Hosts
+# with a non-root writer set the owner in host_vars (command-center1: ladino,
+# postgresql: postgres). Owner rather than a shared group, because ladino's
+# writers include user-systemd units whose long-lived user manager would not
+# see a new group until it restarts.
+node_exporter_textfile_dir_owner: root
+node_exporter_textfile_dir_mode: "1755"
+
 kubeconfig_path: "/home/{{ ansible_user }}/.kube/config"

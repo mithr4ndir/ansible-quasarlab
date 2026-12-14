@@ -596,7 +596,10 @@
   ansible.builtin.file:
     path: "{{ pbs_metrics_textfile_dir }}"
     state: directory
-    mode: '01777'
+    # Same owner and mode as the node_exporter role, so the two cannot fight.
+    owner: "{{ node_exporter_textfile_dir_owner | default('root') }}"
+    group: root
+    mode: "{{ node_exporter_textfile_dir_mode | default('1755') }}"
   when: pbs_metrics_enabled | bool
   tags:
     - pbs-metrics
