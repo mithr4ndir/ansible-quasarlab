@@ -161,7 +161,12 @@ The script and the systemd units live under `/var/lib/node_exporter` and
 boot environment**. A TrueNAS version upgrade creates a new BE and they will not
 carry over. `node_exporter` itself already has exactly this exposure, which is
 why this role sits alongside it: one `monitoring.yml` run after an upgrade
-restores both. The syslog setting is in the config DB and is not affected, but its shape changes in 25.04 (a `syslogservers` list), so the role sends whichever shape the live config has. Upgrade procedure: `docs/upgrades/truenas27.md`.
+restores both. The node_exporter account is not in that set any more: it is
+created through the middleware (`user.create`, node_exporter role with
+`node_exporter_truenas_account`), because TrueNAS rewrites `/etc/passwd` from
+its config DB. The POSTINIT entry `truenas_node_exporter_postinit_command`
+only restarts the unit after boot, and does nothing on a new BE where the unit
+is not installed yet. The syslog setting is in the config DB and is not affected, but its shape changes in 25.04 (a `syslogservers` list), so the role sends whichever shape the live config has. Upgrade procedure: `docs/upgrades/truenas27.md`.
 
 ## The UGREEN IT8613 watchdog
 
