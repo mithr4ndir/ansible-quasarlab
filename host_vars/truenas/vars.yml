@@ -1,6 +1,8 @@
 ---
 # TrueNAS SCALE has a read-only /usr (ZFS boot pool)
 node_exporter_install_dir: /var/lib/node_exporter
+# /etc/passwd is generated from the config DB, so create the account there.
+node_exporter_truenas_account: true
 
 # Systemd service monitoring
 node_exporter_systemd_enabled: true

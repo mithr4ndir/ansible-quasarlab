@@ -350,7 +350,9 @@
   register: truenas_initscripts_raw
   changed_when: false
   check_mode: false
-  when: truenas_wdt_disable_enabled | bool
+  when: >-
+    truenas_wdt_disable_enabled | bool
+    or truenas_node_exporter_postinit_enabled | bool
 
 # Matches the current inline command and the legacy entry that ran
 # truenas_wdt_script, so the legacy entry is converted in place below instead
@@ -426,4 +428,70 @@
       truenas_wdt_postinit[0].command != truenas_wdt_postinit_command
       or not (truenas_wdt_postinit[0].enabled | default(false) | bool)
       or truenas_wdt_postinit[0].timeout | default(0) | int != truenas_wdt_postinit_timeout | int
+  changed_when: true
+
+# The node_exporter POSTINIT entry was created by hand and carried
+# groupadd/useradd. Matching it by its useradd call converts that entry in
+# place instead of adding a second one beside it.
+- name: Identify the POSTINIT entries that restart node_exporter
+  ansible.builtin.set_fact:
+    truenas_node_exporter_postinit: >-
+      {{ (truenas_initscripts_raw.stdout | from_json)
+         | selectattr('when', 'equalto', 'POSTINIT')
+         | selectattr('command', 'search', 'node_exporter')
+         | selectattr('command', 'search', 'useradd|systemctl .*restart node_exporter')
+         | list }}
+  when: truenas_node_exporter_postinit_enabled | bool
+
+- name: Assert at most one POSTINIT entry restarts node_exporter
+  ansible.builtin.assert:
+    that:
+      - truenas_node_exporter_postinit | length <= 1
+    fail_msg: >-
+      {{ truenas_node_exporter_postinit | length }} POSTINIT entries restart
+      node_exporter (ids
+      {{ truenas_node_exporter_postinit | map(attribute='id') | list | join(', ') }}).
+      initshutdownscript.create appends without checking. Remove the extras
+      with `midclt call initshutdownscript.delete <id>` and re-run.
+    quiet: true
+  when: truenas_node_exporter_postinit_enabled | bool
+
+- name: Register the node_exporter restart as a TrueNAS POSTINIT command
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - initshutdownscript.create
+      - "{{ {'type': 'COMMAND',
+             'command': truenas_node_exporter_postinit_command,
+             'when': 'POSTINIT',
+             'enabled': true,
+             'timeout': truenas_node_exporter_postinit_timeout,
+             'comment': truenas_node_exporter_postinit_comment} | to_json }}"
+  become: true
+  when:
+    - truenas_node_exporter_postinit_enabled | bool
+    - truenas_node_exporter_postinit | length == 0
+  changed_when: true
+
+- name: Converge the node_exporter POSTINIT entry
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - initshutdownscript.update
+      - "{{ truenas_node_exporter_postinit[0].id | string }}"
+      - "{{ {'command': truenas_node_exporter_postinit_command,
+             'enabled': true,
+             'timeout': truenas_node_exporter_postinit_timeout,
+             'comment': truenas_node_exporter_postinit_comment} | to_json }}"
+  become: true
+  when:
+    - truenas_node_exporter_postinit_enabled | bool
+    - truenas_node_exporter_postinit | length == 1
+    - >-
+      truenas_node_exporter_postinit[0].command != truenas_node_exporter_postinit_command
+      or not (truenas_node_exporter_postinit[0].enabled | default(false) | bool)
+      or truenas_node_exporter_postinit[0].timeout | default(0) | int != truenas_node_exporter_postinit_timeout | int
+      or truenas_node_exporter_postinit[0].comment | default('') != truenas_node_exporter_postinit_comment
   changed_when: true

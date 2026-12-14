@@ -119,3 +119,23 @@ truenas_wdt_postinit_command: >-
   c=r(32)<<8|r(33);c==34323 or (q(),sys.exit('ugreen-wdt: refusing to write, expected chip 0x8613, found 0x%04x'%c));o(7,46);o(7,47);b=r(115);
   w(115,0);w(116,0);a=r(115);q();print('ugreen-wdt: chip 0x%04x timeout 0x%02x -> 0x%02x'%(c,b,a));
   sys.exit(0 if a==0 else 'ugreen-wdt: FAILED, timeout register did not clear')"
+
+# POSTINIT entry that restarts node_exporter once the middleware is up. It
+# used to recreate the account with groupadd/useradd as well. On 25.x that is
+# useless (the middleware rewrites /etc/passwd from its database seconds
+# later), and on the first boot of a new boot environment the unit file is
+# not there at all, so `systemctl restart` failed and middlewared logged the
+# entry as failed (the sss_cache lines in that log are harmless stderr from
+# useradd). The account now lives in the config database (node_exporter role,
+# node_exporter_truenas_account), and this entry only restarts the unit when
+# the unit exists. --no-block, so it never delays the watchdog entry behind it.
+truenas_node_exporter_postinit_enabled: true
+truenas_node_exporter_unit_path: /etc/systemd/system/node_exporter.service
+truenas_node_exporter_postinit_comment: >-
+  Restart node_exporter after boot (account in the config DB, unit per boot environment, managed by Ansible)
+truenas_node_exporter_postinit_timeout: 30
+truenas_node_exporter_postinit_command: >-
+  if [ -f {{ truenas_node_exporter_unit_path }} ];
+  then systemctl reset-failed node_exporter; systemctl --no-block restart node_exporter;
+  else echo 'node_exporter: no unit in this boot environment yet, the hourly Ansible run installs it';
+  fi

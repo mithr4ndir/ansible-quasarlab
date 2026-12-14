@@ -142,6 +142,33 @@ stall on it during the reboot and recover by itself.
    the bay LEDs and the watchdog unit, all of which lived in the old BE.
 10. Expire the silences. Record the outcome in reports/upgrades.md.
 
+### Window A notes (run 2026-12-14, 24.10.2.4 to 25.04.2.6 to 25.10.8)
+
+Done remotely by the operator (user decision), watchdog held on both new boot
+environments (uptime 324 s and 323 s, ix-postinit success, entry 2 inline).
+Two findings:
+
+- **freenas-proxmox 2.4.0 needed two patches for 25.x** (owned by
+  expert-proxmox, to be codified in the pve role). `FreeNAS.pm` probes
+  `/api/v1.0/system/version/`, which 25.04 removed (404), and its version
+  regexes expect `TrueNAS-SCALE-...`, while 25.x reports `TrueNAS-25.04.2.6`.
+  So it stayed on the v1.0 resources and the step 5 canary failed. Hot patch on
+  pve and pve2: the API ping goes to `/api/v2.0/system/version`, plus a new
+  branch for `TrueNAS-N.N.N(.N)`. Backup at
+  `/root/FreeNAS.pm.pre-25.04-20261214`. After the patch the canary logged
+  `Using API version v2.0` and 106 booted. A package reinstall or upgrade
+  reverts the hot patch until the pve role carries it.
+- **POSTINIT entry 1 (node_exporter) failed on both new boot environments.**
+  The hand-made entry ran groupadd/useradd and `systemctl restart
+  node_exporter`. The `sss_cache ... Unable to open config database` lines in
+  the middleware log are harmless stderr from useradd. The failure was the
+  missing unit (it lives in the old BE's `/etc`), and middlewared rewrote
+  `/etc/passwd` 3 s after postinit anyway, so a useradd account never lasts on
+  25.x. Fixed in Ansible: the account is created with `user.create` (config
+  DB, survives reboots and BEs), and entry 1 is converged to restart the unit
+  only if it exists. On the first boot of a new BE, node_exporter (`:9100`),
+  the ZFS/SMART exporter and the bay LEDs stay down until step 9 runs.
+
 Expect after Window A: a TrueNAS alert about deprecated REST use (the PVE
 plugin and the config backup). That is the countdown to Window B, not a fault.
 

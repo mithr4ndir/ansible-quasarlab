@@ -5,6 +5,36 @@
     shell: /usr/sbin/nologin
     system: true
     create_home: false
+  when: not (node_exporter_truenas_account | bool)
+
+# TrueNAS regenerates /etc/passwd and /etc/group from its config database on
+# every boot and on account changes (on 25.10.8 it rewrote them 3 s after
+# ix-postinit), so a useradd account disappears again within seconds. An
+# account created through the middleware lives in the config database and
+# survives reboots and new boot environments.
+- name: Manage the node_exporter account in the TrueNAS config database
+  when: node_exporter_truenas_account | bool
+  block:
+    - name: Look up the node_exporter account in the TrueNAS config database
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - user.query
+          - "{{ [['username', '=', node_exporter_truenas_user.username]] | to_json }}"
+      register: node_exporter_truenas_user_query
+      changed_when: false
+      check_mode: false
+
+    - name: Create the node_exporter account through the TrueNAS middleware
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - user.create
+          - "{{ node_exporter_truenas_user | to_json }}"
+      when: node_exporter_truenas_user_query.stdout | from_json | length == 0
+      changed_when: true
 
 - name: Check if node_exporter binary exists
   ansible.builtin.stat:
