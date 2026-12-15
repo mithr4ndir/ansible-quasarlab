@@ -524,3 +524,89 @@ def test_move_play_only_runs_when_asked():
     play = next(p for p in load(PLAYBOOK) if "move" in p.get("tags", []))
     assert "never" in play["tags"]
     assert PVE["pve_truenas_plugin_move_batch"] == []
+
+
+# --- Follow-ups from the #326 review --------------------------------------------
+
+# Every task whose registered result can hold a storage credential. `pvesh get
+# /storage` returns every entry's options, freenas_password of the old entry
+# included (seen live on pve2, 2026-12-15), and tn_api_key of the new one once
+# it exists. A later set_fact that drops the key does not clean the result the
+# callbacks (ARA, -v) already received.
+CREDENTIAL_READS = re.compile(r"pvesh\s+get\s+/storage|/etc/pve/storage\.cfg|pvesm\s+(add|set)\b|tn_api_key")
+
+
+def playbook_tasks() -> list[tuple[str, dict]]:
+    out = []
+    for play in load(PLAYBOOK):
+        for section in ("pre_tasks", "tasks", "post_tasks"):
+            out.extend((PLAYBOOK.name, t) for t in flatten(play.get(section, []) or []))
+    return out
+
+
+def test_every_task_whose_result_can_carry_a_credential_is_no_log():
+    hits = [(f, t) for f, t in all_role_tasks() + playbook_tasks()
+            if "block" not in t
+            and CREDENTIAL_READS.search(yaml.safe_dump({k: v for k, v in t.items() if k != "name"}))]
+    names = {t["name"] for _, t in hits}
+    # The two reads Codex and the live field list pointed at, by name, so the
+    # test cannot pass by matching nothing.
+    assert {"Read the configured storages", "Read the live storage entry"} <= names
+    for f, t in hits:
+        assert t.get("no_log") is True, f"{f}: {t['name']} can carry a credential"
+
+
+def storage_and_move_plays(tmp_path: Path):
+    from ansible.inventory.manager import InventoryManager
+    from ansible.playbook import Playbook
+    from ansible.plugins.loader import init_plugin_loader
+    from ansible.vars.manager import VariableManager
+
+    init_plugin_loader()
+    # A copy of the playbook beside a link to the real roles, so the repo's
+    # vault-encrypted group_vars are out of reach and nothing needs a secret.
+    (tmp_path / "playbooks").mkdir()
+    (tmp_path / "playbooks" / "roles").symlink_to(REPO / "roles")
+    copy = tmp_path / "playbooks" / PLAYBOOK.name
+    shutil.copy(PLAYBOOK, copy)
+    inv = tmp_path / "hosts.ini"
+    inv.write_text("[proxmox]\npve\npve2\n")
+    loader = DataLoader()
+    inventory = InventoryManager(loader=loader, sources=[str(inv)])
+    vm = VariableManager(loader=loader, inventory=inventory)
+    pb = Playbook.load(str(copy), variable_manager=vm, loader=loader)
+    # Play-adjacent group_vars are looked up from the loader's basedir, which
+    # ansible-playbook sets to the playbook's directory; do the same here.
+    loader.set_basedir(str(copy.parent))
+    plays = {}
+    for play in pb.get_plays():
+        tags = set(play.tags or [])
+        if "storage" in tags:
+            plays["storage"] = play
+        elif "move" in tags:
+            plays["move"] = play
+    assert set(plays) == {"storage", "move"}
+    return plays, vm, inventory
+
+
+# A separate play does not inherit the role defaults an earlier play loaded,
+# and a dynamic include_role loads them only after its own `when` is evaluated.
+# This resolves the variables the way the play does: from the play's own scope.
+@pytest.mark.parametrize("which", ["storage", "move"])
+def test_storage_and_move_plays_see_the_role_defaults(which: str, tmp_path: Path):
+    plays, vm, inventory = storage_and_move_plays(tmp_path)
+    variables = vm.get_vars(play=plays[which], host=inventory.get_host("pve2"))
+    assert variables["pve_truenas_plugin_storage_nodes"] == ["pve2"]
+    assert variables["pve_truenas_plugin_move_batch"] == []
+    assert evaluate("inventory_hostname == pve_truenas_plugin_storage_nodes | first",
+                    {**variables, "inventory_hostname": "pve2"})
+    assert not evaluate("inventory_hostname == pve_truenas_plugin_storage_nodes | first",
+                        {**variables, "inventory_hostname": "pve"})
+
+
+def test_host_vars_still_win_over_the_imported_defaults(tmp_path: Path):
+    plays, vm, inventory = storage_and_move_plays(tmp_path)
+    host = inventory.get_host("pve2")
+    host.set_variable("pve_truenas_plugin_storage_nodes", ["pve2", "pve"])
+    variables = vm.get_vars(play=plays["storage"], host=host)
+    assert variables["pve_truenas_plugin_storage_nodes"] == ["pve2", "pve"]
