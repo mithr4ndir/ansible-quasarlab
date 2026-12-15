@@ -206,3 +206,9 @@
   loop: "{{ pve_truenas_plugin_status.results | default([]) | selectattr('stdout', 'defined') | list }}"
   loop_control:
     label: "{{ item.item }}"
+  # A check run skips the `pvesm set` above, so a node it would add (gate 4
+  # widening pve2 to pve2,pve) is still disabled there. Check mode asserts
+  # only the nodes the live entry already serves; a real run asserts them all.
+  when: >-
+    not ansible_check_mode
+    or item.item in (pve_truenas_plugin_live.nodes | default('')).split(',')
