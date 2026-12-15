@@ -76,10 +76,12 @@ def test_disabled_and_not_installing_by_default():
     assert PVE["pve_truenas_plugin_install"] is False
 
 
-@pytest.mark.parametrize("host", ["pve", "pve2"])
-def test_no_host_enables_the_plugin_yet(host: str):
+# Gate 1 enables pve2 only; pve follows at gate 4 after the 24 h soak.
+@pytest.mark.parametrize("host, enabled", [("pve", False), ("pve2", True)])
+def test_only_the_staging_host_enables_the_plugin(host: str, enabled: bool):
     host_vars = yaml.safe_load((REPO / "host_vars" / host / "vars.yml").read_text()) or {}
-    assert not host_vars.get("pve_truenas_plugin_enabled", False)
+    assert host_vars.get("pve_truenas_plugin_enabled", False) is enabled
+    assert "pve_truenas_plugin_install" not in host_vars
 
 
 def test_hourly_proxmox_run_includes_the_role_but_never_installs():
