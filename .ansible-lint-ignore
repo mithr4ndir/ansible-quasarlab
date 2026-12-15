@@ -101,3 +101,6 @@ roles/wazuh_manager/tasks/main.yml yaml[line-length]
 roles/wazuh_manager/tasks/retention.yml yaml[line-length]
 site.yml name[play]
 tests/fixtures/crowdsec-firewall-bouncer-0.0.38.yaml yaml[comments]
+# Nested role under roles/k8s/: role-name[path] fires on every reference to
+# one (roles:, role:, import_role), so the nesting convention is the cause.
+playbooks/k8s_containerd.yml role-name[path]

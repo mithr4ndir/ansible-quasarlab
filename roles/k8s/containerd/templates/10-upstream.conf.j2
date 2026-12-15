@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+# Run the upstream containerd from roles/k8s/containerd, not Ubuntu's
+# /usr/bin/containerd. Everything else in the packaged unit is identical to
+# upstream's containerd.service, so only ExecStart is overridden.
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/containerd

@@ -1,3 +1,6 @@
+- name: Install the pinned upstream containerd and runc
+  ansible.builtin.import_tasks: install.yml
+
 - name: Dump default containerd config (once only)
   ansible.builtin.shell: containerd config default | tee /etc/containerd/config.toml > /dev/null
   args:

@@ -702,6 +702,49 @@ Verify:
 
 Rollback: `ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini -e k8s_kube_proxy_mode=ipvs`.
 
+### Upgrading containerd
+
+containerd and runc come from the upstream release artifacts, pinned by
+version and sha256 in `roles/k8s/containerd/defaults/main.yml`, not from
+Ubuntu (noble ships 2.2.1, and Kubernetes 1.35 and 1.36 list containerd 2.3.0+
+as supported). Ubuntu's `containerd` and `runc` packages stay installed and
+held, because `docker.io` depends on them; a systemd drop-in
+(`/etc/systemd/system/containerd.service.d/10-upstream.conf`) makes the
+packaged unit run `/usr/local/bin/containerd`, and `/usr/local/sbin/runc`
+comes first on its PATH. Each version unpacks into `/opt/k8s-containerd/<version>`
+and `/opt/k8s-runc/<version>`, with `/usr/local` symlinks into them.
+
+The config file is not rewritten. containerd 2.3 migrates the `version = 2`
+file in memory at every start and leaves it alone, so a rollback still reads
+it. Checked against the live files on 2026-12-15: default runtime, cgroup
+driver and sandbox image are the same as under 2.2.1.
+
+No timer runs the playbook. One node at a time, the etcd leader last, as ladino
+from `/var/lib/ansible-quasarlab/repo` at `origin/main`:
+
+```bash
+# 1. Gates as for a Kubernetes upgrade: 3 nodes Ready, etcd 3/3 healthy,
+#    Argo CD all Healthy, no critical alerts.
+# 2. Dry run. On a node that is still schedulable it reports that a real run
+#    would refuse, and changes nothing.
+ansible-playbook playbooks/k8s_containerd.yml -i inventory-cache.ini --limit k8cluster1 --check --diff
+# 3. Drain without evicting the SQLite apps on NFS (see "Rebooting the Kubernetes nodes" above).
+#    Their containers keep running across the restart: the unit has
+#    KillMode=process, so the shims outlive containerd.
+kubectl drain k8cluster1 --ignore-daemonsets --delete-emptydir-data --timeout=600s \
+  --pod-selector='app.kubernetes.io/name notin (sonarr,radarr,prowlarr,bazarr,jellyseerr,qbittorrent)'
+# 4. For real: unpacks, links, restarts containerd and kubelet, and checks the
+#    daemon reports the pinned version.
+ansible-playbook playbooks/k8s_containerd.yml -i inventory-cache.ini --limit k8cluster1
+kubectl uncordon k8cluster1
+# 5. Node Ready, every pod back, Argo CD healthy, before the next node.
+```
+
+Rollback on one node: run it again with the previous version and sha256 in
+`-e`, or remove the drop-in and point `/usr/local/sbin/runc` back at
+`/usr/sbin/runc`, then `systemctl daemon-reload` and restart containerd and
+kubelet on a drained node.
+
 ### Rebooting a Proxmox node
 
 A PVE host reboot is planned maintenance, never a quick fix for a
