@@ -20,8 +20,10 @@ k8s_containerd_runc_url: "https://github.com/opencontainers/runc/releases/downlo
 
 # Every version lives in its own directory, and /usr/local/{bin,sbin} hold
 # symlinks into it, so a rollback is the old version number and one more run.
-k8s_containerd_prefix: /opt/containerd
-k8s_containerd_runc_prefix: /opt/runc
+# Not /opt/containerd: that is containerd's own opt plugin directory
+# ([plugins."io.containerd.internal.v1.opt"] path), already on every node.
+k8s_containerd_prefix: /opt/k8s-containerd
+k8s_containerd_runc_prefix: /opt/k8s-runc
 k8s_containerd_binaries:
   - containerd
   - containerd-shim-runc-v2

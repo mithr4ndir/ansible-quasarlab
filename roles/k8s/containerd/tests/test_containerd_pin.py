@@ -144,10 +144,16 @@ def test_check_mode_reports_instead_of_failing() -> None:
 
 def test_unpack_skips_only_in_check_mode_before_the_download() -> None:
     t = task("Unpack containerd into its version directory")
-    for check, changed, runs in ((True, True, False), (True, False, True),
-                                 (False, True, True), (False, False, True)):
-        v = {"ansible_check_mode": check, "k8s_containerd_tarball": {"changed": changed}}
-        assert when_holds(t, v) is runs, (check, changed)
+    # The download is skipped (not changed) in check mode when the directory
+    # is new, so the directory has to count too (k8cluster1, 2026-12-15:
+    # "dest '/opt/containerd/2.3.8' must be an existing dir").
+    for check, dirs, tarball, runs in (
+            (True, True, False, False), (True, False, True, False),
+            (True, False, False, True), (False, True, True, True),
+            (False, False, False, True)):
+        v = {"ansible_check_mode": check, "k8s_containerd_dirs": {"changed": dirs},
+             "k8s_containerd_tarball": {"changed": tarball}}
+        assert when_holds(t, v) is runs, (check, dirs, tarball)
 
 
 def restart_vars(running: str, **changed: bool) -> dict:
@@ -175,10 +181,10 @@ def test_kubelet_restarts_only_after_containerd_did() -> None:
 
 def test_links_point_into_the_version_directories() -> None:
     bins = task("Point /usr/local/bin at the pinned containerd")["ansible.builtin.file"]
-    assert render(bins["src"], {**DEFAULTS, "item": "ctr"}) == "/opt/containerd/2.3.8/bin/ctr"
+    assert render(bins["src"], {**DEFAULTS, "item": "ctr"}) == "/opt/k8s-containerd/2.3.8/bin/ctr"
     assert bins["force"] is True and bins["state"] == "link"
     runc = task("Point /usr/local/sbin/runc at the pinned runc")["ansible.builtin.file"]
-    assert render(runc["src"], DEFAULTS) == "/opt/runc/1.5.3/runc"
+    assert render(runc["src"], DEFAULTS) == "/opt/k8s-runc/1.5.3/runc"
     assert runc["dest"] == "/usr/local/sbin/runc"
 
 
@@ -215,3 +221,15 @@ def test_packaged_unit_is_installed_before_the_restart() -> None:
     assert pkg < names.index("Restart containerd onto the pinned version")
     apt = INSTALL[pkg]["ansible.builtin.apt"]
     assert apt["state"] == "present"
+
+
+def test_downloads_skip_only_in_check_mode_before_their_directory_exists() -> None:
+    # --check on k8cluster1 (2026-12-15) failed with "Destination
+    # /var/cache/k8s-containerd does not exist": the directory task only
+    # reported a change.
+    for name in ("Download the containerd release", "Download runc"):
+        t = task(name)
+        for check, changed, runs in ((True, True, False), (True, False, True),
+                                     (False, True, True), (False, False, True)):
+            v = {"ansible_check_mode": check, "k8s_containerd_dirs": {"changed": changed}}
+            assert when_holds(t, v) is runs, (name, check, changed)

@@ -70,6 +70,7 @@
     - "{{ k8s_containerd_prefix }}/{{ k8s_containerd_version }}"
     - "{{ k8s_containerd_runc_prefix }}/{{ k8s_containerd_runc_version }}"
     - /var/cache/k8s-containerd
+  register: k8s_containerd_dirs
 
 - name: Download the containerd release
   ansible.builtin.get_url:
@@ -80,6 +81,9 @@
     group: root
     mode: "0644"
   register: k8s_containerd_tarball
+  # In check mode a new version's directory was not created, and get_url
+  # fails on a missing destination directory (k8cluster1, 2026-12-15).
+  when: not (ansible_check_mode and k8s_containerd_dirs is changed)
 
 - name: Unpack containerd into its version directory
   ansible.builtin.unarchive:
@@ -89,9 +93,9 @@
     creates: "{{ k8s_containerd_prefix }}/{{ k8s_containerd_version }}/bin/containerd"
     owner: root
     group: root
-  # In check mode the download above did not happen, so there is nothing to
-  # unpack yet.
-  when: not (ansible_check_mode and k8s_containerd_tarball is changed)
+  # In check mode the download above did not happen, or its directory does
+  # not exist yet, so there is nothing to unpack into.
+  when: not (ansible_check_mode and (k8s_containerd_dirs is changed or k8s_containerd_tarball is changed))
 
 - name: Download runc
   ansible.builtin.get_url:
@@ -101,6 +105,9 @@
     owner: root
     group: root
     mode: "0755"
+  # In check mode a new version's directory was not created, and get_url
+  # fails on a missing destination directory (k8cluster1, 2026-12-15).
+  when: not (ansible_check_mode and k8s_containerd_dirs is changed)
 
 - name: Point /usr/local/bin at the pinned containerd
   ansible.builtin.file:

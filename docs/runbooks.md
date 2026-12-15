@@ -711,8 +711,8 @@ as supported). Ubuntu's `containerd` and `runc` packages stay installed and
 held, because `docker.io` depends on them; a systemd drop-in
 (`/etc/systemd/system/containerd.service.d/10-upstream.conf`) makes the
 packaged unit run `/usr/local/bin/containerd`, and `/usr/local/sbin/runc`
-comes first on its PATH. Each version unpacks into `/opt/containerd/<version>`
-and `/opt/runc/<version>`, with `/usr/local` symlinks into them.
+comes first on its PATH. Each version unpacks into `/opt/k8s-containerd/<version>`
+and `/opt/k8s-runc/<version>`, with `/usr/local` symlinks into them.
 
 The config file is not rewritten. containerd 2.3 migrates the `version = 2`
 file in memory at every start and leaves it alone, so a rollback still reads
