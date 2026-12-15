@@ -133,6 +133,61 @@ def test_live_system_never_starts():
     assert WRITER.rstrip().endswith("while :; do sleep 3600; done")
 
 
+START = "2026-12-14T00:00:00Z start run=0123456789abcdef epoch=1797206400, boot method UEFI\n"
+OK_LOG = START + "2026-12-14T00:02:00Z read-back verified in 62s\n2026-12-14T00:02:43Z result=OK; powering off\n"
+FAIL_LOG = START + "2026-12-14T00:00:06Z FAIL: payload on the stick is unreadable or corrupt\n" \
+    "2026-12-14T00:00:06Z result=FAIL; halting without power-off, the power LED stays on\n"
+
+
+@pytest.mark.parametrize("log,why", [
+    (OK_LOG, None),
+    ("", "never ran"),
+    (START, "never finished"),
+    (FAIL_LOG, "run failed"),
+    # Codex repro on the old reader: a shorter FAIL log written over an older,
+    # longer OK log left the OK line behind, and a substring check passed it.
+    (FAIL_LOG + "2026-12-13T00:02:43Z result=OK; powering off\n", "more than one result"),
+    # The old writer's log, or a run whose start record was lost.
+    ("2026-12-13T00:00:00Z start, boot method UEFI\n2026-12-13T00:02:43Z result=OK; powering off\n",
+     "start record"),
+    (START + OK_LOG, "start record"),
+    ("junk\n" + OK_LOG, "start record"),
+])
+def test_gate_accepts_only_one_complete_successful_run(log, why):
+    got = mk.check_log(log)
+    assert (got is None) if why is None else (why in got), got
+
+
+def test_gate_refuses_a_run_older_than_not_before():
+    assert mk.check_log(OK_LOG, not_before=1797206400) is None
+    assert "before --not-before" in mk.check_log(OK_LOG, not_before=1797206401)
+
+
+def test_writer_invalidates_the_old_log_before_touching_any_disk():
+    start, first_save, wipe = order(WRITER, 'say "start run=$RUN', "\nsavelog  #", "gpart destroy -F")
+    assert start < first_save < wipe
+    assert "od -An -N8 -tx1 /dev/random" in WRITER
+
+
+@pytest.mark.skipif(subprocess.run(["dd", "--help"], capture_output=True, text=True).stdout.find("oseek") < 0,
+                    reason="dd without oseek= (coreutils < 9.1)")
+def test_savelog_overwrites_the_whole_log_area(tmp_path):
+    # Run the real savelog against a file: a long old log, then a short new
+    # one. Nothing of the old one may survive, and nothing outside the log
+    # area (manifest before it, payload after it) may change.
+    part = tmp_path / "part"
+    part.write_bytes(b"M" * 512 * 1024 + b"\0" * 512 * 1024 + b"Z" * 1024 * 1024)
+    fn = shell_function(WRITER, "savelog").replace('[ -c "$P" ]', '[ -f "$P" ]')
+    for log in ["old " * 25000 + "result=OK\n", "short new log\n"]:
+        subprocess.run(["sh", "-c", fn + '\nsavelog', "sh"], check=True,
+                       env={"PATH": "/usr/bin:/bin", "P": str(part), "LOG": log})
+    data = part.read_bytes()
+    assert len(data) == 2 * 1024 * 1024
+    assert data[:512 * 1024] == b"M" * 512 * 1024
+    assert data[512 * 1024:1024 * 1024] == b"short new log\n".ljust(512 * 1024, b"\0")
+    assert data[1024 * 1024:] == b"Z" * 1024 * 1024
+
+
 def gpt_image(tmp_path: Path, label: str) -> Path:
     img = tmp_path / "disk.img"
     with img.open("wb") as f:
@@ -152,12 +207,12 @@ def test_read_log_finds_the_partition_on_a_whole_stick(tmp_path, capsys):
         f.seek(off)
         f.write(mk.manifest(FIELDS))
         f.seek(off + mk.LOG_OFFSET)
-        f.write(b"2026-12-14T00:00:00Z start\n2026-12-14T00:05:00Z result=OK; powering off\n")
+        f.write(OK_LOG.encode())
     with pytest.raises(SystemExit) as e:
         mk.read_log(str(img))
     assert e.value.code == 0
     out = capsys.readouterr().out
-    assert "result=OK" in out and "a" * 64 in out
+    assert "result=OK" in out and "a" * 64 in out and "GATE PASS" in out
 
 
 @pytest.mark.skipif(shutil.which("sfdisk") is None, reason="sfdisk (util-linux) not installed")
@@ -213,3 +268,33 @@ def test_cutover_checks_pfsense_by_arp_and_reverts_when_unconfirmed():
     old = CUTOVER[CUTOVER.index("\nwait-old)\n"):CUTOVER.index("\nconfirm-wait)\n")]
     assert old
     assert old.index("silent -ge 6") < old.index('set_lan_ip "$new"')
+
+
+RUNBOOK = (REPO / "docs" / "upgrades" / "opnsense-spare-cutover.md").read_text()
+ROLE_TASKS = REPO / "roles" / "opnsense" / "tasks"
+
+
+def test_runbook_creates_openvpn_before_the_first_role_run():
+    # firewall.yml asserts every rule interface exists; openvpn exists only
+    # once an OpenVPN instance does, and the image has none.
+    assert "openvpn" in (ROLE_TASKS / "firewall.yml").read_text()
+    phase_a = RUNBOOK[RUNBOOK.index("## 4. Phase A"):RUNBOOK.index("## 5. Phase B")]
+    openvpn, first_run = order(phase_a, "OpenVPN (migration runbook B8)", "scripts/run-opnsense.sh")
+    assert openvpn < first_run
+
+
+def test_phase_b_reruns_every_task_that_uses_the_lan_address():
+    # Phase A converges with opnsense_lan_address=192.168.1.254; cutover.sh
+    # then changes only the interface. Every task file that stores the LAN
+    # address must be re-run at .1 in phase B.
+    main = (ROLE_TASKS / "main.yml").read_text()
+    phase_b = RUNBOOK[RUNBOOK.index("## 5. Phase B"):]
+    run = next(ln for ln in phase_b.splitlines() if "run-opnsense.sh" in ln and "--tags" in ln)
+    tags = set(re.search(r"--tags ([a-z_,]+)", run).group(1).split(","))
+    users = [f.name for f in ROLE_TASKS.glob("*.yml") if "opnsense_lan_address" in f.read_text()]
+    assert users, "no task uses opnsense_lan_address any more: revisit this test"
+    for name in users:
+        m = re.search(rf"import_tasks: {re.escape(name)}\n\s+(?:when: .*\n\s+)?tags: \[(\w+)\]", main)
+        assert m, f"{name} not imported with a tag in main.yml"
+        assert m.group(1) in tags, f"phase B does not re-run {name} ({m.group(1)})"
+    assert "opnsense_api_host=192.168.1.1" in run

@@ -108,7 +108,7 @@ image on pve is deleted after use.
 |---|---|---|
 | `cfg-fw4b.xml` | `f46a324fc8788d7cbaa073cbdf47bc3744e715a5f045939d3e81c81771184c5a` | config.xml for the real box |
 | `preseed-fw4b.raw` (16 GiB) | `d053c076d8d0db11e62391666baf18b84c8a3a68a2466e8854f6e360f9967b89` | the never-booted OPNsense 26.7 disk with that config |
-| `writer-fw4b.img` (3.1 GiB) | `0c90e91ec6328a29424a771d1ec23aef3b03c88754ec22b6217404edaa74e9e1` | the writer stick |
+| `writer-fw4b.img` (3.1 GiB) | `2f3919f3ad01fc30d6b71190c06c6b1cba14a8054ccf512ca5848f22f8803ff2` | the writer stick |
 
 What the pre-seeded image holds, built by `scripts/opnsense-preseed/mkconfig.py`:
 
@@ -170,6 +170,11 @@ What writer.sh does, in order:
    the image also boots through the removable fallback path.
 9. Writes its log to the stick and powers off.
 
+Before step 1, once the stick is found, it overwrites the whole 512 KiB log
+area with a fresh `start run=<random id> epoch=<time>` record. A reused stick
+therefore never shows an older run's result: an interrupted run leaves a log
+with a start record and no result line, and the A5 gate fails it.
+
 On any failure it logs to the stick and halts **without** powering off, so the
 light stays on. Powering on again with the stick in reruns the whole thing.
 
@@ -212,7 +217,7 @@ To read the writer's log later (step A5), scp `scripts/opnsense-preseed/mkwriter
 to `/var/tmp` on pve and run it. It only reads:
 
 ```
-python3 /var/tmp/mkwriter.py --read-log "$S"   # exit 0 only when the log ends in result=OK
+python3 /var/tmp/mkwriter.py --read-log "$S" --not-before "$T0"   # GATE PASS, exit 0: see A5
 ```
 
 Afterwards: `shred -u /var/tmp/writer-fw4b.img` on pve.
@@ -223,26 +228,28 @@ Afterwards: `shred -u /var/tmp/writer-fw4b.img` on pve.
 |---|---|---|
 | A0 | Photo of both front panels from the helper: WAN, LAN, OPT1, OPT2 printed as in section 1 | labels match |
 | A1 | Stop the staging VM (`qm stop 254`, do not destroy): the spare takes .254. Nothing else may use .254 from here on. | `ping -c2 192.168.1.254` no answer |
-| A2 | Write the stick on pve (section 3) | sha256 matches |
+| A2 | Write the stick on pve (section 3). The image's log area is blank. Then note the time: `T0=$(date -u +%s)` | sha256 matches |
 | A3 | Helper sheet phase A, steps 1 to 6 (stick in, power only, wait for power-off) | light off by itself |
 | A4 | Helper puts the stick back into pve (sheet step 7) | |
-| A5 | **Gate.** `mkwriter.py --read-log "$S"` | exit 0, `result=OK`, the `rawsha256` above, `read-back verified` |
-| A5a | No log at all: the SSD booted (plan C). Do plan B (F11) with a keyboard and screen, then A3 again | |
-| A5b | Log ends in FAIL: read the reason. Power-cycling with the stick in reruns it. A wiped disk boots nothing, so it is safe to leave. | |
+| A5 | **Gate.** `mkwriter.py --read-log "$S" --not-before "$T0"`. The writer blanks the whole log area with a fresh `start run=<random id> epoch=<time>` record before it touches any disk, so a reused stick cannot show an older run's success. The gate passes only for exactly one start record first and exactly one `result=OK` line last, started at or after T0. | `GATE PASS`, exit 0, the `rawsha256` above, `read-back verified` |
+| A5a | No log at all: the SSD booted (plan C). Do plan B (F11) with a keyboard and screen, then A2 and A3 again. A start record but no result line: the run was interrupted (power pulled); A2 and A3 again. | |
+| A5b | Log ends in FAIL: read the reason. Fix the cause, then A2 and A3 again (A5c). A wiped disk boots nothing, so it is safe to leave. | |
+| A5c | **Every new attempt at A3 starts again at A2** (rewrite the stick, new T0). A run that never starts (plan C, the SSD booted) cannot blank the log, so only a fresh stick plus `--not-before` proves the log is from this attempt. | |
+| A5d | `GATE FAIL` only because the start is before T0, with everything else OK: the spare's clock is behind (it is the RTC the old pfSense left). Not a pass. Rewrite the stick (A2) and run A3 again so the run is provably new. | |
 | A6 | Helper sheet steps 8 and 9: LAN to the switch, WAN to the switch, power on. This is the staging topology from opnsense-migration.md section 4: WAN gets a LAN lease from pfSense and gives the box internet for updates. | |
 | A7 | `curl --cacert real/secrets/ca.pem https://192.168.1.254/api/core/firmware/status` with the image's API key. Also check that no DHCP server appeared: `nmap --script broadcast-dhcp-discover` or tcpdump port 67. | 200; only pfSense answers DHCP |
 | A8 | Update the firmware to 26.7.11 or later (System, Firmware, or `core/firmware/update`). The role refuses older. | product_version >= 26.7.11 |
 | A9 | P2: 1Password "OPNsense API" from `real/secrets/api.key` and `api.secret`. P3: "OPNsense WireGuard" from the pfSense config backup. Then `scripts/op-secret-refresh.sh opnsense_api_key opnsense_api_secret opnsense_wg_private_key`. P4: `scripts/run-cmd-center.sh --tags packages` (python3-httpx). | |
-| A10 | `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.254 -e opnsense_lan_address=192.168.1.254 -e opnsense_ssl_ca_file=$HOME/stage-opn/real/secrets/ca.pem --skip-tags opnsense_dhcp`, twice | second run `changed=0` |
-| A11 | WireGuard key is the real one: `wireguard/server/search_server` shows pubkey `yMFpw30TMf9d99Fj/3KYm2hIEZ9WAyyYnkM+ia4WKVk=` | equal |
-| A12 | OpenVPN (migration runbook B8) in the GUI at https://192.168.1.254 | instance present |
+| A10 | OpenVPN (migration runbook B8) in the GUI at https://192.168.1.254, **before the first role run**: the role's filter rules use the `openvpn` interface, which exists only once an OpenVPN instance does, and `firewall.yml` asserts every rule interface exists before it writes any rule. The image has no OpenVPN instance on purpose (its certificates and keys come from the pfSense backup, not from a generated image). | instance present; `firewall/filter/get_interface_list` lists `openvpn` |
+| A11 | `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.254 -e opnsense_lan_address=192.168.1.254 -e opnsense_ssl_ca_file=$HOME/stage-opn/real/secrets/ca.pem --skip-tags opnsense_dhcp`, twice | second run `changed=0` |
+| A12 | WireGuard key is the real one: `wireguard/server/search_server` shows pubkey `yMFpw30TMf9d99Fj/3KYm2hIEZ9WAyyYnkM+ia4WKVk=` | equal |
 | A13 | Encrypted config backup to `~/backups/opnsense/`, passphrase in 1Password, sha256 in the ledger | |
 
 ## 5. Phase B: cut-over (operator side, with the helper on the phone)
 
 Before calling the helper:
 
-- Phase A is complete: changed=0 twice, A11, A12 and A13 all done.
+- Phase A is complete: A10 done, changed=0 twice in A11, A12 and A13 done.
 - Staging VM 254 is still off.
 - The laptop is on mobile data with WireGuard configured.
 - Alertmanager silences are created by the operator (W1 in the migration
@@ -263,7 +270,8 @@ the 15-minute rule, enforced by the box and not only by people.
 | T+1 to 2 | new box | pfSense silent 60 s: LAN becomes 192.168.1.1, reboot (about a minute). |
 | T+3 to 5 | new box | Up at .1. WAN DHCP from AT&T with the cloned MAC gets 23.121.22.36. WireGuard listens. |
 | T+5 | operator | WireGuard from the laptop (same endpoint and public IP). `ssh cmd-center1`, then `ssh root@192.168.1.1 /root/cutover.sh ok`. |
-| T+6 | operator | `scripts/run-opnsense.sh --diff --tags opnsense_dhcp` (DHCP on, ranges and static leases from the role). Leases are hours long, so clients barely notice the gap. |
+| T+6 | operator | `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.1 -e opnsense_ssl_ca_file=$HOME/stage-opn/real/secrets/ca.pem --tags opnsense_dhcp,opnsense_monitoring` (`opnsense_lan_address` is the role default, 192.168.1.1). DHCP on, ranges and static leases from the role. Leases are hours long, so clients barely notice the gap. **opnsense_monitoring is required here:** A11 stored node_exporter's `listenaddress` as 192.168.1.254, and `cutover.sh` changes only the interface address, so without this run the exporter keeps trying to bind an address the box no longer owns. |
+| T+6 | operator | `curl -s http://192.168.1.1:9100/metrics \| grep -c '^node_'` is above 0, and `curl -m3 http://192.168.1.254:9100/` fails. Then run the same command again: `changed=0`. |
 | T+7 to 30 | operator | Verification V1 to V15 (migration runbook section 6), then expire the silences. Tell the helper "done". |
 
 Rollback, at any point up to T+20:
@@ -282,6 +290,9 @@ Rollback, at any point up to T+20:
 
 After a kept cut-over:
 
+- Full converge at the production address, twice:
+  `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.1 -e opnsense_ssl_ca_file=$HOME/stage-opn/real/secrets/ca.pem`.
+  Second run `changed=0`.
 - Leave the old FW4B off and cabled-free on the shelf for 7 days: it is the
   rollback.
 - Destroy staging VMs 250 and 254 per the decommissioning checklist (the
@@ -304,6 +315,7 @@ Test VM setup:
 | UEFI (OVMF, fresh NVRAM), write | power-on to self power-off **163 s**: payload check 5 s, wipe, write 47 s, read-back verify 62 s, `gpart recover`, boot entry "OPNsense" added **first** in BootOrder. Log on the stick ends `result=OK`, and `--read-log` exits 0. |
 | UEFI, first boot of the target, stick removed | power-on to API 200 with TLS verified against the real CA, as core.home.arpa: **37 s**. WAN igb0 with MAC 00:e0:97:1d:49:56 and a DHCP lease. LAN igb1 192.168.1.254. OPT1 and OPT2 disabled. No listener on 67 or 547, Dnsmasq off. WG-REMOTE up on 51820 with peer Laptop. Root ssh by key works. Firmware 26.7 (A8 updates it). |
 | Legacy BIOS (SeaBIOS), write | **166 s**, boot method BIOS, `result=OK` |
+| Reused stick, 2026-12-15 (rebuilt image `2f3919f3...`, 128 GiB qcow2 target) | Run 1: self power-off at 128 s, `GATE PASS`. Run 2, same stick: power pulled (VM killed) 8 s after the wipe. Gate: `GATE FAIL: run started but never finished`, new run id, exit 1. The old reader passed this case. Run 3, same stick, powered on again: 127 s, `GATE PASS`. With `--not-before` set after run 3 started: `GATE FAIL ... before --not-before`. |
 | Legacy BIOS, first boot of the target | login prompt at 75 s |
 | `cutover.sh` give up | OLD answering ARP: "gave up ... nothing changed" after the give-up time, state removed |
 | `cutover.sh` confirmed, `arm 192.168.1.1 192.168.1.1` | .1 silent 60 s: LAN .254 to .1, reboot, reachable at .1 **97 s** after arming. `cutover.sh ok`: kept, hook and state removed. |

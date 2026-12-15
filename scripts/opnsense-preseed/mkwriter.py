@@ -281,7 +281,37 @@ def find_payload(f) -> int:
     raise SystemExit("no partition labelled opnpayload")
 
 
-def read_log(dev: str) -> None:
+def check_log(log: str, not_before: int | None = None) -> str | None:
+    """None when the log is one complete successful run, else the reason.
+
+    writer.sh overwrites the whole log area with a "start run=" record before
+    it touches anything, so a valid log has exactly one start line first and
+    exactly one result line last. Anything else is an interrupted run, a
+    failed run, or a log that is not from this writer.
+    """
+    lines = [ln for ln in log.splitlines() if ln.strip()]
+    if not lines:
+        return "no log: the writer never ran from this stick"
+    starts = [ln for ln in lines if " start run=" in ln]
+    if len(starts) != 1 or starts[0] is not lines[0]:
+        return "log does not begin with exactly one start record"
+    m = re.search(r" start run=[0-9a-f]{16} epoch=([0-9]+)", starts[0])
+    if not m:
+        return "start record malformed"
+    results = [ln for ln in lines if "result=" in ln]
+    if not results:
+        return "run started but never finished (interrupted or power lost)"
+    if len(results) != 1 or results[0] is not lines[-1]:
+        return "more than one result line, or a result line that is not last"
+    if "result=OK" not in results[0]:
+        return "run failed: " + results[0]
+    if not_before is not None and int(m.group(1)) < not_before:
+        return (f"run started at epoch {m.group(1)}, before --not-before {not_before} "
+                "(an older run, or the box clock is behind)")
+    return None
+
+
+def read_log(dev: str, not_before: int | None = None) -> None:
     with open(dev, "rb") as f:
         base = find_payload(f)
         f.seek(base)
@@ -291,13 +321,18 @@ def read_log(dev: str) -> None:
     if m.get("magic") != MAGIC:
         raise SystemExit(f"{dev}: no writer manifest")
     print(f"payload {m.get('name')} rawsha256 {m.get('rawsha256')}")
-    print(log or "(no log: the writer never ran from this stick)")
-    sys.exit(0 if "result=OK" in log else 1)
+    if log:
+        print(log)
+    why = check_log(log, not_before)
+    print("GATE PASS" if why is None else f"GATE FAIL: {why}")
+    sys.exit(0 if why is None else 1)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--read-log")
+    ap.add_argument("--not-before", type=int,
+                    help="with --read-log: refuse a run that started before this epoch")
     ap.add_argument("--installer")
     ap.add_argument("--payload")
     ap.add_argument("--payload-zst")
@@ -310,7 +345,7 @@ def main() -> None:
     ap.add_argument("--out")
     a = ap.parse_args()
     if a.read_log:
-        read_log(a.read_log)
+        read_log(a.read_log, a.not_before)
     else:
         for k in ("installer", "payload", "workdir", "out"):
             if not getattr(a, k):

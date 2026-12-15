@@ -13,6 +13,9 @@
 #   5. writes the payload, re-reads the disk and verifies sha256,
 #   6. fixes the backup GPT header for the larger disk, adds a UEFI boot entry,
 #   7. writes its log to the stick and powers off. Power LED off = done.
+# The whole log area is overwritten with a fresh "start run=" record before
+# anything else happens, so a stick reused after an earlier run can never
+# show that run's result: an interrupted run leaves a log with no result line.
 # On any failure it halts WITHOUT powering off: the LED stays on. Powering
 # on again with the stick still in simply runs the whole thing again.
 #
@@ -30,8 +33,11 @@ say() {
 "
 }
 savelog() {
+    # Always the full 512 KiB, zero padded: nothing of an older log survives.
+    # obs reblocks the pipe, so a short read never puts zeros mid-log.
     [ -c "$P" ] || return 0
-    printf '%s' "$LOG" | head -c 524288 | dd of="$P" bs=512 oseek=1024 conv=sync 2>/dev/null
+    { printf '%s' "$LOG"; dd if=/dev/zero bs=64k count=8 2>/dev/null; } | head -c 524288 \
+        | dd of="$P" ibs=512 obs=64k oseek=8 conv=notrunc 2>/dev/null
 }
 fail() {
     say "FAIL: $*"
@@ -46,9 +52,11 @@ field() {
     printf '%s\n' "$MANIFEST" | sed -n "s/^$1=\([A-Za-z0-9 ,._()+-]*\)\$/\1/p" | head -1
 }
 
-say "start, boot method $(sysctl -n machdep.bootmethod 2>/dev/null)"
+RUN=$(od -An -N8 -tx1 /dev/random | tr -d ' \n')
+say "start run=$RUN epoch=$(date -u +%s), boot method $(sysctl -n machdep.bootmethod 2>/dev/null)"
 sleep 5  # let USB and AHCI finish attaching
 [ -c "$P" ] || fail "payload partition $P not found"
+savelog  # invalidates any earlier run's log before anything else happens
 MANIFEST=$(dd if="$P" bs=512 count=1 2>/dev/null | tr -d '\000')
 [ "$(field magic)" = "OPNWRITER1" ] || fail "manifest magic missing"
 ZSIZE=$(field zsize); ZSHA=$(field zsha256)
