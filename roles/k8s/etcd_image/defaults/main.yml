@@ -1,0 +1,23 @@
+---
+# etcd image for the kubeadm static pod. kubeadm sets it at each Kubernetes
+# upgrade, and between upgrades this role moves it to a newer 3.6 patch.
+#
+# 3.6.17 is the newest 3.6 patch on 2026-12-15. It has to be at least 3.6.11
+# before Kubernetes 1.37: kubeadm v1.37.4 moves etcd to 3.7.0-0, and etcd
+# supports a rolling 3.6 to 3.7 upgrade only from 3.6.11 on (etcd docs,
+# upgrade_3_7). kubeadm never downgrades etcd, so a later 1.36 `kubeadm
+# upgrade node` does not undo this.
+#
+# Not kubeadm-config's etcd.local.imageTag: a pinned imageTag stops kubeadm
+# from upgrading etcd at the next Kubernetes minor.
+k8s_etcd_image_repository: registry.k8s.io/etcd
+k8s_etcd_image_tag: "3.6.17-0"
+
+k8s_etcd_image_manifest: /etc/kubernetes/manifests/etcd.yaml
+k8s_etcd_image_backup_dir: /root/k8s-upgrade-backup
+k8s_etcd_image_kubeconfig: /etc/kubernetes/admin.conf
+
+# How long the restarted member gets to report the new version and the cluster
+# to report every member healthy: 30 x 10 s.
+k8s_etcd_image_wait_retries: 30
+k8s_etcd_image_wait_delay: 10

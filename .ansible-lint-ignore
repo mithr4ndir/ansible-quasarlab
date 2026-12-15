@@ -104,3 +104,6 @@ tests/fixtures/crowdsec-firewall-bouncer-0.0.38.yaml yaml[comments]
 # Nested role under roles/k8s/: role-name[path] fires on every reference to
 # one (roles:, role:, import_role), so the nesting convention is the cause.
 playbooks/k8s_containerd.yml role-name[path]
+# Nested role under roles/k8s/: role-name[path] fires on every reference to
+# one (roles:, role:, import_role), so the nesting convention is the cause.
+playbooks/k8s_etcd_image.yml role-name[path]
