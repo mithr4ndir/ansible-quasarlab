@@ -32,6 +32,8 @@
     name: [freenas-proxmox, truenas-proxmox]
     state: absent
     purge: true
+    # A check run cannot pretend the hold release above, so apt would refuse.
+    allow_change_held_packages: true
   register: pve_truenas_plugin_old_purged
 
 - name: Remove the KSATechnologies apt source and keyring

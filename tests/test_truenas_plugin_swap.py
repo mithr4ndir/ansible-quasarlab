@@ -813,12 +813,13 @@ def test_retire_plays_run_only_when_asked_and_in_order():
     plays = retire_plays()
     assert [p["name"] for p in plays] == [
         "Refuse the retirement while anything still uses truenas-iscsi, then remove the entry",
-        "Retire freenas-proxmox on each node, one at a time",
+        "Retire freenas-proxmox on both nodes together",
         "Retire the old dataset and target on the NAS",
     ]
     for p in plays:
         assert p["tags"] == ["never", "retire"]
-    assert plays[1]["serial"] == 1 and plays[2]["hosts"] == "nas"
+    # Both nodes together (user decision): no serial, but any failure stops all.
+    assert "serial" not in plays[1] and plays[1]["hosts"] == "proxmox" and plays[2]["hosts"] == "nas"
     # No other play may touch the old side.
     for p in load(PLAYBOOK):
         if "retire" not in (p.get("tags") or []):
@@ -834,7 +835,39 @@ def test_node_play_silences_the_node_and_expires_it():
 
 
 def guard_block() -> list[dict]:
-    return retire_plays()[0]["tasks"][0]["block"]
+    return next(t for t in retire_plays()[0]["tasks"] if "block" in t)["block"]
+
+
+GUARD_VARS = {**PVE, "tnp_old_storage": PVE["pve_truenas_plugin_move_source"]}
+
+
+def test_every_retire_play_stops_all_hosts_on_any_failure():
+    # Check run 2026-12-15 21:59Z: the guard failed on pve2 and pve went on
+    # into the per-node purge play (check mode, so nothing changed).
+    for p in retire_plays():
+        assert p.get("any_errors_fatal") is True, p["name"]
+
+
+def test_the_guard_play_uses_no_role_default_it_cannot_see():
+    # The guard play loads no role, so a bare role default is undefined there
+    # (check run 2026-12-15: 'pve_truenas_plugin_move_source' is undefined).
+    # Only group_vars/proxmox names may appear bare; role defaults come in
+    # under tnp_role_defaults.
+    play = retire_plays()[0]
+    text = yaml.safe_dump(play["tasks"]).replace("tnp_role_defaults.pve_truenas_plugin_", "")
+    group = yaml.safe_load((REPO / "group_vars" / "proxmox" / "vars.yml").read_text())
+    used = set(re.findall(r"pve_truenas_plugin_[a-z_]+", text))
+    assert used <= set(group), used - set(group)
+    load_vars = play["tasks"][0]["ansible.builtin.include_vars"]
+    assert load_vars["name"] == "tnp_role_defaults"   # namespaced: never overrides group_vars
+    path = (PLAYBOOK.parent / load_vars["file"]).resolve()
+    assert path == (PVE_ROLE / "defaults" / "main.yml").resolve()
+    assert "pve_truenas_plugin_move_source" in yaml.safe_load(path.read_text())
+
+
+def test_the_purge_does_not_depend_on_the_hold_release_having_run():
+    purge = task(RETIRE_PVE, "Purge freenas-proxmox and the leftover truenas-proxmox config")["ansible.builtin.apt"]
+    assert purge["allow_change_held_packages"] is True and purge["purge"] is True
 
 
 @pytest.mark.parametrize(
@@ -847,7 +880,7 @@ def guard_block() -> list[dict]:
     ],
 )
 def test_the_guard_finds_any_volume_on_the_old_storage(line, found):
-    contains = template(guard_block()[0]["ansible.builtin.find"]["contains"], PVE)
+    contains = template(guard_block()[0]["ansible.builtin.find"]["contains"], GUARD_VARS)
     assert (re.fullmatch(contains, line) is not None) is found
 
 
@@ -861,8 +894,8 @@ PVESM_NEW = "\n".join(l for l in PVESM_BOTH.splitlines() if not l.startswith("tr
 @pytest.mark.parametrize("status, removes", [(PVESM_BOTH, True), (PVESM_NEW, False)])
 def test_the_entry_is_removed_only_while_it_exists(status, removes):
     remove = next(t for t in guard_block() if t["name"] == "Remove the old storage entry")
-    assert remove["ansible.builtin.command"] == "pvesm remove {{ pve_truenas_plugin_move_source }}"
-    assert evaluate(remove["when"], {**PVE, "tnp_storages": {"stdout": status}}) is removes
+    assert remove["ansible.builtin.command"] == "pvesm remove {{ tnp_old_storage }}"
+    assert evaluate(remove["when"], {**GUARD_VARS, "tnp_storages": {"stdout": status}}) is removes
 
 
 def test_the_nas_play_waits_for_the_entry_to_be_gone():
@@ -973,7 +1006,7 @@ def test_the_hold_is_released_only_for_an_installed_package():
     assert not evaluate(t["when"], {"ansible_facts": {"packages": {}}})
 
 
-def test_node_retirement_restarts_in_install_order_between_ha_checks():
+def test_each_node_restarts_in_install_order_between_its_own_ha_checks():
     names = [t["name"] for t in tasks_of(RETIRE_PVE)]
     order = ["Check cluster and HA before retiring the old plugin",
              "Purge freenas-proxmox and the leftover truenas-proxmox config",
