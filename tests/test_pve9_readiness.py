@@ -203,8 +203,10 @@ def test_guard_and_include(release: str, enabled: bool, passes: bool, includes: 
     assert evaluate(task(FREENAS_MAIN, INCLUDE)["when"], vars_) is includes
 
 
-def test_default_keeps_the_plugin_on_pve8() -> None:
-    assert FREENAS_DEFAULTS["pve_freenas_v2_plugin"] is True
+def test_default_no_longer_installs_the_old_plugin() -> None:
+    # Gate 8 of the TrueNAS plugin swap retired freenas-proxmox; true would
+    # make the hourly run reinstall what the retire play purged.
+    assert FREENAS_DEFAULTS["pve_freenas_v2_plugin"] is False
 
 
 def test_guard_runs_before_the_include_and_the_boot_gate_stays_unconditional() -> None:

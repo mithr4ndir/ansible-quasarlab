@@ -1,0 +1,197 @@
+---
+# Gate 8, NAS side: delete what served freenas-proxmox. Only the `retire` play
+# of playbooks/truenas-plugin-swap.yml reaches this file, after the Proxmox
+# side has removed the truenas-iscsi storage from both nodes.
+#
+# User decision, 2026-12-15: destroy tank/proxmox_zfs_vms with its snapshots
+# now rather than let them age out for a week. Every guest has a PBS backup
+# taken from its new disk first (runbook, gate 8).
+#
+# Every middleware call is `command: midclt call ...`, as in main.yml: no
+# Ansible module manages TrueNAS iSCSI or periodic snapshot tasks, and REST is
+# deprecated on 25.10. Every read runs in check mode; every delete is skipped
+# there and reported by the plan task instead.
+
+- name: Refuse an old dataset or target that is the plugin's own
+  ansible.builtin.assert:
+    that:
+      - truenas_plugin_nas_old_dataset == 'tank/proxmox_zfs_vms'
+      - truenas_plugin_nas_old_dataset != truenas_plugin_nas_dataset
+      - not truenas_plugin_nas_dataset.startswith(truenas_plugin_nas_old_dataset ~ '/')
+      - truenas_plugin_nas_old_target_name == 'proxmox-cluster'
+      - truenas_plugin_nas_old_target_name != truenas_plugin_nas_target_name
+    fail_msg: The retirement is pinned to tank/proxmox_zfs_vms and proxmox-cluster only.
+    quiet: true
+
+- name: Read the old target
+  ansible.builtin.command:
+    argv: [midclt, call, iscsi.target.query, "{{ [['name', '=', truenas_plugin_nas_old_target_name]] | to_json }}"]
+  become: true
+  register: tnp_old_target
+  changed_when: false
+  check_mode: false
+
+- name: Read every iSCSI extent
+  ansible.builtin.command: midclt call iscsi.extent.query
+  become: true
+  register: tnp_extents
+  changed_when: false
+  check_mode: false
+
+- name: Read every target-extent association
+  ansible.builtin.command: midclt call iscsi.targetextent.query
+  become: true
+  register: tnp_targetextents
+  changed_when: false
+  check_mode: false
+
+- name: Read every iSCSI target
+  ansible.builtin.command: midclt call iscsi.target.query
+  become: true
+  register: tnp_targets
+  changed_when: false
+  check_mode: false
+
+- name: Read the old dataset's periodic snapshot tasks
+  ansible.builtin.command:
+    argv: [midclt, call, pool.snapshottask.query, "{{ [['dataset', '=', truenas_plugin_nas_old_dataset]] | to_json }}"]
+  become: true
+  register: tnp_old_snaptasks
+  changed_when: false
+  check_mode: false
+
+- name: Read the old dataset
+  ansible.builtin.command:
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', truenas_plugin_nas_old_dataset]] | to_json }}", '{"select": ["id"]}']
+  become: true
+  register: tnp_old_dataset
+  changed_when: false
+  check_mode: false
+
+# The old extents are the ones whose zvol sits under the old dataset, attached
+# to the old target or orphaned (freenas-proxmox's failed LUN creates left
+# some unattached). The old target's initiator groups go only if no other
+# target uses them.
+- name: Plan the retirement
+  ansible.builtin.set_fact:
+    tnp_retire_target: "{{ tnp_old_target.stdout | from_json | first | default({}) }}"
+    tnp_retire_extents: >-
+      {{ tnp_extents.stdout | from_json
+         | selectattr('disk', 'string')
+         | selectattr('disk', 'match', 'zvol/' ~ truenas_plugin_nas_old_dataset ~ '/')
+         | list }}
+    tnp_retire_snaptasks: "{{ tnp_old_snaptasks.stdout | from_json | map(attribute='id') | list }}"
+    tnp_retire_dataset_exists: "{{ tnp_old_dataset.stdout | from_json | length > 0 }}"
+
+- name: Plan the associations and initiator groups to delete
+  ansible.builtin.set_fact:
+    tnp_retire_assocs: >-
+      {{ tnp_targetextents.stdout | from_json
+         | selectattr('extent', 'in', tnp_retire_extents | map(attribute='id') | list)
+         | list }}
+    tnp_retire_groups: >-
+      {{ (tnp_retire_target.groups | default([]) | map(attribute='initiator') | select | unique | list)
+         | difference(tnp_targets.stdout | from_json
+                      | rejectattr('id', 'equalto', tnp_retire_target.id | default(-1))
+                      | map(attribute='groups') | flatten
+                      | map(attribute='initiator') | select | list) }}
+
+# An old extent attached to any target but the old one would be a disk some
+# other consumer reads. Stop rather than cut it off.
+- name: Assert no old extent is attached to another target
+  ansible.builtin.assert:
+    that:
+      - tnp_retire_assocs | rejectattr('target', 'equalto', tnp_retire_target.id | default(-1)) | list | length == 0
+    fail_msg: >-
+      Extents under {{ truenas_plugin_nas_old_dataset }} are attached to another
+      target: {{ tnp_retire_assocs | rejectattr('target', 'equalto', tnp_retire_target.id | default(-1)) | list }}
+    quiet: true
+
+- name: Report the retirement plan
+  ansible.builtin.debug:
+    msg: >-
+      target {{ tnp_retire_target.id | default('absent') }} ({{ truenas_plugin_nas_old_target_name }}),
+      {{ tnp_retire_assocs | length }} associations, {{ tnp_retire_extents | length }} extents,
+      initiator groups {{ tnp_retire_groups }}, snapshot tasks {{ tnp_retire_snaptasks }},
+      dataset {{ truenas_plugin_nas_old_dataset }} {{ 'present' if tnp_retire_dataset_exists else 'absent' }}
+
+# Snapshot task first, so it cannot take a new snapshot mid-destroy.
+- name: Delete the old dataset's periodic snapshot tasks
+  ansible.builtin.command:
+    argv: [midclt, call, pool.snapshottask.delete, "{{ item }}"]
+  become: true
+  loop: "{{ tnp_retire_snaptasks }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Delete the old target
+  ansible.builtin.command:
+    argv: [midclt, call, iscsi.target.delete, "{{ tnp_retire_target.id }}", "true"]
+  become: true
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - tnp_retire_target.id is defined
+
+# remove=false: the zvols go with the dataset below. force=true: the target
+# above was the only consumer.
+- name: Delete the old extents, attached or orphaned
+  ansible.builtin.command:
+    argv: [midclt, call, iscsi.extent.delete, "{{ item.id }}", "false", "true"]
+  become: true
+  loop: "{{ tnp_retire_extents }}"
+  loop_control:
+    label: "{{ item.id }} {{ item.name }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Delete the old target's initiator groups no other target uses
+  ansible.builtin.command:
+    argv: [midclt, call, iscsi.initiator.delete, "{{ item }}"]
+  become: true
+  loop: "{{ tnp_retire_groups }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+# -j waits for the job. recursive destroys every zvol and snapshot under it.
+- name: Destroy the old dataset with its zvols and snapshots
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - -j
+      - pool.dataset.delete
+      - "{{ truenas_plugin_nas_old_dataset }}"
+      - '{"recursive": true, "force": true}'
+  become: true
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - tnp_retire_dataset_exists | bool
+
+- name: Read the old dataset after the destroy
+  ansible.builtin.command:
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', truenas_plugin_nas_old_dataset]] | to_json }}", '{"select": ["id"]}']
+  become: true
+  register: tnp_old_dataset_after
+  changed_when: false
+  check_mode: false
+
+- name: Read the plugin target after the retirement
+  ansible.builtin.command:
+    argv: [midclt, call, iscsi.target.query, "{{ [['name', '=', truenas_plugin_nas_target_name]] | to_json }}"]
+  become: true
+  register: tnp_plugin_target_after
+  changed_when: false
+  check_mode: false
+
+- name: Assert the old side is gone and the plugin target is untouched
+  ansible.builtin.assert:
+    that:
+      - tnp_old_dataset_after.stdout | from_json | length == 0
+      - tnp_plugin_target_after.stdout | from_json | length == 1
+    fail_msg: >-
+      After the retirement: old dataset {{ tnp_old_dataset_after.stdout }},
+      plugin target {{ tnp_plugin_target_after.stdout | from_json | length }} found.
+    quiet: true
+  when: not ansible_check_mode
