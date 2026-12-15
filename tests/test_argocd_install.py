@@ -81,3 +81,55 @@ def test_haproxy_rolls_without_a_surge_pod_after_the_install():
     rolling = args["definition"]["spec"]["strategy"]["rollingUpdate"]
     assert rolling["maxSurge"] == 0
     assert rolling["maxUnavailable"] == 1
+
+
+def _k8s_task(tasks, name):
+    matches = [t for t in tasks if t.get("name") == name]
+    assert len(matches) == 1, f"expected exactly one task named {name!r}"
+    return tasks.index(matches[0]), matches[0]["kubernetes.core.k8s"]
+
+
+def test_custom_stylesheet_is_wired_end_to_end():
+    # argocd-server serves /shared/app, so ui.cssurl ./custom/<key> only
+    # resolves if the ConfigMap key, the mount path and the URL all agree.
+    # A mismatch on any one gives a 404 for the CSS and a silently unstyled UI.
+    tasks = yaml.safe_load(TASKS.read_text())
+    names = [t.get("name") for t in tasks]
+    install = names.index("Install Argo CD HA manifests")
+
+    i_cm, cm = _k8s_task(tasks, "Publish the Argo CD UI custom stylesheet")
+    i_url, url = _k8s_task(tasks, "Point the Argo CD UI at the custom stylesheet")
+    i_mnt, mnt = _k8s_task(tasks, "Mount the custom stylesheet into argocd-server")
+    for index in (i_cm, i_url, i_mnt):
+        assert index > install, "must run after the install, which would otherwise own nothing to merge into"
+
+    configmap = cm["definition"]
+    (key,) = configmap["data"].keys()
+    assert "files/argocd-custom-styles.css" in configmap["data"][key]
+
+    assert url["name"] == "argocd-cm" and url["state"] == "patched"
+    assert url["definition"]["data"]["ui.cssurl"] == f"./custom/{key}"
+
+    assert mnt["name"] == "argocd-server" and mnt["state"] == "patched"
+    pod = mnt["definition"]["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["name"] == "argocd-server"
+    (mount,) = container["volumeMounts"]
+    assert mount["mountPath"] == "/shared/app/custom"
+    assert "subPath" not in mount, "a subPath mount never sees ConfigMap updates"
+    (volume,) = pod["volumes"]
+    assert volume["name"] == mount["name"]
+    assert volume["configMap"]["name"] == configmap["metadata"]["name"]
+
+
+def test_custom_stylesheet_is_well_formed():
+    css = (ROOT / "roles/k8s/argocd/files/argocd-custom-styles.css").read_text()
+    body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    assert "/*" not in body and "*/" not in body, "unterminated comment"
+    depth = 0
+    for ch in body:
+        depth += {"{": 1, "}": -1}.get(ch, 0)
+        assert 0 <= depth <= 1, "unbalanced or nested braces"
+    assert depth == 0
+    assert "sliding-panel__wrapper" in body
+    assert "application-operation-state__message" in body

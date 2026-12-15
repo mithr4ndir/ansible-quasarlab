@@ -49,6 +49,69 @@
             maxUnavailable: 1
     kubeconfig: "{{ kubeconfig_path }}"
 
+# Custom UI styles (docs: operator-manual/custom-styles). argocd-server serves
+# /shared/app, so a ConfigMap mounted at /shared/app/custom is reachable as
+# ./custom/<key>, and argocd-cm ui.cssurl points the UI at it. The CSS widens
+# the sync result and conditions panels and enlarges their error text.
+#
+# Like the haproxy patch above, these are fields the upstream manifest does not
+# set: a data key of argocd-cm, and a volume and mount keyed by name. Server-side
+# apply in the install task leaves fields of another manager alone, so a rerun
+# does not take them back. Mounting a whole ConfigMap directory, not a subPath,
+# lets a CSS change reach the pod without a restart; only the first run, which
+# adds the volume, rolls argocd-server.
+- name: Publish the Argo CD UI custom stylesheet
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: argocd-custom-styles
+        namespace: "{{ argocd_namespace }}"
+        labels:
+          app.kubernetes.io/part-of: argocd
+      data:
+        quasarlab.css: "{{ lookup('file', 'files/argocd-custom-styles.css') }}"
+    kubeconfig: "{{ kubeconfig_path }}"
+
+- name: Point the Argo CD UI at the custom stylesheet
+  kubernetes.core.k8s:
+    state: patched
+    kind: ConfigMap
+    api_version: v1
+    name: argocd-cm
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      data:
+        ui.cssurl: ./custom/quasarlab.css
+    kubeconfig: "{{ kubeconfig_path }}"
+
+- name: Mount the custom stylesheet into argocd-server
+  kubernetes.core.k8s:
+    state: patched
+    kind: Deployment
+    api_version: apps/v1
+    name: argocd-server
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      spec:
+        template:
+          spec:
+            containers:
+              - name: argocd-server
+                volumeMounts:
+                  - name: custom-styles
+                    mountPath: /shared/app/custom
+                    readOnly: true
+            volumes:
+              - name: custom-styles
+                configMap:
+                  name: argocd-custom-styles
+    kubeconfig: "{{ kubeconfig_path }}"
+
 - name: Patch Argo CD Server service to LoadBalancer
   kubernetes.core.k8s:
     state: patched
