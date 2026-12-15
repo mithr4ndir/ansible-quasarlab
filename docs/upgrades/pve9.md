@@ -71,6 +71,39 @@ Other prerequisites, read on 2026-12-14:
 - **Backups**: PBS, 12 daily snapshots per VM, all verified. pbs2 pulls from pbs1
   every hour (details in `local-lvm-disks.md` 2.3).
 
+### 1.1 Re-run, 2026-12-15 (read only)
+
+`pve8to9 --full` on both hosts as root, 2026-12-15. Same counts as 2026-12-14:
+pve 70 checks, 2 FAIL, 5 WARN; pve2 63 checks, 3 FAIL, 3 WARN. FAIL and WARN
+lines are in Appendix B. What is left, and what closes it:
+
+| host | result | finding | closed by |
+|---|---|---|---|
+| pve | FAIL | Hyper-converged Ceph 18 Reef too old | #339, operator-run teardown (5.3) |
+| pve | WARN | Ceph `HEALTH_WARN`, `noout` not set | #339, same teardown |
+| both | FAIL | `AnsibleInventory` uses `VM.Monitor` | #337: pve/common swaps it to `VM.GuestAgent.Audit` by itself once every node runs 9 (8.4); stays FAIL until then by design |
+| pve2 | FAIL | mixed suites, `microsoft.list` bullseye | #338: bookworm on both nodes, removed on trixie (5.4) |
+| pve2 | FAIL | `systemd-boot` meta-package installed | 5.5, by hand, unchanged |
+| pve | WARN | UEFI but `grub-efi-amd64` not installed | 5.5, unchanged |
+| both | WARN | removable bootloader not kept up to date | 5.5, unchanged |
+| pve2 | WARN | dkms modules (NVIDIA) | 5.6, unchanged |
+| both | WARN | running guests (pve 11, pve2 8) | per window (7) |
+
+Facts behind those three PRs, read 2026-12-15:
+
+- The role is held by `ansible@pve` (`acl:1:/:ansible@pve:AnsibleInventory:`), whose
+  token `ansible@pve!inventory` the dynamic inventory uses. It was made by hand. 8.4
+  (libpve-access-control 8.2.3) has no `VM.GuestAgent.*`, and `pveum` rejects an unknown
+  privilege, so the swap can only happen once both nodes run 9 (upstream 9.0.2 drops
+  `VM.Monitor` with no migration).
+- PowerShell (pve 7.5.0, pve2 7.7.1) is the only package from Microsoft's repo. Its
+  trixie suite is signed with key `EE4D7792F748182B`, which the installed keyring
+  does not hold, so on trixie #338 removes the repo until that key is added.
+- The Ceph on pve is a live, empty cluster: `ceph-mon@pve` and `ceph-mgr@pve` active,
+  `HEALTH_WARN OSD count 0 < osd_pool_default_size 3`, 0 OSDs, 0 pools, no `rbd` or
+  `cephfs` storage. pve2 has the client libraries only. pve-manager depends on
+  `ceph-common`, `ceph-fuse`, `librados2` and `librbd1`; those stay.
+
 ## 2. Preflight, every window
 
 Read only, on the host about to be upgraded:
@@ -297,23 +330,27 @@ patch), #311 (disk runbook), tf #46 to #48.
 
 ### 5.3 Ceph on pve
 
-0 OSDs, 0 pools, `HEALTH_WARN` for two years. Remove the daemons, keep the client
-packages that `pve-qemu-kvm` depends on (`ceph-common`):
+0 OSDs, 0 pools, `HEALTH_WARN` for two years. Done by the tagged pve/common task from
+#339, which refuses unless the cluster is empty and pve is its only monitor, then runs
+`pveceph purge --crash --logs` and purges the 8 server packages, keeping the client
+packages pve-manager depends on. It marks `sudo` manual first: on pve only `ceph-osd`
+holds it, and the window's autoremove would take it.
 
 ```
-ceph -s                                     # osd 0, pools 0
-pveceph mgr destroy pve
-pveceph stop && pveceph purge --crash --logs
-apt purge ceph-mon ceph-mgr ceph-osd ceph-mds ceph-volume ceph
-test ! -e /etc/pve/ceph.conf && echo gone
+ansible-playbook playbooks/proxmox.yml -i inventory.static.ini --limit pve \
+  --tags pve_ceph_purge -e pve_ceph_purge_enabled=true --check --diff
+ansible-playbook playbooks/proxmox.yml -i inventory.static.ini --limit pve \
+  --tags pve_ceph_purge -e pve_ceph_purge_enabled=true --diff
+test ! -e /etc/pve/ceph.conf && echo gone; pve8to9 --full | grep -i ceph
 ```
 
-Check `pveceph help purge` on the host first. Check `pvesm status` on pve2
-afterwards, because `/etc/pve/ceph.conf` is cluster-wide.
+Check `pvesm status` on pve2 afterwards, because `/etc/pve/ceph.conf` is cluster-wide.
 
 ### 5.4 Third-party repos
 
-- pve2: `rm /etc/apt/sources.list.d/microsoft.list` (bullseye, only PowerShell).
+- Microsoft (PowerShell only): #338 makes pve/common write the bookworm suite on both
+  nodes (pve2 was bullseye, pve had it commented out), and remove it on trixie until
+  Microsoft's 2025 key is managed.
 - Both: Cloudsmith goes in 3.3. Vector and Wazuh are suite-less: check that
   `apt update` is clean after the switch.
 
@@ -449,7 +486,9 @@ VMID, and boot it. That also settles PBS 3.4 against PVE 9 (9).
 8.3 Expire the window's silences. Check Alertmanager has no firing alert beyond
 the pre-window baseline.
 
-8.4 After the second host only, because privileges are cluster-wide:
+8.4 After the second host only, because privileges are cluster-wide: with #337,
+the next hourly `ansible-proxmox` run does it (tag `pve_inventory_role`), and its
+debug line says `PVE majors [9]`. By hand, only if that run is not possible:
 ```
 pveum role modify AnsibleInventory --privs Datastore.Audit,Sys.Audit,VM.Audit,VM.GuestAgent.Audit
 ```
@@ -831,4 +870,44 @@ FAILURES: 3
 
 ATTENTION: Please check the output for detailed information!
 Try to solve the problems one at a time and then run this checklist tool again.
+```
+
+## Appendix B. pve8to9 --full, 2026-12-15, FAIL and WARN only
+
+### pve
+```
+WARN: Ceph health reported as 'HEALTH_WARN'.
+      Use the PVE dashboard or 'ceph -s' to determine the specific issues and try to resolve them.
+FAIL: Hyper-converged Ceph 18 Reef is to old for upgrade!
+      Upgrade Ceph first to Squid following our how-to:
+      <https://pve.proxmox.com/wiki/Category:Ceph_Upgrade>
+WARN: 'noout' flag not set - recommended to prevent rebalancing during upgrades.
+WARN: 11 running guest(s) detected - consider migrating or stopping them.
+FAIL: 1 custom role(s) use the to-be-dropped 'VM.Monitor' privilege and need to be adapted after the upgrade
+WARN: System booted in uefi mode but grub-efi-amd64 meta-package not installed, new grub versions will not be installed to /boot/efi! Install grub-efi-amd64.
+WARN: Removable bootloader found at '/boot/efi/EFI/BOOT/BOOTX64.efi', but GRUB packages not set up to update it!
+TOTAL:    70
+PASSED:   45
+SKIPPED:  12
+WARNINGS: 5
+FAILURES: 2
+```
+
+### pve2
+```
+WARN: 8 running guest(s) detected - consider migrating or stopping them.
+FAIL: 1 custom role(s) use the to-be-dropped 'VM.Monitor' privilege and need to be adapted after the upgrade
+FAIL: Found mixed old and new package repository suites, fix before upgrading! Mismatches:
+    found suite bookworm at in /etc/apt/sources.list:1
+    found suite bullseye at in /etc/apt/sources.list.d/microsoft.list:1
+  Configure the same base-suite for all Proxmox and Debian provided repos and ask original vendor for any third-party repos.
+  E.g., for the upgrade to Proxmox VE 9 use the 'trixie' suite.
+WARN: Removable bootloader found at '/boot/efi/EFI/BOOT/BOOTX64.efi', but GRUB packages not set up to update it!
+FAIL: systemd-boot meta-package installed. This will cause problems on upgrades of other boot-related packages. Remove 'systemd-boot' See https://pve.proxmox.com/wiki/Upgrade_from_8_to_9#sd-boot-warning for more information.
+WARN: dkms modules found, this might cause issues during upgrade.
+TOTAL:    63
+PASSED:   42
+SKIPPED:  9
+WARNINGS: 3
+FAILURES: 3
 ```
