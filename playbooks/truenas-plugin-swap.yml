@@ -12,7 +12,7 @@
 #            pve_truenas_plugin_storage_nodes
 #   move     one batch of guest disks (only when asked)
 #   retire   gate 8 only, only when asked: remove truenas-iscsi, purge
-#            freenas-proxmox node by node, delete the old target and destroy
+#            freenas-proxmox on both nodes together, delete the old target and destroy
 #            tank/proxmox_zfs_vms. No other play touches the old side.
 
 - name: Read the nodes' iSCSI initiator names
@@ -206,7 +206,22 @@
   become: true
   gather_facts: false
   tags: [never, retire]
+  # A failed guard on one node must stop every node, not just that one: the
+  # other node would otherwise go on to the purge.
+  any_errors_fatal: true
   tasks:
+    # This play loads no role, so it cannot see the role defaults. Load them
+    # under their own name: include_vars outranks group_vars, and loaded
+    # bare they would put pve_truenas_plugin_storage_nodes back to [pve2].
+    - name: Load the plugin role's defaults for the guard
+      ansible.builtin.include_vars:
+        file: ../roles/pve/truenas_plugin/defaults/main.yml
+        name: tnp_role_defaults
+
+    - name: Name the old storage for the guard
+      ansible.builtin.set_fact:
+        tnp_old_storage: "{{ tnp_role_defaults.pve_truenas_plugin_move_source }}"
+
     - name: Guard and remove, once, from the first storage node
       when: inventory_hostname == pve_truenas_plugin_storage_nodes | first
       block:
@@ -217,14 +232,14 @@
             paths: /etc/pve/nodes
             recurse: true
             patterns: "*.conf"
-            contains: ".*{{ pve_truenas_plugin_move_source }}:.*"
+            contains: ".*{{ tnp_old_storage }}:.*"
           register: tnp_old_users
 
         - name: Assert no guest config names the old storage
           ansible.builtin.assert:
             that: tnp_old_users.files | length == 0
             fail_msg: >-
-              Still on {{ pve_truenas_plugin_move_source }}:
+              Still on {{ tnp_old_storage }}:
               {{ tnp_old_users.files | map(attribute='path') | list }}. Move them first.
             quiet: true
 
@@ -237,15 +252,18 @@
 
         # This takes the TrueNAS root password out of storage.cfg.
         - name: Remove the old storage entry
-          ansible.builtin.command: pvesm remove {{ pve_truenas_plugin_move_source }}
+          ansible.builtin.command: pvesm remove {{ tnp_old_storage }}
           changed_when: true
-          when: tnp_storages.stdout is search('(?m)^' ~ pve_truenas_plugin_move_source ~ '\\s')
+          when: tnp_storages.stdout is search('(?m)^' ~ tnp_old_storage ~ '\\s')
 
-- name: Retire freenas-proxmox on each node, one at a time
+# Both nodes at once (user decision, 2026-12-15): no guest uses the old
+# storage any more and HA has nothing to move. Each node still restarts its
+# own daemons in order, between its own HA checks.
+- name: Retire freenas-proxmox on both nodes together
   hosts: proxmox
   become: true
-  serial: 1
   tags: [never, retire]
+  any_errors_fatal: true
   pre_tasks:
     - name: Read the clock for the silence
       ansible.builtin.command: date +%s
@@ -306,6 +324,7 @@
   hosts: nas
   gather_facts: false
   tags: [never, retire]
+  any_errors_fatal: true
   tasks:
     # The NAS side only goes once no node can reach the old storage any more.
     # In a check run the entry is still there, so this only reports.
