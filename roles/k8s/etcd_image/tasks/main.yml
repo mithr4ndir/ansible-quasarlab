@@ -64,9 +64,9 @@
   when: k8s_etcd_image_pending | bool
 
 - name: Read how the snapshot ended
-  ansible.builtin.command: systemctl show etcd-snapshot.service -p Result --value
+  ansible.builtin.systemd_service:
+    name: etcd-snapshot.service
   register: k8s_etcd_image_snapshot_result
-  changed_when: false
   when:
     - k8s_etcd_image_pending | bool
     - not ansible_check_mode
@@ -74,8 +74,8 @@
 - name: Stop unless the snapshot succeeded
   ansible.builtin.assert:
     that:
-      - k8s_etcd_image_snapshot_result.stdout == 'success'
-    fail_msg: "etcd-snapshot.service ended with '{{ k8s_etcd_image_snapshot_result.stdout }}'; manifest left alone"
+      - k8s_etcd_image_snapshot_result.status.Result == 'success'
+    fail_msg: "etcd-snapshot.service ended with '{{ k8s_etcd_image_snapshot_result.status.Result }}'; manifest left alone"
     quiet: true
   when:
     - k8s_etcd_image_pending | bool
@@ -116,7 +116,7 @@
     replace: "{{ k8s_etcd_image_repository }}:{{ k8s_etcd_image_tag }}"
   register: k8s_etcd_image_edited
 
-- name: Wait until this member runs the new version
+- name: Wait until this member runs the new version  # noqa: no-handler
   ansible.builtin.command: >-
     kubectl --kubeconfig {{ k8s_etcd_image_kubeconfig }} --request-timeout=20s
     -n kube-system exec etcd-{{ inventory_hostname }} --
@@ -131,9 +131,11 @@
     k8s_etcd_image_status.rc == 0
     and (k8s_etcd_image_status.stdout | from_json | first).Status.version
         == (k8s_etcd_image_tag | regex_replace('-[0-9]+$', ''))
+  # Not a handler: serial: 1 must not move to the next member before this
+  # one is back, and handlers would run at the end of the batch anyway.
   when: k8s_etcd_image_edited is changed
 
-- name: Wait until every member is healthy again
+- name: Wait until every member is healthy again  # noqa: no-handler
   ansible.builtin.command: >-
     kubectl --kubeconfig {{ k8s_etcd_image_kubeconfig }} --request-timeout=20s
     -n kube-system exec etcd-{{ inventory_hostname }} --
@@ -148,4 +150,6 @@
     k8s_etcd_image_health_after.rc == 0
     and (k8s_etcd_image_health_after.stdout | from_json | length) >= 3
     and (k8s_etcd_image_health_after.stdout | from_json | rejectattr('health') | list | length) == 0
+  # Not a handler: serial: 1 must not move to the next member before this
+  # one is back, and handlers would run at the end of the batch anyway.
   when: k8s_etcd_image_edited is changed
