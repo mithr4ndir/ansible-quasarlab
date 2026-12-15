@@ -16,6 +16,10 @@
     # read-only appliance root could not host anyway.
     - role: truenas
       when: "'nas' in group_names"
+    # PVE hosts only: iSCSI sessions, LUNs, node records, multipath maps and
+    # guest disks per storage, which the pve exporter does not report.
+    - role: monitoring/pve_storage_metrics
+      when: "'proxmox' in group_names"
 
 - name: Sync Prometheus targets from inventory
   hosts: localhost

@@ -14,6 +14,12 @@ node_exporter_systemd_units:
   - pvedaemon.service
   - pveproxy.service
   - pve-cluster.service
+  # The TrueNAS plugin path (docs/upgrades/truenas-plugin-swap.md). Without
+  # these in the allowlist the collector has no series for them and any alert
+  # on them is vacuous.
+  - truenas-plugin-broker.service
+  - iscsid.service
+  - multipathd.service
 
 # Unattended upgrades — block kernel and PVE packages
 unattended_upgrades_blacklist:

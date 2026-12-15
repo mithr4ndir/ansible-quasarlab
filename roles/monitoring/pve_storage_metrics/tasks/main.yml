@@ -1,0 +1,31 @@
+---
+# Read-only collector: sysfs, /etc/iscsi/nodes and /etc/pve. See the script's
+# docstring. A copy of a file plus a timer, so it is safe on the hourly run.
+- name: Install the storage metrics script
+  ansible.builtin.copy:
+    src: pve-storage-metrics.py
+    dest: /usr/local/bin/pve-storage-metrics.py
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the storage metrics service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - pve-storage-metrics.service
+    - pve-storage-metrics.timer
+  notify: Reload systemd for pve storage metrics
+
+- name: Flush handlers so the timer starts on the new units
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the storage metrics timer
+  ansible.builtin.systemd:
+    name: pve-storage-metrics.timer
+    enabled: true
+    state: started
