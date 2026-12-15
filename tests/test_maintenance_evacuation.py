@@ -381,7 +381,8 @@ def test_the_way_back_uses_the_return_storage_map():
     assert v["mw_move_from"] == "{{ mw_evac.target }}" and v["mw_move_to"] == "{{ mw_evac.host }}"
     assert v["mw_move_storage"] == "{{ mw_move.return_targetstorage }}"
     ctl = next(p for p in PLAYBOOK if p.get("name") == "Bring the control node back and start the guests shut down for room")
-    assert ctl["tasks"][0]["vars"]["mw_mig_storage"] == "{{ mw_control_move.return_targetstorage }}"
+    assert task(ctl["tasks"], "Move the control node back to its host")["vars"]["mw_mig_storage"] == (
+        "{{ mw_control_move.return_targetstorage }}")
     # Shed guests start last, after the moved guests freed the memory.
     assert [t["name"] for t in ctl["tasks"]][-1] == "Start the guests that were shut down for room"
 
@@ -519,3 +520,86 @@ def test_the_plan_reads_the_running_config_not_the_pending_one():
     # VM has been cold booted onto it.
     read = task(load("maintenance_evacuate_plan.yml"), "Read the configs of the guests running on the host")
     assert "--current 1" in read["ansible.builtin.command"]
+
+
+# --- windows that are not a Proxmox host (2026-12-15) ---------------------------
+#
+# The standalone window failed at "Shut down for an offline move: command-center1"
+# with "Empty hostname produced from delegate_to". ansible-core templates
+# delegate_to before it evaluates when (TaskExecutor._calculate_delegate_to runs
+# ahead of the conditional), so a task that its when skips still fails when its
+# delegate_to comes out empty. Outside a Proxmox window mw_evac is the empty plan,
+# whose host and target are "". The localhost evacuation plays must end before
+# any such task.
+
+EVAC_PLAYS = ("Make room on the target, then move the control node",
+              "Bring the control node back and start the guests shut down for room")
+
+
+def empty_plan_vars() -> dict:
+    start = task(PLAYBOOK[0]["tasks"], "Start with an empty evacuation plan")["ansible.builtin.set_fact"]
+    return {**start, "maintenance_control_node": SCHEDULE["maintenance_control_node"], "ansible_check_mode": False}
+
+
+def delegated_tasks(tasks: list[dict], inherited: dict | None = None):
+    """(task, vars) for every task with delegate_to, following import_tasks with
+    the vars set on the import, as Ansible passes them down."""
+    for t in tasks:
+        own = {**(inherited or {}), **t.get("vars", {})}
+        if "delegate_to" in t:
+            yield t, own
+        imported = t.get("ansible.builtin.import_tasks")
+        if imported:
+            yield from delegated_tasks(yaml.safe_load((REPO / "playbooks" / imported).read_text()), own)
+
+
+def resolve(value, variables: dict):
+    """Template a value whose vars refer to each other, as Ansible's lazy vars do."""
+    for _ in range(5):
+        value = template(value, variables)
+    return value
+
+
+@pytest.mark.parametrize("name", EVAC_PLAYS)
+def test_without_a_plan_a_skipped_task_would_still_fail_on_delegate_to(name):
+    # The defect itself: with the empty plan, these delegate_to come out empty.
+    play = next(p for p in PLAYBOOK if p.get("name") == name)
+    base = empty_plan_vars()
+    empty = []
+    for t, own in delegated_tasks(play["tasks"]):
+        if resolve(t["delegate_to"], {**base, **own}) == "":
+            empty.append(t["name"])
+    assert empty, "the guard below would be vacuous"
+
+
+@pytest.mark.parametrize("name", EVAC_PLAYS)
+def test_without_a_plan_the_play_ends_before_any_delegated_task(name):
+    play = next(p for p in PLAYBOOK if p.get("name") == name)
+    first = play["tasks"][0]
+    assert first.get("ansible.builtin.meta") == "end_play", first["name"]
+    assert "delegate_to" not in first and "loop" not in first
+
+    def ends(variables: dict) -> bool:
+        return all(evaluate(c, variables) for c in first["when"])
+
+    base = empty_plan_vars()
+    cc1 = SCHEDULE["maintenance_control_node"]
+    assert ends(base)
+    # A plan that only moves a control-plane member leaves the control node and
+    # the shed list alone, so these plays have nothing to do either.
+    assert ends({**base, "mw_evac_moved": ["k8cluster3"]})
+    assert not ends({**base, "mw_evac_moved": ["k8cluster3", cc1]})
+    assert not ends({**base, "mw_evac": {**base["mw_evac"], "shed": [{"name": "llm1", "vmid": 121}]}})
+
+
+def test_with_the_control_node_moving_every_delegate_to_has_a_host():
+    # The other side: when the play does not end, the plan always names both
+    # hosts, so delegate_to is never empty on a real move.
+    moving = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True)
+    assert moving["refuse"] == "" and moving["host"] == "pve2" and moving["target"] == "pve"
+    for name in EVAC_PLAYS:
+        play = next(p for p in PLAYBOOK if p.get("name") == name)
+        for t, own in delegated_tasks(play["tasks"][1:]):
+            scope = {**empty_plan_vars(), "mw_evac": moving,
+                     "mw_evac_moved": [m["name"] for m in moving["moves"]], **own}
+            assert resolve(t["delegate_to"], scope) in ("pve", "pve2"), t["name"]
