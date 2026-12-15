@@ -1,0 +1,12 @@
+lvmthin: SSD1
+lvmthin: SSD2
+dir: isos
+dir: pve-storage
+dir: local
+lvmthin: nvme_1tb
+lvmthin: ssd_1
+lvmthin: ssd_2
+zfs: truenas-iscsi
+nfs: NAS
+pbs: pbs-lab
+truenasplugin: truenas-plugin

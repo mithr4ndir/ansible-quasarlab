@@ -87,6 +87,100 @@
     - pve_install_microcode
     - ansible_facts['processor'] is search('GenuineIntel|AuthenticAMD')
 
+# Tear down the unused Ceph monitor and manager and purge the server packages.
+# Operator only: tag never, plus pve_ceph_purge_enabled. pveceph purge refuses
+# by itself when a pool, a local OSD or MDS, or another monitor exists; the
+# asserts below refuse first, in check mode too, with the numbers.
+- name: Tear down the unused Ceph cluster on this node
+  when: pve_ceph_purge_enabled | bool
+  tags: [never, pve_ceph_purge]
+  block:
+    - name: Find a local Ceph monitor
+      ansible.builtin.find:
+        paths: /var/lib/ceph/mon
+        file_type: directory
+        patterns: "ceph-*"
+      register: pve_ceph_local_mon
+
+    - name: Say that this node has no Ceph monitor and nothing to tear down
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: no local Ceph monitor, nothing to tear down."
+      when: pve_ceph_local_mon.matched == 0
+
+    - name: Read the Ceph cluster before tearing it down
+      when: pve_ceph_local_mon.matched > 0
+      block:
+        - name: Read the OSDs, pools and monitors
+          ansible.builtin.command: "ceph {{ pve_ceph_query }} --format json"
+          loop: [osd ls, osd pool ls, mon dump]
+          loop_control:
+            loop_var: pve_ceph_query
+          register: pve_ceph_state
+          changed_when: false
+          check_mode: false
+
+        - name: Read the storage definitions
+          ansible.builtin.command: cat /etc/pve/storage.cfg
+          register: pve_ceph_storage_cfg
+          changed_when: false
+          check_mode: false
+
+        - name: Refuse unless the Ceph cluster is empty and this node holds its only monitor
+          ansible.builtin.assert:
+            that:
+              - _osds | length == 0
+              - _pools | length == 0
+              - _mons == ['' ~ inventory_hostname]
+              - pve_ceph_storage_cfg.stdout is not search('(?m)^(rbd|cephfs):')
+            fail_msg: >-
+              Not tearing down Ceph on {{ inventory_hostname }}: OSDs {{ _osds }}, pools {{ _pools }},
+              monitors {{ _mons }}, rbd/cephfs storage
+              {{ pve_ceph_storage_cfg.stdout | regex_findall('(?m)^(?:rbd|cephfs): *\S+') }}.
+              Only an empty cluster with this node as its sole monitor is torn down here.
+            success_msg: >-
+              {{ inventory_hostname }}: 0 OSDs, 0 pools, monitors {{ _mons }}, no rbd or cephfs storage.
+              Tearing down the monitor and manager, then purging {{ pve_ceph_purge_packages | join(' ') }}.
+          vars:
+            _results: "{{ pve_ceph_state.results | items2dict(key_name='pve_ceph_query', value_name='stdout') }}"
+            _osds: "{{ _results['osd ls'] | from_json }}"
+            _pools: "{{ _results['osd pool ls'] | from_json }}"
+            _mons: "{{ (_results['mon dump'] | from_json).mons | map(attribute='name') | list }}"
+
+        # Stops and disables the mon, mgr and crash units and removes
+        # /var/lib/ceph, /etc/ceph and the cluster-wide /etc/pve/ceph.conf.
+        - name: Purge the Ceph services and their data
+          ansible.builtin.command: pveceph purge --crash --logs
+          changed_when: true
+
+        # sudo is auto-installed on pve, and ceph-osd is the only package
+        # that holds it (2026-12-15). After the purge, the maintenance
+        # window's autoremove would take sudo, which become uses.
+        - name: Read whether sudo is only auto-installed
+          ansible.builtin.command: apt-mark showauto sudo
+          register: pve_ceph_sudo_auto
+          changed_when: false
+          check_mode: false
+
+        - name: Mark sudo as manually installed before the purge
+          ansible.builtin.command: apt-mark manual sudo
+          changed_when: true
+          when: pve_ceph_sudo_auto.stdout | trim == 'sudo'
+
+        - name: Purge the Ceph server packages
+          ansible.builtin.apt:
+            name: "{{ pve_ceph_purge_packages }}"
+            state: absent
+            purge: true
+
+        - name: Check that no Ceph daemon is left running
+          ansible.builtin.command: systemctl list-units --state=active --no-legend "ceph-mon@*" "ceph-mgr@*" "ceph-osd@*" "ceph-mds@*"
+          register: pve_ceph_units_left
+          changed_when: false
+          check_mode: false
+          failed_when: >-
+            pve_ceph_units_left.rc != 0
+            or (not ansible_check_mode and pve_ceph_units_left.stdout | trim | length > 0)
+
 # The Elastic 8.x repo used to be created here. Its removal now lives in
 # roles/unattended_upgrades/tasks/decommissioned_apt_sources.yml, which reaches
 # pve and pve2 through playbooks/monitoring.yml along with every other host.
