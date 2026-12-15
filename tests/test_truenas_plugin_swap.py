@@ -662,3 +662,59 @@ def test_hold_after_install_skips_only_a_check_run_without_the_package(check, in
     packages = {"truenas-proxmox-plugin": [{"version": "2.1.24"}]} if installed else {}
     variables = {**PVE, "ansible_check_mode": check, "ansible_facts": {"packages": packages}}
     assert evaluate(t.get("when", True), variables) is runs
+
+
+# --- Kernel iSCSI boot logins, found at gate 2 on 2026-12-15 -----------------------
+
+# The plugin's sendtargets discovery records a node for EVERY target the portal
+# advertises, the old shared `proxmox-cluster` included, with the iscsid.conf
+# default node.startup = automatic. open-iscsi.service runs
+# `iscsiadm -m node --loginall=automatic` at boot, so a host reboot would log the
+# node kernel into all of the old guest LUNs. pve already had such a record from
+# 2026-12-14. Real `iscsiadm -m node` output from pve2:
+ISCSI_NODES = """10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-cluster
+10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-plugin
+"""
+BOOT = PVE_ROLE / "tasks" / "iscsi_boot.yml"
+
+
+def test_iscsi_boot_guard_runs_on_every_pve_host_not_only_enabled_ones():
+    main = tasks_of(PVE_ROLE / "tasks" / "main.yml")
+    inc = [t for t in main if t.get("ansible.builtin.include_tasks") == "iscsi_boot.yml"]
+    assert len(inc) == 1 and "when" not in inc[0]
+
+
+def test_iscsid_default_startup_is_manual():
+    t = task(BOOT, "Make discovered iSCSI node records manual by default")
+    args = t["community.general.ini_file"] if "community.general.ini_file" in t else t["ansible.builtin.lineinfile"]
+    assert args["path"] == "/etc/iscsi/iscsid.conf"
+    assert "manual" in str(args.get("line", args.get("value")))
+
+
+@pytest.mark.parametrize(
+    "stdout, expected",
+    [
+        (ISCSI_NODES, [["iqn.2005-10.org.freenas.ctl:proxmox-cluster", "10.10.12.2:3260"]]),
+        ("10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-cluster\n",
+         [["iqn.2005-10.org.freenas.ctl:proxmox-cluster", "10.10.12.2:3260"]]),
+        ("10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-plugin\n", []),
+        ("", []),  # rc 21, no records
+    ],
+)
+def test_every_record_but_the_plugins_own_is_selected(stdout, expected):
+    t = task(BOOT, "Select the node records that are not the plugin's target")
+    expr = t["ansible.builtin.set_fact"]["pve_truenas_plugin_foreign_nodes"]
+    got = template(expr, {**PVE, "pve_truenas_plugin_iscsi_nodes": {"stdout": stdout}})
+    assert [list(x) for x in got] == expected
+
+
+def test_foreign_targets_are_set_manual_by_the_module_never_logged_in():
+    t = task(BOOT, "Stop the kernel logging into other targets at boot")
+    args = t["community.general.open_iscsi"]
+    assert args["auto_node_startup"] is False
+    assert "login" not in args and "discover" not in args and "portal" not in args
+    nodes = [["iqn.2005-10.org.freenas.ctl:proxmox-cluster", "10.10.12.2:3260"],
+             ["iqn.2005-10.org.freenas.ctl:proxmox-cluster", "10.10.12.3:3260"]]
+    assert template(t["loop"], {"pve_truenas_plugin_foreign_nodes": nodes}) == [
+        "iqn.2005-10.org.freenas.ctl:proxmox-cluster"]
+    assert template(t["loop"], {"pve_truenas_plugin_foreign_nodes": []}) == []
