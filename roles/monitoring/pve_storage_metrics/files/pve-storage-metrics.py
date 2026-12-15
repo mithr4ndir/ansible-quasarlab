@@ -1,0 +1,219 @@
+#!/usr/bin/python3
+"""Storage-path metrics for node_exporter's textfile collector, on a PVE host.
+
+The pve exporter reports each PVE storage as active, its size and its usage,
+but nothing about the path under it. Since the TrueNAS plugin swap
+(ansible-quasarlab docs/upgrades/truenas-plugin-swap.md) VM disks reach the
+NAS through the host kernel's open-iscsi, so the host now holds state that can
+fail on its own: the iSCSI session, the LUNs on it, the node records that
+decide what the host logs into at boot, and (by design, none) multipath maps.
+This also counts the guest disks each storage holds on this node, which is how
+the migration off the old storage shows up over time.
+
+It only reads: sysfs, /etc/iscsi/nodes and /etc/pve. It runs no iscsiadm,
+multipath, pvesm or pvesh, so it adds no load on the NAS API and cannot hang
+on a stuck session. Paths are overridable for the tests.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import sys
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+SYS = Path(os.environ.get("PSM_SYS", "/sys"))
+ISCSI_NODES = Path(os.environ.get("PSM_ISCSI_NODES", "/etc/iscsi/nodes"))
+PVE_NODES = Path(os.environ.get("PSM_PVE_NODES", "/etc/pve/nodes"))
+OUT_DIR = Path(os.environ.get("TEXTFILE_DIR", "/var/lib/node_exporter/textfiles"))
+NODE = os.environ.get("PSM_NODE") or socket.gethostname().split(".")[0]
+# Targets that should always have a session line, so a missing session is a 0
+# and not an absent series. Space separated IQNs.
+EXPECTED_TARGETS = os.environ.get("PSM_EXPECTED_TARGETS", "").split()
+
+DISK_KEY = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)(\d+)$")
+
+
+def short(iqn: str) -> str:
+    """proxmox-plugin from iqn.2005-10.org.freenas.ctl:proxmox-plugin."""
+    return iqn.rsplit(":", 1)[-1]
+
+
+def esc(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def read(path: Path) -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def hex_count(path: Path) -> int:
+    text = read(path)
+    try:
+        return int(text, 0)
+    except ValueError:
+        return 0
+
+
+def iscsi_sessions() -> tuple[Counter, Counter, Counter, Counter]:
+    """Sessions by (target, state); LUNs, io errors and io timeouts by target."""
+    sessions: Counter = Counter()
+    luns: Counter = Counter()
+    errors: Counter = Counter()
+    timeouts: Counter = Counter()
+    for sess in sorted((SYS / "class" / "iscsi_session").glob("session*")):
+        target = read(sess / "targetname")
+        if not target:
+            continue
+        sessions[(target, read(sess / "state") or "unknown")] += 1
+        # session -> device -> targetH:C:T -> H:C:T:L, one per LUN.
+        for lun in (sess / "device").glob("target*/*:*:*:*"):
+            luns[target] += 1
+            errors[target] += hex_count(lun / "ioerr_cnt")
+            timeouts[target] += hex_count(lun / "iotmo_cnt")
+    return sessions, luns, errors, timeouts
+
+
+def node_records() -> list[tuple[str, str, int]]:
+    """(target, portal, startup automatic) for every recorded iSCSI node."""
+    out = []
+    for default in sorted(ISCSI_NODES.glob("*/*/default")):
+        startup = ""
+        for line in read(default).splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == "node.startup":
+                startup = value.strip()
+        out.append((default.parent.parent.name, default.parent.name,
+                    1 if startup == "automatic" else 0))
+    return out
+
+
+def multipath_maps() -> int:
+    """Device-mapper devices owned by multipath (dm uuid mpath-...)."""
+    return sum(1 for uuid in (SYS / "block").glob("dm-*/dm/uuid")
+               if read(uuid).startswith("mpath-"))
+
+
+def guest_disks() -> tuple[Counter, Counter]:
+    """Disk references per (storage, kind, template) and guests per storage.
+
+    Only the guest's current config counts: a snapshot section ([name]) can
+    still name the old storage after a move and is not a disk in use.
+    """
+    disks: Counter = Counter()
+    guests: dict[str, set] = {}
+    for conf in sorted((PVE_NODES / NODE / "qemu-server").glob("*.conf")):
+        vmid = conf.stem
+        entries = []
+        template = "0"
+        for line in read(conf).splitlines():
+            if line.startswith("["):
+                break
+            key, _, value = line.partition(":")
+            key, value = key.strip(), value.strip()
+            if key == "template" and value == "1":
+                template = "1"
+            match = DISK_KEY.match(key)
+            if not match:
+                continue
+            volume = value.split(",", 1)[0]
+            if volume in ("none", "") or volume.startswith("/") or ":" not in volume:
+                continue
+            storage, volname = volume.split(":", 1)
+            bus = match.group(1)
+            if bus == "unused":
+                kind = "unused"
+            elif bus in ("efidisk", "tpmstate"):
+                kind = bus
+            elif "cloudinit" in volname:
+                kind = "cloudinit"
+            elif "media=cdrom" in value:
+                continue  # an ISO, not a disk
+            else:
+                kind = "disk"
+            entries.append((storage, kind))
+        for storage, kind in entries:
+            disks[(storage, kind, template)] += 1
+            if kind != "unused" and template == "0":
+                guests.setdefault(storage, set()).add(vmid)
+    return disks, Counter({s: len(v) for s, v in guests.items()})
+
+
+def render() -> str:
+    sessions, luns, errors, timeouts = iscsi_sessions()
+    for iqn in EXPECTED_TARGETS:
+        sessions.setdefault((iqn, "LOGGED_IN"), 0)
+    targets = sorted({t for t, _ in sessions} | set(luns))
+    disks, guests = guest_disks()
+    lines = [
+        "# HELP pve_iscsi_sessions Kernel iSCSI sessions on this host, by target and state.",
+        "# TYPE pve_iscsi_sessions gauge",
+    ]
+    for (target, state), n in sorted(sessions.items()):
+        lines.append(f'pve_iscsi_sessions{{target="{esc(short(target))}",iqn="{esc(target)}",state="{esc(state)}"}} {n}')
+    lines += [
+        "# HELP pve_iscsi_luns SCSI devices (LUNs) attached through the target's sessions.",
+        "# TYPE pve_iscsi_luns gauge",
+        "# HELP pve_iscsi_scsi_io_errors Sum of ioerr_cnt over the target's LUNs. Includes benign rejections at attach; for display, not alerting.",
+        "# TYPE pve_iscsi_scsi_io_errors gauge",
+        "# HELP pve_iscsi_scsi_io_timeouts Sum of iotmo_cnt (commands that timed out) over the target's LUNs.",
+        "# TYPE pve_iscsi_scsi_io_timeouts gauge",
+    ]
+    for target in targets:
+        lbl = f'target="{esc(short(target))}"'
+        lines.append(f"pve_iscsi_luns{{{lbl}}} {luns[target]}")
+        lines.append(f"pve_iscsi_scsi_io_errors{{{lbl}}} {errors[target]}")
+        lines.append(f"pve_iscsi_scsi_io_timeouts{{{lbl}}} {timeouts[target]}")
+    lines += [
+        "# HELP pve_iscsi_node_startup_automatic 1 when open-iscsi logs into this recorded target at boot.",
+        "# TYPE pve_iscsi_node_startup_automatic gauge",
+    ]
+    for target, portal, auto in node_records():
+        lines.append(f'pve_iscsi_node_startup_automatic{{target="{esc(short(target))}",portal="{esc(portal)}"}} {auto}')
+    lines += [
+        "# HELP pve_multipath_maps Device-mapper multipath maps on this host.",
+        "# TYPE pve_multipath_maps gauge",
+        f"pve_multipath_maps {multipath_maps()}",
+        "# HELP pve_guest_disks Disk references in the current config of the guests on this node, by storage and kind.",
+        "# TYPE pve_guest_disks gauge",
+    ]
+    for (storage, kind, template), n in sorted(disks.items()):
+        lines.append(f'pve_guest_disks{{storage="{esc(storage)}",kind="{kind}",template="{template}"}} {n}')
+    lines += [
+        "# HELP pve_guests_on_storage Non-template guests on this node with at least one disk in use on the storage.",
+        "# TYPE pve_guests_on_storage gauge",
+    ]
+    for storage, n in sorted(guests.items()):
+        lines.append(f'pve_guests_on_storage{{storage="{esc(storage)}"}} {n}')
+    lines += [
+        "# HELP pve_storage_metrics_last_run_timestamp_seconds Unix time of the last successful run.",
+        "# TYPE pve_storage_metrics_last_run_timestamp_seconds gauge",
+        f"pve_storage_metrics_last_run_timestamp_seconds {int(time.time())}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    text = render()
+    # Atomic: node_exporter reads the directory on every scrape.
+    fd, tmp = tempfile.mkstemp(dir=OUT_DIR, prefix=".pve_storage.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, OUT_DIR / "pve_storage.prom")
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

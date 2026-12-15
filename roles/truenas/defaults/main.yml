@@ -5,6 +5,14 @@
 truenas_textfile_dir: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}"
 truenas_exporter_dir: "{{ node_exporter_install_dir | default('/var/lib/node_exporter') }}"
 
+# Datasets whose capacity, quota, snapshots and zvol count the textfile
+# exporter reports: the old and the new home of the Proxmox VM disks during the
+# storage plugin swap (docs/upgrades/truenas-plugin-swap.md). Drop
+# tank/proxmox_zfs_vms after gate 8; a missing dataset just emits nothing.
+truenas_dataset_metrics:
+  - tank/proxmox_plugin
+  - tank/proxmox_zfs_vms
+
 # How often pool/SMART metrics are refreshed.
 truenas_metrics_interval: 60s
 

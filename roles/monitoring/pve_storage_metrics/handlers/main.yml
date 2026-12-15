@@ -1,0 +1,4 @@
+---
+- name: Reload systemd for pve storage metrics
+  ansible.builtin.systemd:
+    daemon_reload: true

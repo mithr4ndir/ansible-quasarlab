@@ -362,6 +362,37 @@ emit_vdev_latency() {
         rm -f "$NEW_CACHE"
     fi
 
+    # Capacity of the datasets that hold Proxmox VM disks (zvols). node_exporter
+    # sees each zvol's I/O but not how much of a dataset's quota the zvols and
+    # their snapshots use: statfs on the parent reports only the parent's own
+    # few KiB. TRUENAS_DATASET_METRICS lists the datasets, space separated; a
+    # dataset that does not exist (yet, or any more) emits nothing.
+    echo "# HELP zfs_dataset_used_bytes Space used by the dataset and everything below it."
+    echo "# TYPE zfs_dataset_used_bytes gauge"
+    echo "# HELP zfs_dataset_available_bytes Space still available to the dataset."
+    echo "# TYPE zfs_dataset_available_bytes gauge"
+    echo "# HELP zfs_dataset_quota_bytes Quota on the dataset, 0 when none is set."
+    echo "# TYPE zfs_dataset_quota_bytes gauge"
+    echo "# HELP zfs_dataset_snapshot_used_bytes Space held only by snapshots, summed over the dataset and its children."
+    echo "# TYPE zfs_dataset_snapshot_used_bytes gauge"
+    echo "# HELP zfs_dataset_snapshots Snapshots of the dataset and its children."
+    echo "# TYPE zfs_dataset_snapshots gauge"
+    echo "# HELP zfs_dataset_volumes zvols below the dataset."
+    echo "# TYPE zfs_dataset_volumes gauge"
+    for ds in ${TRUENAS_DATASET_METRICS:-}; do
+        props="$(zfs get -Hp -o property,value used,available,quota "$ds" 2>/dev/null)" || continue
+        [ -n "$props" ] || continue
+        lbl="dataset=\"$ds\""
+        while IFS=$'\t' read -r prop val; do
+            case "$prop" in
+                used|available|quota) echo "zfs_dataset_${prop}_bytes{$lbl} ${val:-0}" ;;
+            esac
+        done <<< "$props"
+        echo "zfs_dataset_snapshot_used_bytes{$lbl} $(zfs list -Hp -r -o usedbysnapshots "$ds" 2>/dev/null | awk '{s += $1} END {printf "%d", s}')"
+        echo "zfs_dataset_snapshots{$lbl} $(zfs list -H -r -t snapshot -o name "$ds" 2>/dev/null | grep -c .)"
+        echo "zfs_dataset_volumes{$lbl} $(zfs list -H -r -t volume -o name "$ds" 2>/dev/null | grep -c .)"
+    done
+
     echo "# HELP zfs_smart_textfile_last_run_timestamp_seconds Unix time of the last successful run."
     echo "# TYPE zfs_smart_textfile_last_run_timestamp_seconds gauge"
     echo "zfs_smart_textfile_last_run_timestamp_seconds $(date +%s)"
