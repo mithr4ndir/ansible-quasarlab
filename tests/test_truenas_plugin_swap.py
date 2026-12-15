@@ -758,3 +758,43 @@ def test_a_disabled_node_fails_the_assert_when_it_is_asserted():
     assert not evaluate(ACTIVE["ansible.builtin.assert"]["that"], variables)
     active = out.replace("disabled", "active  ")
     assert evaluate(ACTIVE["ansible.builtin.assert"]["that"], {**PVE, "item": {"stdout": active}})
+
+
+# --- Batch silences in the move play (user requirement for gate 5) ---------------
+
+def move_play_block() -> dict:
+    play = next(p for p in load(PLAYBOOK) if "move" in (p.get("tags") or []))
+    blocks = [t for t in play["tasks"] if "block" in t]
+    assert len(blocks) == 1
+    return blocks[0]
+
+
+def test_move_play_silences_before_moving_and_always_expires():
+    b = move_play_block()
+    names = [t["name"] for t in b["block"]]
+    assert names.index("Silence each guest in the batch for the move") < names.index("Move the batch once, from a storage node")
+    assert [t["name"] for t in b["always"]] == ["Expire the batch silences"]
+    for t in [x for x in b["block"] if x["name"].startswith("Silence")] + b["always"]:
+        assert t["when"] == "not ansible_check_mode"
+        assert t["delegate_to"] == "localhost"
+
+
+# Real /cluster/resources rows (trimmed), 2026-12-15.
+SILENCE_RESOURCES = '[{"vmid": 116, "name": "wazuh", "node": "pve2"}, {"vmid": 118, "name": "authentik", "node": "pve2"}, {"vmid": 119, "name": "postgresql", "node": "pve"}]'
+
+
+@pytest.mark.parametrize(
+    "batch, names",
+    [([118, 119], ["authentik", "postgresql"]), (["116"], ["wazuh"]), ([116], ["wazuh"])],
+)
+def test_silences_cover_exactly_the_batch_guests(batch, names):
+    t = next(x for x in move_play_block()["block"] if x["name"] == "Silence each guest in the batch for the move")
+    got = template(t["loop"], {"tnp_move_resources": {"stdout": SILENCE_RESOURCES}, "pve_truenas_plugin_move_batch": batch})
+    assert sorted(got) == names
+    matcher = t["ansible.builtin.uri"]["body"]["matchers"]
+    assert len(matcher) == 1 and matcher[0]["name"] == "instance" and matcher[0]["isRegex"] is True
+    assert template(matcher[0]["value"], {"item": "nginx1"}) == "nginx1(:[0-9]+)?"
+
+
+def test_move_silence_ceiling_is_an_hour():
+    assert PVE["pve_truenas_plugin_move_silence_minutes"] == 60
