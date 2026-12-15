@@ -42,8 +42,31 @@ pbs_backup_job_id: "99a51b34-59e4-4fde-aab1-912f7c309112"
 # PDT now and 02:00 PST after 2026-11-01. Both are quiet hours. Making the
 # nodes agree on a timezone is the only way to get a DST-following 03:00, and
 # that is a change to pve2's clock, not to this job.
-pbs_backup_schedule: "10:00 UTC"
+#
+# 10:10, not 10:00. Both nodes run UTC since 2026-12 (timedatectl, measured
+# 2026-12-15), so the per-node split above no longer bites today, but the UTC
+# suffix stays because it is the only form that is correct whatever a node's
+# clock is set to. The ten minutes keep the job off the top of the hour, where
+# the NAS takes its hourly zettarepl snapshots of tank/proxmox_zfs_vms and
+# other scheduled work clusters. It is NOT the fix for the 2026-12-14 and
+# 2026-12-15 failures: those were pvescheduler still running the pre-patch
+# FreeNAS.pm (it asked for /api/v1.0/system/version/, which 25.10 answers with
+# a 14-byte text/plain 404). Restarting pvescheduler after any plugin change is
+# what fixes that; see roles/pve/freenas_iscsi/handlers/main.yml.
+pbs_backup_schedule: "10:10 UTC"
 pbs_backup_mode: snapshot
+# Read bandwidth cap per node in KiB/s (400 MiB/s). Both nodes read their
+# iSCSI disks from the same NAS pool at the same time, so an uncapped job can
+# starve every running guest of storage I/O for the length of the window.
+pbs_backup_bwlimit: 409600
+# zstd is what PBS stores anyway; set explicitly so the job file says it and a
+# hand edit to another value shows up as drift.
+pbs_backup_compress: zstd
+# PVE expands {{guestname}} and {{node}} itself when it writes the snapshot
+# notes. The raw block stops Ansible from treating them as Jinja first: without
+# it the role would fail on an undefined `guestname`, or worse, render a
+# variable of that name into every note.
+pbs_backup_notes_template: "{% raw %}{{guestname}} {{node}}{% endraw %}"
 # Exclusions. The job is `all 1`, so anything not excluded gets backed up.
 #
 # The PBS servers must be excluded. vm103 (pbs1) is the backup TARGET, so

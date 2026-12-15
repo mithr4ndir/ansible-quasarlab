@@ -218,6 +218,12 @@
       - "1"
       - --exclude
       - "{{ pbs_backup_exclude_computed }}"
+      - --bwlimit
+      - "{{ pbs_backup_bwlimit }}"
+      - --compress
+      - "{{ pbs_backup_compress }}"
+      - --notes-template
+      - "{{ pbs_backup_notes_template }}"
       - --enabled
       - "1"
       # Deleting, not merely omitting. The pre-existing job carried
@@ -244,6 +250,9 @@
       or pbs_job_live.schedule | default('') != pbs_backup_schedule
       or pbs_job_live.mode | default('') != pbs_backup_mode
       or (pbs_job_live.exclude | default('')) != pbs_backup_exclude_computed
+      or (pbs_job_live.bwlimit | default(0) | int) != (pbs_backup_bwlimit | int)
+      or pbs_job_live.compress | default('') != pbs_backup_compress
+      or pbs_job_live['notes-template'] | default('') != pbs_backup_notes_template
       or ('prune-backups' in pbs_job_live)
   register: pbs_job_updated
 
@@ -264,6 +273,9 @@
       - (pbs_job_after.stdout | from_json).storage == pbs_storage_id
       - (pbs_job_after.stdout | from_json).enabled | int == 1
       - (pbs_job_after.stdout | from_json).schedule == pbs_backup_schedule
+      - ((pbs_job_after.stdout | from_json).bwlimit | default(0) | int) == (pbs_backup_bwlimit | int)
+      - (pbs_job_after.stdout | from_json).compress | default('') == pbs_backup_compress
+      - (pbs_job_after.stdout | from_json)['notes-template'] | default('') == pbs_backup_notes_template
     fail_msg: >-
       Backup job {{ pbs_backup_job_id }} is not in the expected state:
       {{ pbs_job_after.stdout }}

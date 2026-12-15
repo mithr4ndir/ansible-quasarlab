@@ -103,7 +103,7 @@ A bare time here is **UTC**, because both PBS guests run UTC while the PVE nodes
 do not (pve is `America/Los_Angeles`, pve2 is `America/New_York`, measured
 2026-10-15). The same literal means a different instant depending on which host
 evaluates it, so GC at `03:30` is 20:30 Pacific and does not collide with the
-10:00 UTC backup window even though the numbers look adjacent. The PVE side of
+10:10 UTC backup window even though the numbers look adjacent. The PVE side of
 this is worse, and is documented in `roles/pve/pbs_storage/defaults/main.yml`:
 a cluster backup job is evaluated per node in that node's local time, so a bare
 `03:00` splits one job into two runs three hours apart.
