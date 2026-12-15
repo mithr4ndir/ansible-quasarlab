@@ -255,3 +255,52 @@ def test_jellyfin_add_uses_groups_only_where_they_exist(groups: dict, flag: str)
     assert cmd.startswith("ha-manager add vm:115 --state started")
     assert cmd.endswith(flag)
     assert ("--group" in cmd) is (flag == "--group gpu-vms")
+
+
+# --- the Microsoft repo (pve8to9 FAIL on pve2, 2026-12-15) ----------------------
+#
+# pve2 had microsoft.list with the bullseye suite, which pve8to9 --full fails as
+# "mixed old and new package repository suites"; pve had the same line commented
+# out. Both nodes have PowerShell from it. The live files, read 2026-12-15:
+PVE2_MICROSOFT_LIST = ("deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] "
+                       "https://packages.microsoft.com/repos/microsoft-debian-bullseye-prod bullseye main\n")
+MICROSOFT_BLOCK = task(COMMON, "Configure the Microsoft repo")
+
+
+def microsoft_task(name: str) -> dict:
+    return task(MICROSOFT_BLOCK["block"], name)
+
+
+def test_microsoft_repo_on_bookworm_is_the_bookworm_suite_on_both_nodes() -> None:
+    content = microsoft_task("Write the Microsoft repo for this release")["ansible.builtin.copy"]["content"]
+    pve = render(content, variables("bookworm", processor=PVE_CPU))
+    pve2 = render(content, variables("bookworm", processor=PVE2_CPU))
+    assert pve == pve2 == ("deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] "
+                           "https://packages.microsoft.com/repos/microsoft-debian-bookworm-prod bookworm main\n")
+    assert deb_suites(pve.replace("[arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] ", "")) == ["bookworm"]
+    assert pve != PVE2_MICROSOFT_LIST  # pve2 changes from bullseye
+    assert evaluate(MICROSOFT_BLOCK["when"], variables("bookworm"))
+    assert not evaluate(task(COMMON, "Remove the Microsoft repo on a release without a suite for it")["when"],
+                        variables("bookworm"))
+
+
+def test_microsoft_repo_is_removed_on_trixie_until_its_key_is_managed() -> None:
+    vars_ = variables("trixie")
+    assert render("{{ pve_apt_microsoft_suite }}", vars_) == ""
+    assert not evaluate(MICROSOFT_BLOCK["when"], vars_)
+    assert evaluate(task(COMMON, "Remove the Microsoft repo on a release without a suite for it")["when"], vars_)
+
+
+def test_microsoft_repo_never_renders_a_suite_other_than_the_release() -> None:
+    for release, suite in COMMON_DEFAULTS["pve_apt_microsoft_suites"].items():
+        assert suite == release
+
+
+def test_a_missing_microsoft_key_stops_the_play() -> None:
+    check = microsoft_task("Stop when the Microsoft signing key is missing")
+    vars_ = variables("bookworm", inventory_hostname="pve2")
+    assert not evaluate(check["ansible.builtin.assert"]["that"], {**vars_, "pve_apt_microsoft_key": {"stat": {"exists": False}}})
+    assert evaluate(check["ansible.builtin.assert"]["that"], {**vars_, "pve_apt_microsoft_key": {"stat": {"exists": True}}})
+    names = [t["name"] for t in MICROSOFT_BLOCK["block"]]
+    assert names.index("Stop when the Microsoft signing key is missing") < names.index(
+        "Write the Microsoft repo for this release")
