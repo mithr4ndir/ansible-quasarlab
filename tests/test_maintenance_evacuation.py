@@ -33,7 +33,23 @@ REPO = Path(__file__).resolve().parents[1]
 SCHEDULE = yaml.safe_load((REPO / "group_vars/all/maintenance_windows.yml").read_text())
 PLAYBOOK = yaml.safe_load((REPO / "playbooks/maintenance-window.yml").read_text())
 TASKS = REPO / "playbooks/tasks"
-FIXTURE = json.loads((REPO / "tests/fixtures/maintenance_evacuation_2026-12-13.json").read_text())
+# Captured 2026-12-13, when guest disks were on truenas-iscsi. That storage
+# was retired at the plugin swap's gate 8 (2026-12-15) and every such volume
+# now lives on truenas-plugin, so the tests plan against the fixture with
+# that one substitution: the capture as the lab is today.
+FIXTURE_2026_12_13 = json.loads((REPO / "tests/fixtures/maintenance_evacuation_2026-12-13.json").read_text())
+
+
+def _on_storage(fixture: dict, storage: str) -> dict:
+    moved = copy.deepcopy(fixture)
+    for conf in moved["configs"].values():
+        for key, value in conf.items():
+            if isinstance(value, str) and value.startswith("truenas-iscsi:"):
+                conf[key] = storage + value[len("truenas-iscsi"):]
+    return moved
+
+
+FIXTURE = _on_storage(FIXTURE_2026_12_13, "truenas-plugin")
 
 _spec = importlib.util.spec_from_file_location(
     "mw_evacuation", REPO / "playbooks/filter_plugins/mw_evacuation.py")
@@ -127,7 +143,7 @@ def test_pve2_once_the_control_node_is_portable_and_opted_in():
     assert result["shed"] == [{"name": "llm1", "vmid": 121, "mem_gib": 45.2}]
     assert result["staying"] == ["k8cluster2", "nginx2", "wazuh", "authentik", "pbs2"]
     # command-center1's 250G root disk counts at full size on SSD2, the
-    # cloud-init drive on shared truenas-iscsi not at all.
+    # cloud-init drive on shared truenas-plugin not at all.
     assert result["storage"] == {"SSD1": {"need_gib": 20.0, "free_gib": 897.8},
                                  "SSD2": {"need_gib": 250.0, "free_gib": 431.1}}
 
@@ -607,26 +623,29 @@ def test_with_the_control_node_moving_every_delegate_to_has_a_host():
 
 # --- shared storage after the TrueNAS plugin swap (2026-12-15) ------------------
 
-def on_storage(storage: str) -> dict:
-    """The fixture with every truenas-iscsi volume moved to `storage`."""
-    fixture = copy.deepcopy(FIXTURE)
-    for conf in fixture["configs"].values():
-        for key, value in conf.items():
-            if isinstance(value, str) and value.startswith("truenas-iscsi:"):
-                conf[key] = storage + value[len("truenas-iscsi"):]
-    return fixture
+def test_the_fixture_has_no_disk_left_on_the_retired_storage():
+    # Guards the substitution above: every truenas-iscsi volume moved.
+    assert any(str(v).startswith("truenas-plugin:") for c in FIXTURE["configs"].values() for v in c.values())
+    assert not any(str(v).startswith("truenas-iscsi:") for c in FIXTURE["configs"].values() for v in c.values())
+
+
+def test_the_retired_storage_is_no_longer_listed_as_shared():
+    # truenas-iscsi was removed from storage.cfg at gate 8 (2026-12-15). Listed,
+    # a disk somehow still naming it would be planned as shared and left
+    # behind on a host going down, instead of being copied or refused.
+    assert "truenas-iscsi" not in SETTINGS["shared_storages"]
+    assert SETTINGS["shared_storages"] == ["truenas-plugin", "NAS"]
 
 
 @pytest.mark.parametrize("host", ["pve", "pve2"])
 def test_disks_on_the_plugin_storage_count_as_shared(host):
-    # Moved guests must plan exactly as they did on truenas-iscsi: nothing to
+    # The guests plan as they did on truenas-iscsi before the swap: nothing to
     # copy, no local storage needed.
-    before, after = plan(host), plan(host, fixture=on_storage("truenas-plugin"))
-    assert after == before
+    before = plan(host, fixture=FIXTURE_2026_12_13, shared_storages=["truenas-iscsi", "NAS"])
+    assert plan(host) == before
 
 
 def test_an_unlisted_storage_would_be_copied():
     # Guards the test above: without the entry the plan does change.
-    moved = on_storage("truenas-plugin")
     shared = [s for s in SETTINGS["shared_storages"] if s != "truenas-plugin"]
-    assert plan("pve2", fixture=moved, shared_storages=shared) != plan("pve2")
+    assert plan("pve2", shared_storages=shared) != plan("pve2")
