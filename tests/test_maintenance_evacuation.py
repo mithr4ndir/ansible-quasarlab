@@ -603,3 +603,30 @@ def test_with_the_control_node_moving_every_delegate_to_has_a_host():
             scope = {**empty_plan_vars(), "mw_evac": moving,
                      "mw_evac_moved": [m["name"] for m in moving["moves"]], **own}
             assert resolve(t["delegate_to"], scope) in ("pve", "pve2"), t["name"]
+
+
+# --- shared storage after the TrueNAS plugin swap (2026-12-15) ------------------
+
+def on_storage(storage: str) -> dict:
+    """The fixture with every truenas-iscsi volume moved to `storage`."""
+    fixture = copy.deepcopy(FIXTURE)
+    for conf in fixture["configs"].values():
+        for key, value in conf.items():
+            if isinstance(value, str) and value.startswith("truenas-iscsi:"):
+                conf[key] = storage + value[len("truenas-iscsi"):]
+    return fixture
+
+
+@pytest.mark.parametrize("host", ["pve", "pve2"])
+def test_disks_on_the_plugin_storage_count_as_shared(host):
+    # Moved guests must plan exactly as they did on truenas-iscsi: nothing to
+    # copy, no local storage needed.
+    before, after = plan(host), plan(host, fixture=on_storage("truenas-plugin"))
+    assert after == before
+
+
+def test_an_unlisted_storage_would_be_copied():
+    # Guards the test above: without the entry the plan does change.
+    moved = on_storage("truenas-plugin")
+    shared = [s for s in SETTINGS["shared_storages"] if s != "truenas-plugin"]
+    assert plan("pve2", fixture=moved, shared_storages=shared) != plan("pve2")
