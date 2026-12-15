@@ -1,0 +1,64 @@
+---
+# TrueNAS side of the storage plugin swap: the dataset, the iSCSI target the
+# plugin expects, a least-privilege API user and its key. Everything here sits
+# ALONGSIDE the old shared target `proxmox-cluster`, which keeps serving
+# freenas-proxmox until the last disk leaves it. Runbook:
+# docs/upgrades/truenas-plugin-swap.md.
+#
+# Talks to the middleware with `midclt` over SSH, the same path roles/truenas
+# uses, not with REST: REST is deprecated on 25.10 (the NAS raises a
+# RESTAPIUsage alert for every REST login) and does not exist on 27.
+
+# Must match roles/pve/truenas_plugin (pve_truenas_plugin_dataset). A sibling of
+# tank/proxmox_zfs_vms, never a child of it; see that role's defaults for why.
+truenas_plugin_nas_dataset: tank/proxmox_plugin
+# A quota, not a refquota: refquota does not bound child zvols, which is all
+# this dataset will hold. 4 TiB matches the space the old dataset is allowed
+# today (its refquota) and leaves tank room for everything else.
+truenas_plugin_nas_quota_bytes: 4398046511104
+
+# Same protection the old dataset has: hourly snapshots kept a week (task 1 on
+# tank/proxmox_zfs_vms, read 2026-12-14).
+truenas_plugin_nas_snapshot_lifetime_value: 1
+truenas_plugin_nas_snapshot_lifetime_unit: WEEK
+
+# iSCSI. The target name becomes <basename>:<name>, and the global basename is
+# iqn.2005-10.org.freenas.ctl, so this is pve_truenas_plugin_target_iqn.
+truenas_plugin_nas_target_name: proxmox-plugin
+# The existing portal, found by its listen address rather than by id.
+truenas_plugin_nas_portal_ip: 10.10.12.2
+truenas_plugin_nas_auth_networks: [10.10.12.0/24]
+# The initiator group lists the two nodes' IQNs, read live from
+# /etc/iscsi/initiatorname.iscsi by the playbook. The old target admits any
+# initiator on the storage VLAN; this one admits pve and pve2 only.
+truenas_plugin_nas_initiator_comment: "Proxmox nodes, truenas-proxmox-plugin"
+
+# The API user and its privilege. Role set from upstream
+# wiki/API-Permissions.md (verified there against 25.10.2.1), iSCSI only, so
+# SHARING_NVME_TARGET_WRITE is left out. These roles are global, not scoped to
+# the dataset: TrueNAS RBAC authorizes by method, not by resource.
+truenas_plugin_nas_group: proxmox_plugin
+truenas_plugin_nas_user: proxmox_plugin
+truenas_plugin_nas_privilege: proxmox-plugin-minimal
+truenas_plugin_nas_roles:
+  - POOL_READ
+  - DATASET_WRITE
+  - DATASET_DELETE
+  - SNAPSHOT_WRITE
+  - SNAPSHOT_DELETE
+  - SERVICE_READ
+  - SHARING_ISCSI_GLOBAL_READ
+  - SHARING_ISCSI_TARGET_READ
+  - SHARING_ISCSI_EXTENT_WRITE
+  - SHARING_ISCSI_TARGETEXTENT_WRITE
+
+# The key. Created once; an existing key with this name is left alone.
+truenas_plugin_nas_key_name: truenas-proxmox-plugin
+
+# 1Password. The write-capable service account token lives in this file on the
+# control node (docs/disaster-recovery.md); the read-only runtime token cannot
+# create items. The item is read back once to prove the stored value is the
+# created one, compared by SHA-256, never printed.
+truenas_plugin_nas_op_vault: Infrastructure
+truenas_plugin_nas_op_item: truenas-proxmox-plugin API key
+truenas_plugin_nas_op_write_token_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.op_service_account_token"

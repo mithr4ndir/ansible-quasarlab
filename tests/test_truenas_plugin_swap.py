@@ -1,0 +1,507 @@
+"""TrueNAS storage plugin swap: roles/pve/truenas_plugin, roles/truenas_plugin_nas,
+playbooks/truenas-plugin-swap.yml and its wrapper.
+
+Run with the pinned runner:
+    uv run --with pytest --with pyyaml --with jinja2 --with "ansible-core==2.16.3" \
+        pytest -rs tests/test_truenas_plugin_swap.py
+
+The HA and quorum fixtures are the real `ha-manager status` and `pvecm status`
+output from pve2 on 2026-12-14. The conditions are evaluated with Ansible's own
+Conditional and Templar, the way a play evaluates them.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import jinja2
+import pytest
+import yaml
+
+pytest.importorskip("ansible")
+from ansible.parsing.dataloader import DataLoader  # noqa: E402
+from ansible.playbook.conditional import Conditional  # noqa: E402
+from ansible.template import Templar  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+PVE_ROLE = REPO / "roles" / "pve" / "truenas_plugin"
+NAS_ROLE = REPO / "roles" / "truenas_plugin_nas"
+PVE = yaml.safe_load((PVE_ROLE / "defaults" / "main.yml").read_text())
+NAS = yaml.safe_load((NAS_ROLE / "defaults" / "main.yml").read_text())
+PLAYBOOK = REPO / "playbooks" / "truenas-plugin-swap.yml"
+WRAPPER = REPO / "scripts" / "run-truenas-plugin-swap.sh"
+
+
+def load(path: Path) -> list[dict]:
+    return yaml.safe_load(path.read_text()) or []
+
+
+def flatten(tasks: list[dict]) -> list[dict]:
+    out = []
+    for t in tasks:
+        out.append(t)
+        for key in ("block", "rescue", "always"):
+            out.extend(flatten(t.get(key, [])))
+    return out
+
+
+def tasks_of(path: Path) -> list[dict]:
+    return flatten(load(path))
+
+
+def task(path: Path, name: str) -> dict:
+    matches = [t for t in tasks_of(path) if t.get("name") == name]
+    assert len(matches) == 1, f"expected one task named {name!r} in {path.name}"
+    return matches[0]
+
+
+def evaluate(condition, variables: dict) -> bool:
+    loader = DataLoader()
+    conditional = Conditional(loader=loader)
+    conditional.when = condition if isinstance(condition, list) else [condition]
+    return conditional.evaluate_conditional(Templar(loader=loader, variables=variables), variables)
+
+
+def template(expr: str, variables: dict):
+    return Templar(loader=DataLoader(), variables=variables).template(expr)
+
+
+# --- Nothing installs on merge ----------------------------------------------
+
+def test_disabled_and_not_installing_by_default():
+    assert PVE["pve_truenas_plugin_enabled"] is False
+    assert PVE["pve_truenas_plugin_install"] is False
+
+
+@pytest.mark.parametrize("host", ["pve", "pve2"])
+def test_no_host_enables_the_plugin_yet(host: str):
+    host_vars = yaml.safe_load((REPO / "host_vars" / host / "vars.yml").read_text()) or {}
+    assert not host_vars.get("pve_truenas_plugin_enabled", False)
+
+
+def test_hourly_proxmox_run_includes_the_role_but_never_installs():
+    plays = load(REPO / "playbooks" / "proxmox.yml")
+    first = plays[0]
+    assert "pve/truenas_plugin" in first["roles"]
+    assert first["roles"].index("pve/freenas_iscsi") < first["roles"].index("pve/truenas_plugin")
+    assert "pve_truenas_plugin_install" not in (first.get("vars") or {})
+
+
+def test_only_the_swap_playbook_sets_install():
+    hits = [p.name for p in (REPO / "playbooks").glob("*.yml")
+            if "pve_truenas_plugin_install: true" in p.read_text()]
+    assert hits == ["truenas-plugin-swap.yml"]
+
+
+def test_install_is_gated_on_the_install_flag():
+    include = task(PVE_ROLE / "tasks" / "main.yml", "Install the plugin (operator-run swap playbook only)")
+    assert not evaluate(include["when"], {"pve_truenas_plugin_install": False})
+    assert evaluate(include["when"], {"pve_truenas_plugin_install": True})
+
+
+# --- The pin -------------------------------------------------------------------
+
+def test_version_is_the_reviewed_stable_release():
+    assert PVE["pve_truenas_plugin_version"] == "2.1.24"
+    assert not re.search(r"alpha|beta|rc", PVE["pve_truenas_plugin_version"])
+
+
+@pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg is not installed")
+def test_vendored_signing_key_has_the_pinned_fingerprint(tmp_path: Path):
+    out = subprocess.run(
+        ["gpg", "--homedir", str(tmp_path), "--show-keys", "--with-colons",
+         str(PVE_ROLE / "files" / "truenas-proxmox-plugin.gpg")],
+        capture_output=True, text=True, check=True, timeout=30,
+    ).stdout
+    fprs = [line.split(":")[9] for line in out.splitlines() if line.startswith("fpr:")]
+    assert fprs[0] == PVE["pve_truenas_plugin_key_fingerprint"]
+
+
+def test_installed_version_drift_fails_instead_of_reinstalling():
+    t = task(PVE_ROLE / "tasks" / "main.yml", "Assert the installed plugin is the pinned version")
+    good = {"ansible_facts": {"packages": {"truenas-proxmox-plugin": [{"version": "2.1.24"}]}},
+            "pve_truenas_plugin_package": "truenas-proxmox-plugin",
+            "pve_truenas_plugin_version": "2.1.24"}
+    assert evaluate(t["ansible.builtin.assert"]["that"], good)
+    moved = {**good, "ansible_facts": {"packages": {"truenas-proxmox-plugin": [{"version": "2.1.25"}]}}}
+    assert not evaluate(t["ansible.builtin.assert"]["that"], moved)
+
+
+# --- Install: daemon restarts under our control ----------------------------------
+
+def test_postinst_restarts_are_suppressed_and_done_in_order():
+    tasks = load(PVE_ROLE / "tasks" / "install.yml")
+    names = [t["name"] for t in tasks]
+    apt = task(PVE_ROLE / "tasks" / "install.yml", "Install the pinned plugin without the postinst daemon restarts")
+    assert apt["environment"]["TRUENAS_PLUGIN_NO_RESTART"] == "1"
+    before = names.index("Check cluster and HA before installing")
+    lrm = names.index("Restart the local HA resource manager")
+    crm = names.index("Restart the HA cluster resource manager")
+    after = names.index("Check cluster and HA after the restarts")
+    assert before < names.index(apt["name"]) < lrm < crm < after
+
+
+# Real output, pve2, 2026-12-14.
+HA_OK = """quorum OK
+master pve (active, Mon Dec 14 17:22:03 2026)
+lrm pve (idle, Mon Dec 14 17:22:08 2026)
+lrm pve2 (active, Mon Dec 14 17:22:02 2026)
+service vm:115 (pve2, started)
+"""
+QUORUM_OK = """Quorate:          Yes
+Total votes:      3
+Flags:            Quorate Qdevice
+"""
+
+
+def ha_vars(ha: str, quorum: str, host: str = "pve2") -> dict:
+    return {"pve_truenas_plugin_ha": {"stdout": ha},
+            "pve_truenas_plugin_quorum": {"stdout": quorum},
+            "inventory_hostname": host}
+
+
+HA_ASSERT = task(PVE_ROLE / "tasks" / "ha_check.yml",
+                 "Assert quorum and a clean HA state ({{ ha_check_when }})")["ansible.builtin.assert"]["that"]
+
+
+@pytest.mark.parametrize("host", ["pve", "pve2"])
+def test_ha_check_passes_on_the_real_healthy_cluster(host: str):
+    assert evaluate(HA_ASSERT, ha_vars(HA_OK, QUORUM_OK, host))
+
+
+@pytest.mark.parametrize(("ha", "quorum"), [
+    (HA_OK.replace("vm:115 (pve2, started)", "vm:115 (pve2, fence)"), QUORUM_OK),
+    (HA_OK.replace("started", "error"), QUORUM_OK),
+    (HA_OK.replace("started", "migrate"), QUORUM_OK),
+    (HA_OK.replace("lrm pve2 (active", "lrm pve2 (old timestamp - dead?"), QUORUM_OK),
+    (HA_OK.replace("quorum OK", "quorum NOT OK"), QUORUM_OK),
+    (HA_OK, QUORUM_OK.replace("Total votes:      3", "Total votes:      2")),  # QDevice gone
+    (HA_OK, QUORUM_OK.replace("Yes", "No")),
+])
+def test_ha_check_stops_on_an_unhealthy_cluster(ha: str, quorum: str):
+    assert not evaluate(HA_ASSERT, ha_vars(ha, quorum))
+
+
+# --- Storage entry -------------------------------------------------------------
+
+def test_dataset_is_a_sibling_of_the_old_pool_not_a_child():
+    old = "tank/proxmox_zfs_vms"
+    new = PVE["pve_truenas_plugin_dataset"]
+    assert new != old and not new.startswith(old + "/")
+    assert NAS["truenas_plugin_nas_dataset"] == new
+
+
+def test_target_iqn_is_what_the_nas_role_creates():
+    # Global basename read from the NAS (iscsi.global.config) on 2026-12-14.
+    assert PVE["pve_truenas_plugin_target_iqn"] == "iqn.2005-10.org.freenas.ctl:" + NAS["truenas_plugin_nas_target_name"]
+
+
+def test_staging_starts_on_pve2_only():
+    assert PVE["pve_truenas_plugin_storage_nodes"] == ["pve2"]
+
+
+NEEDS_SET = task(PVE_ROLE / "tasks" / "storage.yml",
+                 "Decide whether the mutable parameters drifted")["ansible.builtin.set_fact"]["pve_truenas_plugin_needs_set"]
+LIVE_OK = {"nodes": "pve2", "content": "images", "shared": 1, "tn_api_username": "proxmox_plugin",
+           "tn_use_multipath": 0, "tn_sparse": 1}
+
+
+def needs_set(live: dict, nodes: list[str]) -> bool:
+    out = template(NEEDS_SET, {**PVE, "pve_truenas_plugin_live": live, "pve_truenas_plugin_storage_nodes": nodes})
+    return str(out).strip() == "True"
+
+
+def test_storage_matching_the_intent_is_left_alone():
+    assert not needs_set(LIVE_OK, ["pve2"])
+    assert not needs_set({**LIVE_OK, "nodes": "pve2,pve"}, ["pve", "pve2"])
+
+
+@pytest.mark.parametrize(("live", "nodes"), [
+    (LIVE_OK, ["pve", "pve2"]),                      # the widen step
+    ({**LIVE_OK, "tn_use_multipath": 1}, ["pve2"]),  # plugin default is multipath on
+    ({**LIVE_OK, "shared": 0}, ["pve2"]),            # shared 0 breaks live migration
+    ({**LIVE_OK, "content": "images,rootdir"}, ["pve2"]),
+])
+def test_storage_drift_is_reconciled(live: dict, nodes: list[str]):
+    assert needs_set(live, nodes)
+
+
+def test_the_key_never_reaches_the_recorded_live_entry():
+    t = task(PVE_ROLE / "tasks" / "storage.yml", "Record the live storage entry, without the key")
+    raw = '{"storage": "truenas-plugin", "tn_api_key": "SECRETVALUE", "nodes": "pve2"}'
+    out = template(t["ansible.builtin.set_fact"]["pve_truenas_plugin_live"],
+                   {"pve_truenas_plugin_live_raw": {"stdout": raw}})
+    assert "tn_api_key" not in out and "SECRETVALUE" not in str(out)
+
+
+# --- Secrets -----------------------------------------------------------------
+
+def all_role_tasks() -> list[tuple[str, dict]]:
+    out = []
+    for path in sorted(list((PVE_ROLE / "tasks").glob("*.yml")) + list((NAS_ROLE / "tasks").glob("*.yml"))):
+        out.extend((path.name, t) for t in tasks_of(path))
+    return out
+
+
+SECRET_MARKERS = ("pve_truenas_plugin_api_key }}", "truenas_plugin_api_key_new", "tnp_key_created",
+                  "tnp_key_readback", "op_write_token_file")
+
+
+def test_every_task_that_touches_the_key_is_no_log():
+    touched = [(f, t) for f, t in all_role_tasks()
+               if "block" not in t and any(m in yaml.safe_dump(t) for m in SECRET_MARKERS)]
+    assert len(touched) >= 6
+    for f, t in touched:
+        if t["name"].startswith("Delete the unstored key") or t["name"] == "Stop after a failed key store":
+            continue  # carry only the key's id, never the key
+        assert t.get("no_log") is True, f"{f}: {t['name']}"
+
+
+def test_the_key_goes_to_1password_on_stdin_not_argv():
+    t = task(NAS_ROLE / "tasks" / "main.yml", "Store the key in 1Password with the write token")
+    argv = " ".join(t["ansible.builtin.command"]["argv"])
+    assert "api_key_new" not in argv
+    assert "truenas_plugin_api_key_new" in t["ansible.builtin.command"]["stdin"]
+    assert t["delegate_to"] == "localhost" and t["become"] is False
+
+
+def test_1password_holds_exactly_the_created_key_by_hash():
+    t = task(NAS_ROLE / "tasks" / "main.yml", "Assert 1Password holds exactly the created key")
+    that = t["ansible.builtin.assert"]["that"]
+    assert evaluate(that, {"tnp_key_readback": {"stdout": "4-abc\n"},
+                           "hostvars": {"localhost": {"truenas_plugin_api_key_new": "4-abc"}}})
+    assert not evaluate(that, {"tnp_key_readback": {"stdout": "4-abd"},
+                               "hostvars": {"localhost": {"truenas_plugin_api_key_new": "4-abc"}}})
+
+
+def test_a_failed_store_deletes_the_new_key():
+    block = next(t for t in load(NAS_ROLE / "tasks" / "main.yml")
+                 if t.get("name") == "Create, store and verify the plugin API key")
+    assert any("api_key.delete" in yaml.safe_dump(t) for t in block["rescue"])
+    assert evaluate(block["when"], {"tnp_key": {"stdout": "[]"}, "ansible_check_mode": False})
+    assert not evaluate(block["when"], {"tnp_key": {"stdout": '[{"id": 5}]'}, "ansible_check_mode": False})
+    assert not evaluate(block["when"], {"tnp_key": {"stdout": "[]"}, "ansible_check_mode": True})
+
+
+def test_no_secret_values_in_the_new_files():
+    files = [*PVE_ROLE.rglob("*.yml"), *PVE_ROLE.rglob("*.j2"), *NAS_ROLE.rglob("*.yml"), PLAYBOOK, WRAPPER]
+    for f in files:
+        text = f.read_text()
+        assert not re.search(r"\b\d+-[A-Za-z0-9]{40,}\b", text), f  # TrueNAS key shape
+        assert "op read" not in text, f
+
+
+# --- NAS role: least privilege, reads vs writes ----------------------------------
+
+def test_role_set_is_upstreams_iscsi_minimum():
+    assert sorted(NAS["truenas_plugin_nas_roles"]) == sorted([
+        "POOL_READ", "DATASET_WRITE", "DATASET_DELETE", "SNAPSHOT_WRITE", "SNAPSHOT_DELETE",
+        "SERVICE_READ", "SHARING_ISCSI_GLOBAL_READ", "SHARING_ISCSI_TARGET_READ",
+        "SHARING_ISCSI_EXTENT_WRITE", "SHARING_ISCSI_TARGETEXTENT_WRITE",
+    ])
+    assert not any("ADMIN" in r for r in NAS["truenas_plugin_nas_roles"])
+
+
+WRITE_METHODS = (".create", ".update", ".delete")
+
+
+def midclt_method(t: dict) -> str | None:
+    cmd = t.get("ansible.builtin.command")
+    if not cmd:
+        return None
+    argv = cmd["argv"] if isinstance(cmd, dict) and "argv" in cmd else str(cmd).split()
+    return argv[2] if len(argv) > 2 and argv[0] == "midclt" else None
+
+
+def test_nas_reads_run_in_check_mode_and_writes_do_not():
+    seen_write = False
+    for t in tasks_of(NAS_ROLE / "tasks" / "main.yml"):
+        method = midclt_method(t)
+        if method is None:
+            continue
+        if method.endswith(WRITE_METHODS):
+            seen_write = True
+            assert t.get("check_mode") is not False, t["name"]
+            assert t.get("changed_when") is True, t["name"]
+        else:
+            assert t.get("check_mode") is False and t.get("changed_when") is False, t["name"]
+    assert seen_write
+
+
+def test_the_old_shared_target_is_never_written():
+    lines = (NAS_ROLE / "tasks" / "main.yml").read_text().splitlines()
+    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    assert "proxmox-cluster" not in text
+    assert "iscsi.target.delete" not in text and "iscsi.extent" not in text
+
+
+def test_portal_is_picked_by_listen_address():
+    t = task(NAS_ROLE / "tasks" / "main.yml", "Pick the storage VLAN portal")
+    # Real iscsi.portal.query output, 2026-12-14.
+    portals = '[{"id": 4, "listen": [{"ip": "10.10.12.2", "port": 3260}], "tag": 1, "comment": ""}]'
+    out = template(t["ansible.builtin.set_fact"]["tnp_portal_id"],
+                   {**NAS, "tnp_portals": {"stdout": portals}})
+    assert str(out).strip() == "4"
+
+
+# --- Host config ---------------------------------------------------------------
+
+def render(name: str) -> str:
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(PVE_ROLE / "templates"), undefined=jinja2.StrictUndefined)
+    return env.get_template(name).render(**PVE)
+
+
+def test_lvm_filter_keeps_pves_rejects_and_adds_the_plugin_luns():
+    out = render("lvmlocal.conf.j2")
+    assert '"r|/dev/zd.*|"' in out and '"r|/dev/rbd.*|"' in out
+    pattern = PVE["pve_truenas_plugin_lvm_global_filter"][2][2:-1]
+    rx = re.compile(pattern)
+    assert rx.search("/dev/disk/by-path/ip-10.10.12.2:3260-iscsi-iqn.2005-10.org.freenas.ctl:proxmox-plugin-lun-3")
+    # Local disks and the old target's name must stay visible to LVM.
+    assert not rx.search("/dev/disk/by-path/pci-0000:00:17.0-ata-1")
+    assert not rx.search("/dev/disk/by-path/ip-10.10.12.2:3260-iscsi-iqn.2005-10.org.freenas.ctl:proxmox-cluster-lun-0")
+
+
+def test_multipath_leaves_single_path_truenas_luns_alone():
+    out = render("multipath.conf.j2")
+    assert "find_multipaths strict" in out
+    assert 'vendor "TrueNAS"' in out
+    assert PVE["pve_truenas_plugin_use_multipath"] is False
+
+
+# --- Playbook and wrapper -------------------------------------------------------
+
+def test_install_play_is_serial_and_silenced():
+    plays = load(PLAYBOOK)
+    install = next(p for p in plays if "hosts" in p.get("tags", []))
+    assert install["serial"] == 1
+    assert install["vars"]["pve_truenas_plugin_install"] is True
+    names = [t["name"] for t in install["pre_tasks"]]
+    assert names[0] == "Skip nodes where the plugin is not enabled yet"
+    assert "Silence this node for the daemon restarts" in names
+    assert install["post_tasks"][0]["name"] == "Expire this node's silences"
+    silence = next(t for t in install["pre_tasks"] if t["name"] == "Silence this node for the daemon restarts")
+    assert "alertmanager_url" in silence["ansible.builtin.uri"]["url"]
+
+
+@pytest.mark.parametrize("flag", ["-i", "--inventory=x", "-ifoo", "--inventory-file"])
+def test_wrapper_refuses_another_inventory(flag: str, tmp_path: Path):
+    result = subprocess.run(
+        ["bash", str(WRAPPER), flag, "x"], capture_output=True, text=True, timeout=10,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "ANSIBLE_AUTOMATION_REPO_DIR": str(tmp_path)},
+    )
+    assert result.returncode == 2
+    assert "not allowed" in result.stderr
+
+
+def test_wrapper_uses_the_static_inventory_and_one_cached_secret():
+    text = WRAPPER.read_text()
+    assert 'INVENTORY="inventory.static.ini"' in text
+    assert 'PLAYBOOK="truenas-plugin-swap.yml"' in text
+    block = text.split("load_cached_secrets <<'SECRETS'")[1].split("SECRETS")[0].strip().splitlines()
+    assert block == ["TRUENAS_PLUGIN_API_KEY    truenas_plugin_api_key    "
+                     "op://Infrastructure/truenas-proxmox-plugin API key/credential"]
+    assert PVE["pve_truenas_plugin_api_key_env"] == "TRUENAS_PLUGIN_API_KEY"
+
+
+def test_wrapper_parses_and_is_executable_in_git():
+    subprocess.run(["bash", "-n", str(WRAPPER)], check=True)
+    mode = subprocess.run(["git", "-C", str(REPO), "ls-files", "-s", str(WRAPPER)],
+                          capture_output=True, text=True, check=True).stdout.split()[:1]
+    assert mode in (["100755"], []), mode  # [] before the file is committed
+
+
+# --- Disk moves ------------------------------------------------------------------
+
+MOVE = PVE_ROLE / "tasks" / "move.yml"
+GUEST = PVE_ROLE / "tasks" / "move_guest.yml"
+BATCH_RULES = task(MOVE, "Assert the batch obeys the move rules")["ansible.builtin.assert"]["that"]
+# Shape of `pvesh get /cluster/resources --type vm`, placement as of 2026-12-14.
+RESOURCES = [
+    {"vmid": 106, "name": "palworld", "node": "pve2", "status": "stopped", "template": 0},
+    {"vmid": 113, "name": "nginx2", "node": "pve2", "status": "running", "template": 0},
+    {"vmid": 112, "name": "nginx1", "node": "pve", "status": "running", "template": 0},
+    {"vmid": 109, "name": "k8cluster2", "node": "pve2", "status": "running", "template": 0},
+    {"vmid": 111, "name": "k8cluster3", "node": "pve2", "status": "running", "template": 0},
+    {"vmid": 116, "name": "wazuh", "node": "pve2", "status": "running", "template": 0},
+    {"vmid": 102, "name": "debian-12-cloud-init-template", "node": "pve", "status": "stopped", "template": 1},
+]
+
+
+def batch_ok(batch: list[int], nodes: list[str]) -> bool:
+    index = template(task(MOVE, "Index the batch")["ansible.builtin.set_fact"]["tnp_batch"],
+                     {"tnp_resources": {"stdout": __import__("json").dumps(RESOURCES)},
+                      "pve_truenas_plugin_move_batch": batch})
+    return evaluate(BATCH_RULES, {**PVE, "tnp_batch": index, "pve_truenas_plugin_move_batch": batch,
+                                  "pve_truenas_plugin_storage_nodes": nodes})
+
+
+@pytest.mark.parametrize(("batch", "nodes"), [
+    ([106], ["pve2"]),                 # the first real guest
+    ([106, 116], ["pve2"]),
+    ([113], ["pve2"]),
+    ([109], ["pve2"]),                 # a k8s node, alone
+    ([112, 116], ["pve", "pve2"]),     # after widening
+])
+def test_batches_that_obey_the_rules(batch, nodes):
+    assert batch_ok(batch, nodes)
+
+
+@pytest.mark.parametrize(("batch", "nodes"), [
+    ([], ["pve2"]),
+    ([112, 113], ["pve", "pve2"]),     # both nginx: the API VIP has nowhere to go
+    ([109, 111], ["pve2"]),            # two etcd members at once
+    ([109, 106], ["pve2"]),            # a k8s node must be alone
+    ([102], ["pve", "pve2"]),          # templates are rebuilt, not moved
+    ([112], ["pve2"]),                 # guest on a node the storage does not serve yet
+    ([999], ["pve2"]),                 # no such guest
+])
+def test_batches_that_break_a_rule(batch, nodes):
+    assert not batch_ok(batch, nodes)
+
+
+def drives(config: dict) -> tuple[list[str], list[str]]:
+    sf = task(GUEST, "Work out which drives move ({{ tnp_guest.vmid }})")["ansible.builtin.set_fact"]
+    v = {**PVE, "tnp_cfg": {"stdout": __import__("json").dumps(config)}}
+    return template(sf["tnp_data_disks"], v), template(sf["tnp_cloudinit"], v)
+
+
+# Real drive lines from `pvesh get .../config`, 2026-12-14 (MAC removed).
+CFG_101 = {"efidisk0": "truenas-iscsi:vm-101-disk-0,efitype=4m,size=1M",
+           "ide0": "truenas-iscsi:vm-101-disk-1,backup=1,cache=writeback,discard=on,size=100G,ssd=1",
+           "ide2": "NAS:iso/SW_DVD9_Win_Server_STD_CORE_2022.ISO,media=cdrom,size=5235912K",
+           "tpmstate0": "NAS:101/vm-101-disk-0.raw,size=4M,version=v2.0", "name": "windows-2022"}
+CFG_107 = {"ide0": "truenas-iscsi:vm-107-cloudinit,media=cdrom", "ide2": "none,media=cdrom",
+           "scsi0": "truenas-iscsi:vm-107-disk-3,backup=1,cache=writeback,discard=on,iothread=1,size=32G,ssd=1",
+           "unused0": "truenas-iscsi:vm-107-disk-2", "name": "musicbot"}
+
+
+def test_drive_selection_on_real_configs():
+    data, ci = drives(CFG_101)
+    assert sorted(data) == ["efidisk0", "ide0"] and ci == []   # tpmstate is on NFS, ISO stays
+    data, ci = drives(CFG_107)
+    assert data == ["scsi0"] and ci == ["ide0"]                # unused0 is not moved
+
+
+def test_moves_keep_the_source_and_never_reboot():
+    move = task(GUEST, "Move the data disks online, keeping the source ({{ tnp_guest.vmid }})")
+    argv = move["ansible.builtin.command"]["argv"]
+    assert argv[argv.index("--delete") + 1] == "0"
+    text = (MOVE.read_text() + GUEST.read_text())
+    for forbidden in ("qm reboot", "qm stop", "qm shutdown", "qm migrate", "drain", "rollout"):
+        assert forbidden not in text.replace("Never reboots, drains", ""), forbidden
+
+
+def test_cloudinit_is_opt_in():
+    assert PVE["pve_truenas_plugin_move_cloudinit"] is False
+    t = task(GUEST, "Recreate the cloud-init drive on the new storage ({{ tnp_guest.vmid }})")
+    assert not evaluate(t["when"], {"pve_truenas_plugin_move_cloudinit": False})
+
+
+def test_move_play_only_runs_when_asked():
+    play = next(p for p in load(PLAYBOOK) if "move" in p.get("tags", []))
+    assert "never" in play["tags"]
+    assert PVE["pve_truenas_plugin_move_batch"] == []

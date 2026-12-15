@@ -6,6 +6,10 @@
     - pve/common
     - common/sshd
     - pve/freenas_iscsi
+    # The replacement plugin. Inert until pve_truenas_plugin_enabled is set
+    # for a host; even then this hourly run only keeps the repo, pin, hold and
+    # host config in place. It never installs: truenas-plugin-swap.yml does.
+    - pve/truenas_plugin
     - pve/networking
     - pve/notifications
 

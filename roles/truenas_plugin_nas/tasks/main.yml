@@ -1,0 +1,351 @@
+---
+# Every middleware call here is `command: midclt call ...` because no Ansible
+# collection manages TrueNAS SCALE 25.10 iSCSI, RBAC privileges or API keys
+# (arensb.truenas targets the REST API that 27 removes). Reads run in check
+# mode; writes are skipped there. Arguments go as argv so JSON is not split
+# on spaces (same reason as roles/truenas).
+
+- name: Read the plugin dataset
+  ansible.builtin.command:
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', truenas_plugin_nas_dataset]] | to_json }}"]
+  become: true
+  register: tnp_dataset
+  changed_when: false
+  check_mode: false
+
+- name: Create the plugin dataset beside the old one
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.create
+      - "{{ {'name': truenas_plugin_nas_dataset, 'type': 'FILESYSTEM',
+             'quota': truenas_plugin_nas_quota_bytes} | to_json }}"
+  become: true
+  when: tnp_dataset.stdout | from_json | length == 0
+  changed_when: true
+
+- name: Read the periodic snapshot tasks
+  ansible.builtin.command:
+    argv: [midclt, call, pool.snapshottask.query, "{{ [['dataset', '=', truenas_plugin_nas_dataset]] | to_json }}"]
+  become: true
+  register: tnp_snaptask
+  changed_when: false
+  check_mode: false
+
+- name: Snapshot the plugin dataset hourly, like the old one
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.snapshottask.create
+      - "{{ {'dataset': truenas_plugin_nas_dataset, 'recursive': true,
+             'lifetime_value': truenas_plugin_nas_snapshot_lifetime_value,
+             'lifetime_unit': truenas_plugin_nas_snapshot_lifetime_unit,
+             'naming_schema': 'auto-%Y-%m-%d_%H-%M', 'allow_empty': false, 'enabled': true,
+             'schedule': {'minute': '0', 'hour': '*', 'dom': '*', 'month': '*', 'dow': '*',
+                          'begin': '00:00', 'end': '23:59'}} | to_json }}"
+  become: true
+  when: tnp_snaptask.stdout | from_json | length == 0
+  changed_when: true
+
+# ---------------------------------------------------------------------------
+# iSCSI: a new initiator group and target on the existing portal. The old
+# target proxmox-cluster is not read for changes and not touched.
+# ---------------------------------------------------------------------------
+- name: Read the iSCSI portals
+  ansible.builtin.command: midclt call iscsi.portal.query
+  become: true
+  register: tnp_portals
+  changed_when: false
+  check_mode: false
+
+- name: Pick the storage VLAN portal
+  ansible.builtin.set_fact:
+    tnp_portal_id: >-
+      {{ (tnp_portals.stdout | from_json)
+         | selectattr('listen', 'contains', {'ip': truenas_plugin_nas_portal_ip, 'port': 3260})
+         | map(attribute='id') | first | default('') }}
+
+- name: Assert the storage VLAN portal exists
+  ansible.builtin.assert:
+    that: tnp_portal_id | string | length > 0
+    fail_msg: "No iSCSI portal listens on {{ truenas_plugin_nas_portal_ip }}:3260."
+    quiet: true
+
+- name: Read the iSCSI initiator groups
+  ansible.builtin.command: midclt call iscsi.initiator.query
+  become: true
+  register: tnp_initiators
+  changed_when: false
+  check_mode: false
+
+- name: Find this role's initiator group
+  ansible.builtin.set_fact:
+    tnp_initiator: >-
+      {{ (tnp_initiators.stdout | from_json)
+         | selectattr('comment', 'equalto', truenas_plugin_nas_initiator_comment)
+         | first | default({}) }}
+
+- name: Create the initiator group for the two nodes
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - iscsi.initiator.create
+      - "{{ {'initiators': truenas_plugin_nas_initiator_iqns | sort,
+             'comment': truenas_plugin_nas_initiator_comment} | to_json }}"
+  become: true
+  register: tnp_initiator_created
+  when: tnp_initiator | length == 0
+  changed_when: true
+
+- name: Keep the initiator group to exactly the two nodes
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - iscsi.initiator.update
+      - "{{ tnp_initiator.id | int }}"
+      - "{{ {'initiators': truenas_plugin_nas_initiator_iqns | sort} | to_json }}"
+  become: true
+  when:
+    - tnp_initiator | length > 0
+    - truenas_plugin_nas_initiator_iqns | sort != tnp_initiator.initiators | sort
+  changed_when: true
+
+- name: Record the initiator group id
+  ansible.builtin.set_fact:
+    tnp_initiator_id: >-
+      {{ tnp_initiator.id
+         if tnp_initiator | length > 0
+         else ((tnp_initiator_created.stdout | default('{}') | from_json).id | default(0)) }}
+
+- name: Read the plugin target
+  ansible.builtin.command:
+    argv: [midclt, call, iscsi.target.query, "{{ [['name', '=', truenas_plugin_nas_target_name]] | to_json }}"]
+  become: true
+  register: tnp_target
+  changed_when: false
+  check_mode: false
+
+# The plugin never creates targets (upstream wiki/API-Permissions.md); it
+# only adds extents and target-extent mappings under this one.
+- name: Create the plugin target on the existing portal
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - iscsi.target.create
+      - "{{ {'name': truenas_plugin_nas_target_name, 'mode': 'ISCSI',
+             'auth_networks': truenas_plugin_nas_auth_networks,
+             'groups': [{'portal': tnp_portal_id | int, 'initiator': tnp_initiator_id | int,
+                         'authmethod': 'NONE'}]} | to_json }}"
+  become: true
+  when: tnp_target.stdout | from_json | length == 0
+  changed_when: true
+
+- name: Assert the plugin target matches the intent
+  ansible.builtin.assert:
+    that:
+      - (tnp_target.stdout | from_json | first).auth_networks == truenas_plugin_nas_auth_networks
+      - (tnp_target.stdout | from_json | first).groups | map(attribute='portal') | list == [tnp_portal_id | int]
+      - (tnp_target.stdout | from_json | first).groups | map(attribute='initiator') | list == [tnp_initiator_id | int]
+    fail_msg: >-
+      Target {{ truenas_plugin_nas_target_name }} exists but differs from the role:
+      {{ tnp_target.stdout }}. Fix it on purpose; the plugin's LUNs hang off it.
+    quiet: true
+  when: tnp_target.stdout | from_json | length > 0
+
+# ---------------------------------------------------------------------------
+# Least-privilege API user. Recipe from upstream wiki/API-Permissions.md:
+# group, privilege on the group's GID (not its record id), user, key.
+# ---------------------------------------------------------------------------
+- name: Read the plugin group
+  ansible.builtin.command:
+    argv: [midclt, call, group.query, "{{ [['name', '=', truenas_plugin_nas_group]] | to_json }}"]
+  become: true
+  register: tnp_group
+  changed_when: false
+  check_mode: false
+
+- name: Create the plugin group
+  ansible.builtin.command:
+    argv: [midclt, call, group.create, "{{ {'name': truenas_plugin_nas_group, 'smb': false} | to_json }}"]
+  become: true
+  when: tnp_group.stdout | from_json | length == 0
+  changed_when: true
+
+- name: Read the plugin group again for its id and gid
+  ansible.builtin.command:
+    argv: [midclt, call, group.query, "{{ [['name', '=', truenas_plugin_nas_group]] | to_json }}"]
+  become: true
+  register: tnp_group_after
+  changed_when: false
+  check_mode: false
+
+- name: Record the group id and gid
+  ansible.builtin.set_fact:
+    tnp_group_rec: "{{ tnp_group_after.stdout | from_json | first | default({'id': 0, 'gid': 0}) }}"
+
+- name: Read the plugin privilege
+  ansible.builtin.command:
+    argv: [midclt, call, privilege.query, "{{ [['name', '=', truenas_plugin_nas_privilege]] | to_json }}"]
+  become: true
+  register: tnp_privilege
+  changed_when: false
+  check_mode: false
+
+- name: Create the plugin privilege with the documented role set
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - privilege.create
+      - "{{ {'name': truenas_plugin_nas_privilege, 'local_groups': [tnp_group_rec.gid | int],
+             'ds_groups': [], 'roles': truenas_plugin_nas_roles | sort, 'web_shell': false} | to_json }}"
+  become: true
+  when: tnp_privilege.stdout | from_json | length == 0
+  changed_when: true
+
+# Roles drift if someone widens the privilege in the UI. Narrow it back.
+- name: Keep the privilege to exactly the documented roles
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - privilege.update
+      - "{{ (tnp_privilege.stdout | from_json | first).id | int }}"
+      - "{{ {'roles': truenas_plugin_nas_roles | sort, 'web_shell': false} | to_json }}"
+  become: true
+  when:
+    - tnp_privilege.stdout | from_json | length > 0
+    - (truenas_plugin_nas_roles | sort != (tnp_privilege.stdout | from_json | first).roles | sort)
+      or (tnp_privilege.stdout | from_json | first).web_shell
+  changed_when: true
+
+- name: Read the plugin user
+  ansible.builtin.command:
+    argv: [midclt, call, user.query, "{{ [['username', '=', truenas_plugin_nas_user]] | to_json }}"]
+  become: true
+  register: tnp_user
+  changed_when: false
+  check_mode: false
+
+- name: Create the plugin user, API key only, no password, shell or SMB
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - user.create
+      - "{{ {'username': truenas_plugin_nas_user, 'full_name': 'Proxmox VE storage plugin',
+             'group_create': false, 'group': tnp_group_rec.id | int,
+             'password_disabled': true, 'smb': false,
+             'home': '/var/empty', 'shell': '/usr/sbin/nologin'} | to_json }}"
+  become: true
+  when: tnp_user.stdout | from_json | length == 0
+  changed_when: true
+
+# ---------------------------------------------------------------------------
+# The key: created only when no key of this name exists, stored in 1Password
+# with the write token, read back once and compared by SHA-256. If storing
+# fails, the new key is deleted again so the next run starts clean instead of
+# leaving a key nobody holds.
+# ---------------------------------------------------------------------------
+- name: Read the plugin API key metadata
+  ansible.builtin.command:
+    argv: [midclt, call, api_key.query, "{{ [['name', '=', truenas_plugin_nas_key_name]] | to_json }}"]
+  become: true
+  register: tnp_key
+  changed_when: false
+  check_mode: false
+
+- name: Create, store and verify the plugin API key
+  when:
+    - tnp_key.stdout | from_json | length == 0
+    - not ansible_check_mode
+  block:
+    - name: Create the plugin API key
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - api_key.create
+          - "{{ {'name': truenas_plugin_nas_key_name, 'username': truenas_plugin_nas_user} | to_json }}"
+      become: true
+      register: tnp_key_created
+      changed_when: true
+      no_log: true
+
+    - name: Keep the new key in memory on the control node only
+      ansible.builtin.set_fact:
+        truenas_plugin_api_key_new: "{{ (tnp_key_created.stdout | from_json).key }}"
+        tnp_key_id: "{{ (tnp_key_created.stdout | from_json).id }}"
+      delegate_to: localhost
+      delegate_facts: true
+      no_log: true
+
+    # stdin, not argv: an argv value is visible in /proc to every local user
+    # for the life of the process. `op item create` reads a JSON item
+    # template from stdin when one is piped to it.
+    # command, not a module: there is no 1Password write module in the
+    # declared collections (onepassword.connect needs a Connect server).
+    - name: Store the key in 1Password with the write token
+      ansible.builtin.command:
+        argv: [op, item, create, --vault, "{{ truenas_plugin_nas_op_vault }}", --format, json]
+        stdin: >-
+          {{ {'title': truenas_plugin_nas_op_item, 'category': 'API_CREDENTIAL',
+              'fields': [
+                {'id': 'username', 'type': 'STRING', 'label': 'username', 'value': truenas_plugin_nas_user},
+                {'id': 'credential', 'type': 'CONCEALED', 'label': 'credential',
+                 'value': hostvars['localhost']['truenas_plugin_api_key_new']},
+                {'id': 'hostname', 'type': 'STRING', 'label': 'hostname', 'value': truenas_plugin_nas_portal_ip}],
+              'notesPlain': 'TrueNAS API key for the Proxmox storage plugin (user ' ~ truenas_plugin_nas_user
+                            ~ ', privilege ' ~ truenas_plugin_nas_privilege ~ '). Managed by ansible-quasarlab'
+                            ~ ' roles/truenas_plugin_nas.'} | to_json }}
+      environment:
+        OP_SERVICE_ACCOUNT_TOKEN: "{{ lookup('ansible.builtin.file', truenas_plugin_nas_op_write_token_file) }}"
+      delegate_to: localhost
+      become: false
+      changed_when: true
+      no_log: true
+
+    # One read, the only one this role makes.
+    - name: Read the stored key back
+      ansible.builtin.command:
+        argv: [op, item, get, "{{ truenas_plugin_nas_op_item }}", --vault, "{{ truenas_plugin_nas_op_vault }}",
+               --fields, credential, --reveal]
+      environment:
+        OP_SERVICE_ACCOUNT_TOKEN: "{{ lookup('ansible.builtin.file', truenas_plugin_nas_op_write_token_file) }}"
+      delegate_to: localhost
+      become: false
+      register: tnp_key_readback
+      changed_when: false
+      no_log: true
+
+    - name: Assert 1Password holds exactly the created key
+      ansible.builtin.assert:
+        that:
+          - (tnp_key_readback.stdout | trim | hash('sha256'))
+            == (hostvars['localhost']['truenas_plugin_api_key_new'] | hash('sha256'))
+        fail_msg: >-
+          The value stored in 1Password item "{{ truenas_plugin_nas_op_item }}" does not
+          match the key just created (SHA-256 compared, values not shown).
+        quiet: true
+      no_log: true
+
+  rescue:
+    - name: Delete the unstored key so the next run starts clean
+      ansible.builtin.command:
+        argv: [midclt, call, api_key.delete, "{{ hostvars['localhost']['tnp_key_id'] | int }}"]
+      become: true
+      when: hostvars['localhost']['tnp_key_id'] is defined
+      changed_when: true
+
+    - name: Stop after a failed key store
+      ansible.builtin.fail:
+        msg: >-
+          Creating or storing the plugin API key failed; the NAS key was deleted
+          again. Check that {{ truenas_plugin_nas_op_write_token_file }} holds the
+          write-capable token and that no item named "{{ truenas_plugin_nas_op_item }}"
+          already exists in {{ truenas_plugin_nas_op_vault }}.

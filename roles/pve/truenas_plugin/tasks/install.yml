@@ -1,0 +1,105 @@
+---
+# Installs the pinned plugin and restarts the PVE daemons in a controlled
+# order. Only playbooks/truenas-plugin-swap.yml reaches this file, one host at a
+# time, inside a host-scoped silence.
+#
+# The package's postinst would restart pvedaemon, pvestatd, pvescheduler,
+# pve-ha-crm and pve-ha-lrm in one `systemctl try-restart`, then pveproxy from
+# a transient timer. TRUENAS_PLUGIN_NO_RESTART=1 is its documented opt-out, so
+# the restarts happen here instead: one at a time, HA last, with the HA and
+# quorum state asserted before and after. The broker service still starts from
+# the postinst; that is the plugin's own unit, not a PVE daemon.
+
+- name: Check cluster and HA before installing
+  ansible.builtin.include_tasks: ha_check.yml
+  vars:
+    ha_check_when: before
+
+- name: Install the pinned plugin without the postinst daemon restarts
+  ansible.builtin.apt:
+    name: "{{ pve_truenas_plugin_package }}={{ pve_truenas_plugin_version }}"
+    state: present
+    allow_downgrade: true
+  environment:
+    TRUENAS_PLUGIN_NO_RESTART: "1"
+  register: pve_truenas_plugin_installed
+
+# The restarts below must run inline, between the two HA checks, not as
+# handlers at the end of the play, so the decision is a fact of its own.
+- name: Decide whether the PVE daemons need a restart
+  ansible.builtin.set_fact:
+    pve_truenas_plugin_restart_needed: "{{ pve_truenas_plugin_installed is changed }}"
+
+- name: Hold the plugin package straight after installing it
+  ansible.builtin.dpkg_selections:
+    name: "{{ pve_truenas_plugin_package }}"
+    selection: hold
+
+- name: Restart the plugin-loading PVE daemons, one at a time
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - pvedaemon
+    - pvestatd
+    - pvescheduler
+    - pveproxy
+  when: pve_truenas_plugin_restart_needed | bool
+
+# LRM before CRM: the LRM holds this node's watchdog and its services, so it
+# goes first and is checked before the CRM, which may be the cluster master.
+- name: Restart the local HA resource manager
+  ansible.builtin.systemd:
+    name: pve-ha-lrm
+    state: restarted
+  when: pve_truenas_plugin_restart_needed | bool
+
+- name: Restart the HA cluster resource manager
+  ansible.builtin.systemd:
+    name: pve-ha-crm
+    state: restarted
+  when: pve_truenas_plugin_restart_needed | bool
+
+# The LRM reports `active` again only after its next round, up to ~10 s, and
+# idle when the node runs no HA guest. Poll instead of sleeping.
+- name: Wait for this node's LRM to report in again
+  ansible.builtin.command: ha-manager status
+  register: pve_truenas_plugin_lrm
+  changed_when: false
+  check_mode: false
+  until: pve_truenas_plugin_lrm.stdout is search('lrm ' ~ inventory_hostname ~ ' \\((active|idle)')
+  retries: 12
+  delay: 10
+  when: pve_truenas_plugin_restart_needed | bool
+
+- name: Check cluster and HA after the restarts
+  ansible.builtin.include_tasks: ha_check.yml
+  vars:
+    ha_check_when: after
+
+- name: Assert the plugin broker is running
+  ansible.builtin.systemd_service:
+    name: truenas-plugin-broker
+  register: pve_truenas_plugin_broker
+  # In check mode on a first run nothing was installed, so there is no broker.
+  failed_when: >-
+    pve_truenas_plugin_broker.status.ActiveState != 'active'
+    and not (ansible_check_mode and pve_truenas_plugin_installed.changed)
+  check_mode: false
+
+# The thing that matters is that PVE loads the plugin, not that the package
+# is installed: a plugin with an unsupported API version is skipped by
+# PVE::Storage with only a warning. command, not a module: this asks PVE's own
+# loader, which no module exposes.
+- name: Assert PVE registered the truenasplugin storage type
+  ansible.builtin.command:
+    argv:
+      - perl
+      - -e
+      - 'use PVE::Storage; PVE::Storage::Plugin->lookup("truenasplugin"); print "ok\n"'
+  register: pve_truenas_plugin_loaded
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    (pve_truenas_plugin_loaded.rc != 0 or pve_truenas_plugin_loaded.stdout != 'ok')
+    and not (ansible_check_mode and pve_truenas_plugin_installed.changed)

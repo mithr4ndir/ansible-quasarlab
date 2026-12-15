@@ -1,0 +1,67 @@
+---
+# Moves one batch of guests' disks from truenas-iscsi to the plugin storage,
+# online, with `qm disk move --delete 0`: the old zvol stays as unusedN until a
+# later gate deletes it, so a move is undone by moving the disk back.
+# Included run_once by the swap playbook's `move` play. Never reboots, drains
+# or migrates a guest.
+
+- name: Read the cluster's guests
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: tnp_resources
+  changed_when: false
+  check_mode: false
+
+- name: Index the batch
+  ansible.builtin.set_fact:
+    tnp_batch: >-
+      {{ (tnp_resources.stdout | from_json)
+         | selectattr('vmid', 'in', pve_truenas_plugin_move_batch | map('int') | list) | list }}
+
+# The batch rules. Everything is checked before the first disk moves.
+- name: Assert the batch obeys the move rules
+  ansible.builtin.assert:
+    that:
+      - pve_truenas_plugin_move_batch | length > 0
+      - tnp_batch | length == pve_truenas_plugin_move_batch | length
+      - tnp_batch | selectattr('template', 'defined') | selectattr('template', 'equalto', 1) | list | length == 0
+      - tnp_batch | map(attribute='node') | difference(pve_truenas_plugin_storage_nodes) | length == 0
+      - pve_truenas_plugin_move_batch | map('int') | intersect(pve_truenas_plugin_k8s_vmids) | length <= 1
+      - (pve_truenas_plugin_move_batch | map('int') | intersect(pve_truenas_plugin_k8s_vmids) | length == 0)
+        or (pve_truenas_plugin_move_batch | length == 1)
+      - pve_truenas_plugin_never_together
+        | map('intersect', pve_truenas_plugin_move_batch | map('int') | list)
+        | map('length') | max <= 1
+    fail_msg: >-
+      Batch {{ pve_truenas_plugin_move_batch }} breaks a rule: every VMID must exist,
+      no templates (they are rebuilt, gate 6), every guest on a node in
+      {{ pve_truenas_plugin_storage_nodes }}, a Kubernetes node only alone in its
+      batch, and never {{ pve_truenas_plugin_never_together }} together.
+    quiet: true
+
+- name: Check every Kubernetes node is Ready before touching one
+  ansible.builtin.command:
+    argv: [kubectl, "--kubeconfig={{ lookup('ansible.builtin.env', 'HOME') }}/.kube/config",
+           get, nodes, --output, json]
+  delegate_to: localhost
+  become: false
+  register: tnp_k8s_before
+  changed_when: false
+  check_mode: false
+  when: pve_truenas_plugin_move_batch | map('int') | intersect(pve_truenas_plugin_k8s_vmids) | length > 0
+
+- name: Assert every Kubernetes node is Ready
+  ansible.builtin.assert:
+    that: >-
+      (tnp_k8s_before.stdout | from_json)['items']
+      | map(attribute='status.conditions') | map('selectattr', 'type', 'equalto', 'Ready')
+      | map('first') | map(attribute='status') | list | unique == ['True']
+    fail_msg: A Kubernetes node is not Ready; do not move a control-plane disk now.
+    quiet: true
+  when: tnp_k8s_before is not skipped
+
+- name: Move each guest's disks
+  ansible.builtin.include_tasks: move_guest.yml
+  loop: "{{ tnp_batch }}"
+  loop_control:
+    loop_var: tnp_guest
+    label: "{{ tnp_guest.vmid }} {{ tnp_guest.name }} on {{ tnp_guest.node }}"
