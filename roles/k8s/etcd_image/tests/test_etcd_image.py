@@ -155,3 +155,12 @@ def test_playbook_one_member_at_a_time() -> None:
     (play,) = PLAYBOOK
     assert (play["hosts"], play["serial"], play["any_errors_fatal"]) == ("k8s", 1, True)
     assert play["roles"] == ["k8s/etcd_image"]
+
+
+def test_waits_skip_in_check_mode() -> None:
+    # --check on k8cluster1 (2026-12-15) failed in the first wait: the edit
+    # reports changed, and the skipped kubectl exec has no JSON to parse.
+    for name in ("Wait until this member runs the new version", "Wait until every member is healthy again"):
+        when = task(name)["when"]
+        assert "k8s_etcd_image_edited is changed" in when
+        assert "not ansible_check_mode" in when

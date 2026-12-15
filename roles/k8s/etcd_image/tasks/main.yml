@@ -133,7 +133,10 @@
         == (k8s_etcd_image_tag | regex_replace('-[0-9]+$', ''))
   # Not a handler: serial: 1 must not move to the next member before this
   # one is back, and handlers would run at the end of the batch anyway.
-  when: k8s_etcd_image_edited is changed
+  # Under --check the edit only reports, so there is nothing to wait for.
+  when:
+    - k8s_etcd_image_edited is changed
+    - not ansible_check_mode
 
 - name: Wait until every member is healthy again  # noqa: no-handler
   ansible.builtin.command: >-
@@ -152,4 +155,7 @@
     and (k8s_etcd_image_health_after.stdout | from_json | rejectattr('health') | list | length) == 0
   # Not a handler: serial: 1 must not move to the next member before this
   # one is back, and handlers would run at the end of the batch anyway.
-  when: k8s_etcd_image_edited is changed
+  # Under --check the edit only reports, so there is nothing to wait for.
+  when:
+    - k8s_etcd_image_edited is changed
+    - not ansible_check_mode
