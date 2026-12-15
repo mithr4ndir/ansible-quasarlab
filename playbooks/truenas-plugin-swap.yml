@@ -126,13 +126,71 @@
   gather_facts: false
   tags: [never, move]
   tasks:
-    - name: Move the batch once, from a storage node
-      # import_role, not include_role: a static import loads the role
-      # defaults at parse time, so the `when` below can see them. This play
-      # does not inherit defaults loaded by an earlier play.
-      ansible.builtin.import_role:
-        name: pve/truenas_plugin
-        tasks_from: move.yml
+    - name: Silence, move and unsilence the batch
       when:
         - inventory_hostname == pve_truenas_plugin_storage_nodes | first
         - pve_truenas_plugin_move_batch | length > 0
+      block:
+        # command, not a module: community.proxmox has no cluster-resources
+        # query. Read only; the names scope the silences to the batch.
+        - name: Read the batch's guest names
+          ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+          register: tnp_move_resources
+          changed_when: false
+          check_mode: false
+
+        - name: Read the clock for the batch silences
+          ansible.builtin.command: date +%s
+          register: tnp_move_clock
+          changed_when: false
+          check_mode: false
+          delegate_to: localhost
+          become: false
+
+        # Scoped to the guests in this batch, by the instance label their
+        # exporters use (the guest name, e.g. instance="wazuh"), and expired
+        # in `always` below even when a move fails. lab_health owns standing
+        # silences and is told before each batch (runbook, gate 5).
+        - name: Silence each guest in the batch for the move
+          ansible.builtin.uri:
+            url: "{{ alertmanager_url }}/api/v2/silences"
+            method: POST
+            body_format: json
+            body:
+              matchers:
+                - {name: instance, value: "{{ item | regex_escape }}(:[0-9]+)?", isRegex: true, isEqual: true}
+              startsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_move_clock.stdout | int, utc=true) }}"
+              endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_move_clock.stdout | int + pve_truenas_plugin_move_silence_minutes * 60, utc=true) }}"
+              createdBy: truenas-plugin-swap.yml
+              comment: "TrueNAS plugin swap: online disk move of {{ item }}"
+            status_code: 200
+            timeout: 15
+          loop: >-
+            {{ (tnp_move_resources.stdout | from_json)
+               | selectattr('vmid', 'in', pve_truenas_plugin_move_batch | map('int') | list)
+               | map(attribute='name') | list }}
+          register: tnp_move_silences
+          delegate_to: localhost
+          become: false
+          when: not ansible_check_mode
+
+        # import_role, not include_role: a static import loads the role
+        # defaults at parse time, so the `when` above can see them. This play
+        # does not inherit defaults loaded by an earlier play.
+        - name: Move the batch once, from a storage node
+          ansible.builtin.import_role:
+            name: pve/truenas_plugin
+            tasks_from: move.yml
+      always:
+        - name: Expire the batch silences
+          ansible.builtin.uri:
+            url: "{{ alertmanager_url }}/api/v2/silence/{{ item.json.silenceID }}"
+            method: DELETE
+            status_code: 200
+            timeout: 15
+          loop: "{{ tnp_move_silences.results | default([]) | selectattr('json', 'defined') | list }}"
+          loop_control:
+            label: "{{ item.json.silenceID }}"
+          delegate_to: localhost
+          become: false
+          when: not ansible_check_mode

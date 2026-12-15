@@ -100,3 +100,8 @@ pve_truenas_plugin_never_together: [[112, 113]]
 # pending, applied by its next `qm reboot` (runbook gate 7). Off by default so
 # a disk batch never touches them by accident.
 pve_truenas_plugin_move_cloudinit: false
+
+# How long the move play silences each guest in a batch. Expired as soon as the
+# batch ends; this is only the ceiling if the run dies. The largest disks
+# (150G k8s nodes, sparse) copy in well under an hour at the bwlimit above.
+pve_truenas_plugin_move_silence_minutes: 60
