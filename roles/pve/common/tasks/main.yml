@@ -312,3 +312,76 @@
     state: stopped
     masked: true
   when: "'fancontrol.service' in fancontrol_unit.stdout"
+
+# Privileges of the inventory token's role. See pve_inventory_role_* in
+# defaults. Cluster-wide, so once per run. pveum, not community.proxmox: its
+# modules need an API token of their own, a 1Password read per run, while this
+# play already runs as root on the node.
+- name: Keep the inventory role's privileges right for the cluster's PVE version
+  run_once: true
+  when: pve_inventory_role_manage | bool
+  tags: [pve_inventory_role]
+  block:
+    - name: List the cluster's nodes
+      ansible.builtin.command: pvesh get /nodes --output-format json
+      register: pve_inventory_role_nodes
+      changed_when: false
+      check_mode: false
+
+    - name: Read each node's PVE version
+      ansible.builtin.command: "pvesh get /nodes/{{ pve_inventory_role_node }}/version --output-format json"
+      loop: "{{ pve_inventory_role_nodes.stdout | from_json | map(attribute='node') | sort }}"
+      loop_control:
+        loop_var: pve_inventory_role_node
+      register: pve_inventory_role_versions
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the roles
+      ansible.builtin.command: pveum role list --output-format json
+      register: pve_inventory_role_list
+      changed_when: false
+      check_mode: false
+
+    - name: Work out the privileges the role should hold
+      ansible.builtin.set_fact:
+        pve_inventory_role_majors: "{{ _majors }}"
+        pve_inventory_role_current: "{{ _current }}"
+        pve_inventory_role_wanted: >-
+          {{ (pve_inventory_role_base_privs
+              + [pve_inventory_role_agent_priv[_majors | min] | default('') if _majors else '']) | select | sort }}
+        # A node whose version could not be read (offline mid-upgrade) leaves
+        # the role alone: changing it on a guess could lock the inventory out.
+        pve_inventory_role_known: >-
+          {{ pve_inventory_role_versions.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+             and _majors | length > 0 and (_majors | min) in pve_inventory_role_agent_priv }}
+      vars:
+        _majors: >-
+          {{ pve_inventory_role_versions.results | selectattr('rc', 'equalto', 0) | map(attribute='stdout')
+             | map('from_json') | map(attribute='release') | map('regex_search', '^[0-9]+') | map('int') | list }}
+        _current: >-
+          {{ (pve_inventory_role_list.stdout | from_json | selectattr('roleid', 'equalto', pve_inventory_role_name)
+              | map(attribute='privs') | first | default('', true)).split(',') | select | sort }}
+
+    - name: Say what the inventory role holds and should hold
+      ansible.builtin.debug:
+        msg: >-
+          {{ pve_inventory_role_name }}: PVE majors {{ pve_inventory_role_majors | sort | unique }},
+          holds {{ pve_inventory_role_current | join(',') or 'nothing (missing)' }},
+          wants {{ pve_inventory_role_wanted | join(',') }}{% if not pve_inventory_role_known %},
+          NOT CHANGED: a node's version could not be read{% endif %}.
+
+    - name: Set the inventory role's privileges
+      ansible.builtin.command:
+        argv:
+          - pveum
+          - role
+          - "{{ 'modify' if pve_inventory_role_current | length > 0 else 'add' }}"
+          - "{{ pve_inventory_role_name }}"
+          - --privs
+          - "{{ pve_inventory_role_wanted | join(',') }}"
+      changed_when: true
+      when:
+        - pve_inventory_role_known | bool
+        - pve_inventory_role_current != pve_inventory_role_wanted

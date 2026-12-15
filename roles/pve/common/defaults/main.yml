@@ -65,3 +65,20 @@ pve_iscsi_services:
   - iscsid
   - open-iscsi
   - multipathd
+
+# The role the dynamic inventory's API token (ansible@pve!inventory, ACL on /)
+# holds. It was created by hand; this role now owns its privileges.
+# network-get-interfaces, which gives every guest its ansible_host, needs
+# VM.Monitor on PVE 8 and VM.GuestAgent.Audit on PVE 9: libpve-access-control
+# 9.0.2 dropped VM.Monitor with no migration, and 8.4 does not know the new
+# privilege (pveum rejects both ways). Privileges are cluster-wide, so the
+# agent privilege follows the LOWEST PVE major among the cluster's nodes, and
+# changes only once every node runs PVE 9. Until then, guests on an upgraded
+# node lose their agent address in a fresh inventory read and fall back to the
+# cached one (scripts/resolve-inventory.sh).
+pve_inventory_role_manage: true
+pve_inventory_role_name: AnsibleInventory
+pve_inventory_role_base_privs: [Datastore.Audit, Sys.Audit, VM.Audit]
+pve_inventory_role_agent_priv:
+  8: VM.Monitor
+  9: VM.GuestAgent.Audit
