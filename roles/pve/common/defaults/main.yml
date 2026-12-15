@@ -11,6 +11,25 @@ pve_apt_ceph_repo: "{{ 'ceph-reef' if pve_apt_release == 'bookworm' else 'ceph-s
 # when it is missing.
 pve_install_microcode: true
 
+# Ceph teardown on a node that still runs the empty Ceph cluster created on pve
+# in 2024 (one mon, one mgr, 0 OSDs, 0 pools, no rbd/cephfs storage). pve8to9
+# fails on it ("Hyper-converged Ceph 18 Reef is to old"). Runs ONLY with both
+# --tags pve_ceph_purge and -e pve_ceph_purge_enabled=true; the hourly run
+# never does (tag never). See docs/upgrades/pve9.md.
+pve_ceph_purge_enabled: false
+# The Ceph server packages. Client libraries stay: pve-manager depends on
+# ceph-common, ceph-fuse, librados2 and librbd1. apt-get -s purge of exactly
+# this list on pve, 2026-12-15: 8 removed, nothing else, proxmox-ve kept.
+pve_ceph_purge_packages:
+  - ceph
+  - ceph-base
+  - ceph-mds
+  - ceph-mgr
+  - ceph-mgr-modules-core
+  - ceph-mon
+  - ceph-osd
+  - ceph-volume
+
 # Host timezone. UTC like every VM, so logs and schedules line up across the lab.
 pve_timezone: UTC
 
