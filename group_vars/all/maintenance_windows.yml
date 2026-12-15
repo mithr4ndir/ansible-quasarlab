@@ -81,9 +81,10 @@ maintenance_evacuate_soak_seconds: 300
 maintenance_evacuate_cross_vendor_cpu_types: [x86-64-v2-AES, x86-64-v3]
 maintenance_evacuate_cross_vendor_live: false
 # Disks on these storages are reachable from both hosts and do not move.
-# truenas-plugin serves both nodes since the plugin swap gate 4 (2026-12-15);
-# truenas-iscsi leaves at gate 8.
-maintenance_evacuate_shared_storages: [truenas-plugin, truenas-iscsi, NAS]
+# truenas-plugin serves both nodes since the plugin swap gate 4 (2026-12-15).
+# truenas-iscsi was retired at gate 8 the same day and is not listed: a disk
+# still naming it would otherwise be planned as shared and left behind.
+maintenance_evacuate_shared_storages: [truenas-plugin, NAS]
 # qm migrate --bwlimit, KiB/s, for every move. The migration network
 # (10.10.12.0/24, 10G) also carries iSCSI for every VM disk, and
 # datacenter.cfg sets no migration bwlimit (checked 2026-12-14). 512000 KiB/s
