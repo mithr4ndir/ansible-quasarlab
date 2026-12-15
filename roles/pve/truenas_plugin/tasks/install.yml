@@ -41,10 +41,13 @@
   ansible.builtin.set_fact:
     pve_truenas_plugin_restart_needed: "{{ pve_truenas_plugin_installed is changed }}"
 
+# dpkg cannot hold a package it does not have, which is the state of a first
+# check run: the install above only reported "would install".
 - name: Hold the plugin package straight after installing it
   ansible.builtin.dpkg_selections:
     name: "{{ pve_truenas_plugin_package }}"
     selection: hold
+  when: not ansible_check_mode or pve_truenas_plugin_package in ansible_facts.packages
 
 - name: Restart the plugin-loading PVE daemons, one at a time
   ansible.builtin.systemd:

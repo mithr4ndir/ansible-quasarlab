@@ -644,3 +644,21 @@ def test_install_reports_would_install_on_a_first_check_run(check, repo_new, res
                  "pve_truenas_plugin_installed": result}
     assert evaluate(t["failed_when"], variables) is failed
     assert evaluate(t["changed_when"], variables) is changed
+
+
+# The next step of the same check run failed: "Failed to find package
+# 'truenas-proxmox-plugin' to perform selection 'hold'".
+@pytest.mark.parametrize(
+    "check, installed, runs",
+    [
+        (True, False, False),   # first check run: nothing to hold yet
+        (True, True, True),     # later check run: hold is checked
+        (False, False, True),   # real run: facts predate the install, hold anyway
+        (False, True, True),
+    ],
+)
+def test_hold_after_install_skips_only_a_check_run_without_the_package(check, installed, runs):
+    t = task(PVE_ROLE / "tasks" / "install.yml", "Hold the plugin package straight after installing it")
+    packages = {"truenas-proxmox-plugin": [{"version": "2.1.24"}]} if installed else {}
+    variables = {**PVE, "ansible_check_mode": check, "ansible_facts": {"packages": packages}}
+    assert evaluate(t.get("when", True), variables) is runs
