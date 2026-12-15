@@ -62,3 +62,8 @@ truenas_plugin_nas_key_name: truenas-proxmox-plugin
 truenas_plugin_nas_op_vault: Infrastructure
 truenas_plugin_nas_op_item: truenas-proxmox-plugin API key
 truenas_plugin_nas_op_write_token_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.op_service_account_token"
+
+# Gate 8 (tasks/retire_old.yml, the `retire` play only): what served
+# freenas-proxmox. The tasks refuse any other values.
+truenas_plugin_nas_old_dataset: tank/proxmox_zfs_vms
+truenas_plugin_nas_old_target_name: proxmox-cluster

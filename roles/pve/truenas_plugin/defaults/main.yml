@@ -105,3 +105,7 @@ pve_truenas_plugin_move_cloudinit: false
 # batch ends; this is only the ceiling if the run dies. The largest disks
 # (150G k8s nodes, sparse) copy in well under an hour at the bwlimit above.
 pve_truenas_plugin_move_silence_minutes: 60
+
+# Gate 8 (tasks/retire_old.yml): the old shared target whose node record each
+# host deletes once freenas-proxmox is gone.
+pve_truenas_plugin_old_target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-cluster

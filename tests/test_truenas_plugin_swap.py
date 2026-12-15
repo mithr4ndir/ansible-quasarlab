@@ -798,3 +798,192 @@ def test_silences_cover_exactly_the_batch_guests(batch, names):
 
 def test_move_silence_ceiling_is_an_hour():
     assert PVE["pve_truenas_plugin_move_silence_minutes"] == 60
+
+
+# --- Gate 8: the retire plays (2026-12-15) ------------------------------------------
+RETIRE_PVE = PVE_ROLE / "tasks" / "retire_old.yml"
+RETIRE_NAS = NAS_ROLE / "tasks" / "retire_old.yml"
+
+
+def retire_plays() -> list[dict]:
+    return [p for p in load(PLAYBOOK) if "retire" in (p.get("tags") or [])]
+
+
+def test_retire_plays_run_only_when_asked_and_in_order():
+    plays = retire_plays()
+    assert [p["name"] for p in plays] == [
+        "Refuse the retirement while anything still uses truenas-iscsi, then remove the entry",
+        "Retire freenas-proxmox on each node, one at a time",
+        "Retire the old dataset and target on the NAS",
+    ]
+    for p in plays:
+        assert p["tags"] == ["never", "retire"]
+    assert plays[1]["serial"] == 1 and plays[2]["hosts"] == "nas"
+    # No other play may touch the old side.
+    for p in load(PLAYBOOK):
+        if "retire" not in (p.get("tags") or []):
+            assert "retire_old" not in yaml.safe_dump(p)
+
+
+def test_node_play_silences_the_node_and_expires_it():
+    play = retire_plays()[1]
+    pre = [t["name"] for t in play["pre_tasks"]]
+    assert "Silence this node for the daemon restarts" in pre
+    assert [t["name"] for t in play["post_tasks"]] == ["Expire this node's silences"]
+    assert play["tasks"][0]["ansible.builtin.import_role"] == {"name": "pve/truenas_plugin", "tasks_from": "retire_old.yml"}
+
+
+def guard_block() -> list[dict]:
+    return retire_plays()[0]["tasks"][0]["block"]
+
+
+@pytest.mark.parametrize(
+    "line, found",
+    [
+        ("ide2: truenas-iscsi:vm-117-cloudinit,media=cdrom,size=4M", True),
+        ("unused0: truenas-iscsi:vm-116-disk-0", True),
+        ("scsi0: truenas-plugin:vol-vm-116-disk-0-lun1,discard=on", False),
+        ("description: moved off truenas-iscsi on 2026-12-15", False),
+    ],
+)
+def test_the_guard_finds_any_volume_on_the_old_storage(line, found):
+    contains = template(guard_block()[0]["ansible.builtin.find"]["contains"], PVE)
+    assert (re.fullmatch(contains, line) is not None) is found
+
+
+# Real `pvesm status` lines, pve2 2026-12-15.
+PVESM_BOTH = ("Name             Type     Status           Total            Used       Available        %\n"
+              "truenas-iscsi          zfs     active      5143775304       848808104      4294967200   16.50%\n"
+              "truenas-plugin  truenasplugin     active      4294967296        38663988      4256303308    0.90%")
+PVESM_NEW = "\n".join(l for l in PVESM_BOTH.splitlines() if not l.startswith("truenas-iscsi"))
+
+
+@pytest.mark.parametrize("status, removes", [(PVESM_BOTH, True), (PVESM_NEW, False)])
+def test_the_entry_is_removed_only_while_it_exists(status, removes):
+    remove = next(t for t in guard_block() if t["name"] == "Remove the old storage entry")
+    assert remove["ansible.builtin.command"] == "pvesm remove {{ pve_truenas_plugin_move_source }}"
+    assert evaluate(remove["when"], {**PVE, "tnp_storages": {"stdout": status}}) is removes
+
+
+def test_the_nas_play_waits_for_the_entry_to_be_gone():
+    gate = next(t for t in retire_plays()[2]["tasks"] if t["name"].startswith("Assert the old storage"))
+    assert evaluate(gate["ansible.builtin.assert"]["that"], {"tnp_storages_before_nas": {"stdout": PVESM_NEW}})
+    assert not evaluate(gate["ansible.builtin.assert"]["that"], {"tnp_storages_before_nas": {"stdout": PVESM_BOTH}})
+
+
+def test_every_destructive_task_is_skipped_in_check_mode():
+    destructive = re.compile(r"\.delete\b|pvesm remove|-o delete|--reinstall")
+    for path in (RETIRE_PVE, RETIRE_NAS):
+        for t in tasks_of(path):
+            cmd = t.get("ansible.builtin.command")
+            text = yaml.safe_dump(cmd) if cmd else ""
+            if destructive.search(text) and "reinstall" not in text and "-o delete" not in text:
+                whens = t["when"] if isinstance(t["when"], list) else [t["when"]]
+                assert "not ansible_check_mode" in whens, t["name"]
+    # The command module skips itself in check mode; these stay commands for that.
+    for t in tasks_of(RETIRE_NAS):
+        if "delete" in yaml.safe_dump(t.get("ansible.builtin.command", "")):
+            assert "check_mode" not in t, t["name"]
+
+
+def test_the_nas_retirement_is_pinned_to_the_old_names():
+    assert NAS["truenas_plugin_nas_old_dataset"] == "tank/proxmox_zfs_vms"
+    assert NAS["truenas_plugin_nas_old_target_name"] == "proxmox-cluster"
+    guard = tasks_of(RETIRE_NAS)[0]
+    assert evaluate(guard["ansible.builtin.assert"]["that"], NAS)
+    bad = {**NAS, "truenas_plugin_nas_old_dataset": "tank/proxmox_plugin"}
+    assert not evaluate(guard["ansible.builtin.assert"]["that"], bad)
+    bad = {**NAS, "truenas_plugin_nas_old_target_name": "proxmox-plugin"}
+    assert not evaluate(guard["ansible.builtin.assert"]["that"], bad)
+
+
+# Shapes of the NAS state read on 2026-12-15 (trimmed): target 6 is the old
+# one with initiator group 4, target 7 the plugin's with group 5. Extent 411 is
+# an orphan freenas-proxmox left behind; 500 is a plugin LUN.
+NAS_TARGETS = [{"id": 6, "name": "proxmox-cluster", "groups": [{"portal": 4, "initiator": 4}]},
+               {"id": 7, "name": "proxmox-plugin", "groups": [{"portal": 4, "initiator": 5}]}]
+NAS_EXTENTS = [{"id": 300, "name": "tank/proxmox_zfs_vms/vm-105-cloudinit", "disk": "zvol/tank/proxmox_zfs_vms/vm-105-cloudinit"},
+               {"id": 411, "name": "tank/proxmox_zfs_vms/vm-109-disk-0", "disk": "zvol/tank/proxmox_zfs_vms/vm-109-disk-0"},
+               {"id": 500, "name": "vm-116-disk-0-cc560b62", "disk": "zvol/tank/proxmox_plugin/vm-116-disk-0-cc560b62"},
+               {"id": 9, "name": "file-extent", "disk": None, "path": "/mnt/tank/x"}]
+NAS_ASSOCS = [{"id": 1, "target": 6, "extent": 300, "lunid": 0}, {"id": 2, "target": 7, "extent": 500, "lunid": 1}]
+
+
+def nas_plan(targets=NAS_TARGETS, extents=NAS_EXTENTS, assocs=NAS_ASSOCS) -> dict:
+    import json
+    plan, groups = (task(RETIRE_NAS, n)["ansible.builtin.set_fact"] for n in (
+        "Plan the retirement", "Plan the associations and initiator groups to delete"))
+    v = {**NAS,
+         "tnp_old_target": {"stdout": json.dumps([t for t in targets if t["name"] == "proxmox-cluster"])},
+         "tnp_extents": {"stdout": json.dumps(extents)},
+         "tnp_targetextents": {"stdout": json.dumps(assocs)},
+         "tnp_targets": {"stdout": json.dumps(targets)},
+         "tnp_old_snaptasks": {"stdout": json.dumps([{"id": 1}])},
+         "tnp_old_dataset": {"stdout": json.dumps([{"id": "tank/proxmox_zfs_vms"}])}}
+    for k, expr in plan.items():
+        v[k] = template(expr, v)
+    for k, expr in groups.items():
+        v[k] = template(expr, v)
+    return v
+
+
+def test_the_nas_plan_takes_only_the_old_side():
+    v = nas_plan()
+    assert [e["id"] for e in v["tnp_retire_extents"]] == [300, 411]   # orphan included, plugin LUN not
+    assert [a["id"] for a in v["tnp_retire_assocs"]] == [1]
+    assert v["tnp_retire_target"]["id"] == 6
+    assert v["tnp_retire_groups"] == [4]
+    assert v["tnp_retire_snaptasks"] == [1]
+    other = next(t for t in tasks_of(RETIRE_NAS) if t["name"] == "Assert no old extent is attached to another target")
+    assert evaluate(other["ansible.builtin.assert"]["that"], v)
+
+
+def test_a_shared_initiator_group_is_kept():
+    shared = [NAS_TARGETS[0], {**NAS_TARGETS[1], "groups": [{"portal": 4, "initiator": 4}]}]
+    assert nas_plan(targets=shared)["tnp_retire_groups"] == []
+
+
+def test_an_old_extent_on_another_target_stops_the_retirement():
+    v = nas_plan(assocs=NAS_ASSOCS + [{"id": 3, "target": 7, "extent": 411, "lunid": 9}])
+    other = next(t for t in tasks_of(RETIRE_NAS) if t["name"] == "Assert no old extent is attached to another target")
+    assert not evaluate(other["ansible.builtin.assert"]["that"], v)
+
+
+# Real `dpkg --verify libpve-storage-perl pve-manager pve-docs` lines, pve 2026-12-15.
+VERIFY_PATCHED = ["??5??????   /usr/share/perl5/PVE/Storage/ZFSPlugin.pm",
+                  "missing   c /etc/apt/sources.list.d/pve-enterprise.list",
+                  "??5??????   /usr/share/pve-manager/js/pvemanagerlib.js"]
+
+
+@pytest.mark.parametrize("lines, dirty", [
+    (VERIFY_PATCHED, 2),
+    (["missing   c /etc/apt/sources.list.d/pve-enterprise.list"], 0),   # conffile: never reinstall for it
+    (["??5?????? c /etc/apt/sources.list.d/pve-enterprise.list"], 0),
+    ([], 0),
+])
+def test_core_packages_are_reinstalled_only_for_a_still_patched_file(lines, dirty):
+    fact = task(RETIRE_PVE, "Decide whether the core PVE packages need a reinstall")["ansible.builtin.set_fact"]
+    got = template(fact["pve_truenas_plugin_core_dirty"], {"pve_truenas_plugin_dpkg_verify": {"stdout_lines": lines}})
+    assert len(got) == dirty
+
+
+def test_the_hold_is_released_only_for_an_installed_package():
+    t = task(RETIRE_PVE, "Release the hold on freenas-proxmox")
+    assert evaluate(t["when"], {"ansible_facts": {"packages": {"freenas-proxmox": [{}]}}})
+    assert not evaluate(t["when"], {"ansible_facts": {"packages": {}}})
+
+
+def test_node_retirement_restarts_in_install_order_between_ha_checks():
+    names = [t["name"] for t in tasks_of(RETIRE_PVE)]
+    order = ["Check cluster and HA before retiring the old plugin",
+             "Purge freenas-proxmox and the leftover truenas-proxmox config",
+             "Restart the storage-loading PVE daemons, one at a time",
+             "Restart the local HA resource manager after the retirement",
+             "Restart the HA cluster resource manager after the retirement",
+             "Check cluster and HA after retiring the old plugin"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+
+
+def test_the_hourly_role_no_longer_installs_the_old_plugin():
+    defaults = yaml.safe_load((REPO / "roles/pve/freenas_iscsi/defaults/main.yml").read_text())
+    assert defaults["pve_freenas_v2_plugin"] is False
