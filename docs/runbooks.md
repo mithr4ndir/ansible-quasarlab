@@ -683,8 +683,16 @@ replace list.
 Verify:
 
 - `kubectl -n kube-system get ds calico-node -o jsonpath='{.spec.template.spec.initContainers[*].name}'`
-  lists exactly `upgrade-ipam install-cni ebpf-bootstrap`, and every image is
-  the new tag (`quay.io/calico/...` from 3.32 on; it was `docker.io` before).
+  lists exactly `upgrade-ipam cni-plugins install-cni ebpf-bootstrap` (3.33 added
+  `cni-plugins`; 3.32 had the other three), and every image is the new tag. From
+  3.33 most components share one image, `quay.io/calico/calico`, next to
+  `quay.io/calico/node` and `quay.io/calico/third-party-cni-plugins` (3.32 used
+  `quay.io/calico/cni`, `kube-controllers` and `node`; `docker.io` before that).
+- From 3.33 Felix, not BIRD, programs the IPIP cluster routes (FelixConfiguration
+  `programClusterRoutes`, default `EnabledIPIPOnly`; our pool is `ipipMode: Always`).
+  On each node `ip route show dev tunl0` still lists a route to every other
+  node's pod block, now without `proto bird`, and pods on different nodes reach
+  each other. BIRD-programmed IPIP routes are deprecated and go in 3.35.
 - calico-node 3/3 Ready and calico-kube-controllers 1/1 Ready, no restarts
   after the rollout.
 - On each node `/etc/cni/net.d/10-calico.conflist` has `"cniVersion": "1.0.0"`
@@ -695,7 +703,8 @@ Verify:
 - All Argo CD apps Healthy, MetalLB LoadBalancer IPs unchanged.
 
 Rollback: set `calico_version` back to the previous tag and its manifest sha256
-(v3.30.2 is `76f763d9d6ae4d3f13552a67cf805883831e5a6a40f1a0cbf3693798d90a0854`)
+(v3.32.4 is `9c85665dd77049c4dcb43f02a71d3b96e6fbf4b2e1a24fe7d9ff81ac491b076b`,
+v3.30.2 is `76f763d9d6ae4d3f13552a67cf805883831e5a6a40f1a0cbf3693798d90a0854`)
 and rerun steps 2 and 4. The replace restores the old objects exactly. A CRD the new
 version added stays behind, empty and harmless. Upstream does not document
 downgrades, so prefer fixing forward once pods have been scheduled on the new
