@@ -725,3 +725,36 @@ def test_foreign_targets_are_set_manual_by_the_module_never_logged_in():
     assert template(t["loop"], {"pve_truenas_plugin_foreign_nodes": nodes}) == [
         "iqn.2005-10.org.freenas.ctl:proxmox-cluster"]
     assert template(t["loop"], {"pve_truenas_plugin_foreign_nodes": []}) == []
+
+
+# --- The active assert in a widening check run (gate 4, 2026-12-15) ---------------
+# The gate 4 check run failed: `pvesm set --nodes pve2,pve` is skipped in check
+# mode, pve still reported `truenas-plugin truenasplugin disabled`, and the
+# assert demanded `active` there.
+ACTIVE = task(PVE_ROLE / "tasks" / "storage.yml", "Assert the storage is active on every storage node")
+LIVE_PVE2 = {"nodes": "pve2"}
+
+
+@pytest.mark.parametrize(
+    "check_mode, node, live, asserted",
+    [
+        (True, "pve", LIVE_PVE2, False),           # the node the check run would add
+        (True, "pve2", LIVE_PVE2, True),           # already served: still asserted
+        (False, "pve", LIVE_PVE2, True),           # real run: the set ran, assert it
+        (False, "pve2", LIVE_PVE2, True),
+        (True, "pve", {"nodes": "pve2,pve"}, True),  # already widened
+        (True, "pve", {}, False),                  # no nodes key: nothing to vouch for
+    ],
+)
+def test_check_mode_asserts_only_nodes_the_entry_already_serves(check_mode, node, live, asserted):
+    assert evaluate(ACTIVE["when"], {"ansible_check_mode": check_mode, "item": {"item": node},
+                                     "pve_truenas_plugin_live": live}) is asserted
+
+
+def test_a_disabled_node_fails_the_assert_when_it_is_asserted():
+    # Real `pvesm status --storage truenas-plugin` output on pve, 2026-12-15 19:03Z.
+    out = "Name                  Type     Status           Total            Used       Available        %\ntruenas-plugin  truenasplugin   disabled               0               0               0      N/A"
+    variables = {**PVE, "item": {"stdout": out}}
+    assert not evaluate(ACTIVE["ansible.builtin.assert"]["that"], variables)
+    active = out.replace("disabled", "active  ")
+    assert evaluate(ACTIVE["ansible.builtin.assert"]["that"], {**PVE, "item": {"stdout": active}})
