@@ -273,8 +273,9 @@ def microsoft_task(name: str) -> dict:
 
 def test_microsoft_repo_on_bookworm_is_the_bookworm_suite_on_both_nodes() -> None:
     content = microsoft_task("Write the Microsoft repo for this release")["ansible.builtin.copy"]["content"]
-    pve = render(content, variables("bookworm", processor=PVE_CPU))
-    pve2 = render(content, variables("bookworm", processor=PVE2_CPU))
+    write = microsoft_task("Write the Microsoft repo for this release")
+    pve = render(content, {**variables("bookworm", processor=PVE_CPU), **write["vars"]})
+    pve2 = render(content, {**variables("bookworm", processor=PVE2_CPU), **write["vars"]})
     assert pve == pve2 == ("deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] "
                            "https://packages.microsoft.com/repos/microsoft-debian-bookworm-prod bookworm main\n")
     assert deb_suites(pve.replace("[arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] ", "")) == ["bookworm"]

@@ -100,10 +100,12 @@
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/microsoft.list
         content: |
-          deb [arch=amd64 signed-by={{ pve_apt_microsoft_keyring }}] https://packages.microsoft.com/repos/microsoft-debian-{{ pve_apt_microsoft_suite }}-prod {{ pve_apt_microsoft_suite }} main
+          deb [arch=amd64 signed-by={{ pve_apt_microsoft_keyring }}] {{ _url }} {{ pve_apt_microsoft_suite }} main
         owner: root
         group: root
         mode: '0644'
+      vars:
+        _url: "https://packages.microsoft.com/repos/microsoft-debian-{{ pve_apt_microsoft_suite }}-prod"
 
 - name: Remove the Microsoft repo on a release without a suite for it
   ansible.builtin.file:
