@@ -14,6 +14,9 @@
       (PVE 9) only, not {{ ansible_facts['distribution_release'] }}.
     quiet: true
 
+- name: Keep the node kernel off the old shared iSCSI target at boot
+  ansible.builtin.include_tasks: iscsi_boot.yml
+
 - name: Manage the plugin host configuration
   when: pve_truenas_plugin_enabled | bool
   block:
