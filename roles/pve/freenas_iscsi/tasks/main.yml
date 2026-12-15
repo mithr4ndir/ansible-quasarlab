@@ -18,8 +18,8 @@
   ansible.builtin.include_tasks: plugin_v2.yml
   when: pve_freenas_v2_plugin
 
-# The boot gate below stays either way: it holds pve-guests until the TrueNAS
-# API answers, and the NFS storage the disks move to is on the same box.
+# The boot gate below stays either way: it holds pve-guests until TrueNAS can
+# serve the truenas-plugin disks (WebSocket API and iSCSI portal).
 - name: Install wait-truenas-api helper script
   ansible.builtin.copy:
     src: wait-truenas-api.sh

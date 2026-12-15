@@ -1,49 +1,72 @@
 #!/bin/bash
-# Wait for the TrueNAS API to respond before pve-guests starts its VMs.
+# Hold pve-guests until TrueNAS can serve VM disks, then let it start the VMs.
 #
-# The freenas-proxmox plugin calls the TrueNAS REST API at VM start time
-# to resolve iSCSI extent paths. If pve-guests fires before the API is
-# reachable (common on a cold boot where TrueNAS is still booting up or
-# the storage network link is still negotiating), the plugin fails fast
-# and onboot VMs stay stopped. See 2026-04-13 incident.
+# Every guest disk is on the truenas-plugin storage (official TrueNAS plugin,
+# since 2026-12-15). At VM start it talks to the TrueNAS middleware over the
+# WebSocket JSON-RPC API (/api/current) and logs in to the iSCSI portal. On a
+# cold boot where TrueNAS is still starting (or the storage link is still
+# negotiating), both fail and onboot VMs stay stopped. See the 2026-04-13
+# incident.
+#
+# Ready means both:
+#   1. the WebSocket handshake on TRUENAS_WS_URL answers 101 Switching
+#      Protocols. nginx on TrueNAS answers 502 while middlewared is down, so a
+#      101 means the middleware itself accepted the connection;
+#   2. a TCP connect to the iSCSI portal TRUENAS_ISCSI_PORTAL succeeds.
+# This used to poll the REST API (/api/v2.0/system/info). TrueNAS 27 removes
+# REST, and there the old probe would never pass: every boot would wait out
+# the full timeout and then go on unguarded.
 #
 # Env vars (set via systemd drop-in, managed by Ansible role):
-#   TRUENAS_API_URL       full URL to poll, default https://10.10.12.2/api/v2.0/system/info
-#   TRUENAS_API_TIMEOUT   seconds to wait total, default 300 (TrueNAS SCALE
-#                         cold boot can take 90-120s on its own, plus storage
-#                         VLAN negotiation; 300s covers the joint reboot case
-#                         like a power outage where TrueNAS and pve start
-#                         around the same time)
-#   TRUENAS_API_INTERVAL  seconds between attempts, default 2
+#   TRUENAS_WS_URL         default https://10.10.12.2/api/current
+#   TRUENAS_ISCSI_PORTAL   host:port, default 10.10.12.2:3260
+#   TRUENAS_API_TIMEOUT    seconds to wait total, default 300 (a TrueNAS cold
+#                          boot takes 90-120s on its own; 300s covers a power
+#                          outage where TrueNAS and pve start together)
+#   TRUENAS_API_INTERVAL   seconds between attempts, default 2
 #
-# Exits 0 on success OR on timeout. We never block pve-guests forever
-# (the plugin's own error is more actionable than a hung boot).
+# Exits 0 on success OR on timeout. We never block pve-guests forever (the
+# plugin's own error is more actionable than a hung boot).
 
 set -uo pipefail
 
-API_URL="${TRUENAS_API_URL:-https://10.10.12.2/api/v2.0/system/info}"
+WS_URL="${TRUENAS_WS_URL:-https://10.10.12.2/api/current}"
+PORTAL="${TRUENAS_ISCSI_PORTAL:-10.10.12.2:3260}"
 TIMEOUT_SECS="${TRUENAS_API_TIMEOUT:-300}"
 INTERVAL="${TRUENAS_API_INTERVAL:-2}"
+PORTAL_HOST="${PORTAL%:*}"
+PORTAL_PORT="${PORTAL##*:}"
+
+ws_ready() {
+    # curl has no WebSocket client here (7.88), so send the handshake by hand.
+    # After a 101 the server keeps the connection open, so curl ends at
+    # --max-time with rc 28: the status code is the signal, not the rc.
+    # SECURITY: -k because the NAS certificate is self-signed. The probe sends
+    # no credential and reads nothing back but the status line.
+    local key code
+    key=$(head -c 16 /dev/urandom | base64)
+    code=$(curl -ks --http1.1 --max-time 2 -o /dev/null -w '%{http_code}' \
+        -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+        -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: ${key}" \
+        "$WS_URL" 2>/dev/null)
+    [[ "$code" == "101" ]]
+}
+
+portal_ready() {
+    timeout 2 bash -c ": < /dev/tcp/${PORTAL_HOST}/${PORTAL_PORT}" 2>/dev/null
+}
 
 deadline=$(( $(date +%s) + TIMEOUT_SECS ))
 attempts=0
 
 while [ "$(date +%s)" -lt "$deadline" ]; do
     attempts=$((attempts + 1))
-    http_code=$(curl -ks --max-time 3 -o /dev/null -w '%{http_code}' "$API_URL" 2>/dev/null || true)
-    # Accept 2xx (healthy) and 401/403 (API daemon up but rejecting our
-    # unauthenticated probe, which is what TrueNAS does on
-    # /api/v2.0/system/info). Reject 5xx: a 500/502/503 during TrueNAS
-    # startup means the daemon is listening but the application is not
-    # actually usable yet, and the freenas-proxmox plugin will still fail
-    # at VM start time. We do NOT pass curl -f because -f treats 4xx as
-    # failure, and 401 is the expected unauthenticated response.
-    if [[ "$http_code" =~ ^2[0-9]{2}$ || "$http_code" == "401" || "$http_code" == "403" ]]; then
-        logger -t wait-truenas-api "TrueNAS API at $API_URL reachable (HTTP $http_code) after $attempts attempt(s)"
+    if ws_ready && portal_ready; then
+        logger -t wait-truenas-api "TrueNAS ready (WebSocket $WS_URL answers 101, iSCSI portal $PORTAL open) after $attempts attempt(s)"
         exit 0
     fi
     sleep "$INTERVAL"
 done
 
-logger -t wait-truenas-api "TIMEOUT after ${TIMEOUT_SECS}s and $attempts attempt(s) waiting for $API_URL; letting pve-guests proceed"
+logger -t wait-truenas-api "TIMEOUT after ${TIMEOUT_SECS}s and $attempts attempt(s) waiting for $WS_URL and $PORTAL; letting pve-guests proceed"
 exit 0
