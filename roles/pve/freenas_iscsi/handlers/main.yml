@@ -1,7 +1,24 @@
 ---
+# Every PVE daemon that loads storage plugins keeps the FreeNAS.pm it read at
+# start until it is restarted. Missing one is not cosmetic: on 2026-12-14 the
+# plugin was hot patched at 02:30Z and pvedaemon, pveproxy and pvestatd were
+# restarted, but pvescheduler (started 02:17Z) was not. Every scheduled vzdump
+# runs in a pvescheduler fork, so the 12-14 and 12-15 backups ran the pre-patch
+# code, probed /api/v1.0/system/version/ (404 on TrueNAS 25.10) and failed for
+# every truenas-iscsi guest, while pvesm and GUI runs were fine.
+#
+# pve-ha-lrm runs HA start and migrate workers in-process, so it loads the
+# plugin too. LRM before CRM, the same order as roles/pve/truenas_plugin: the
+# LRM holds this node's watchdog and its services, and the CRM may be the
+# cluster master. systemd restarts, one at a time, in this order.
 - name: Restart PVE services
-  ansible.builtin.shell: |
-    pvedaemon restart
-    pveproxy restart
-    pvestatd restart
-    systemctl restart pvescheduler.service
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - pvedaemon
+    - pvestatd
+    - pvescheduler
+    - pveproxy
+    - pve-ha-lrm
+    - pve-ha-crm

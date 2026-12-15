@@ -85,13 +85,38 @@ def _variables(live: dict) -> dict:
     return variables
 
 
-def _drift(live: dict) -> bool:
-    """Evaluate the job task's `when:` list exactly as a play would."""
+def _named(name: str) -> dict:
+    for t in _tasks():
+        if t.get("name") == name:
+            return t
+    pytest.fail(f"no task named {name!r}")
+
+
+DRIFT_FACT = "Decide whether the live backup job has drifted from the role"
+REPORT = "Report what --check would change on the backup job"
+
+
+def _when(task: dict, variables: dict) -> bool:
+    """Evaluate a task's `when:` exactly as a play would."""
     loader = DataLoader()
-    variables = _variables(live)
     conditional = Conditional(loader=loader)
-    conditional.when = list(_job_task()["when"])
+    when = task["when"]
+    conditional.when = list(when) if isinstance(when, list) else [when]
     return conditional.evaluate_conditional(Templar(loader=loader, variables=variables), variables)
+
+
+def _drift_value(live: dict):
+    """Render the drift set_fact the way set_fact would."""
+    variables = _variables(live)
+    expr = _named(DRIFT_FACT)["ansible.builtin.set_fact"]["pbs_job_drift"]
+    return Templar(loader=DataLoader(), variables=variables).template(expr)
+
+
+def _drift(live: dict) -> bool:
+    """Whether the `pvesh set` task would run for this live job."""
+    variables = _variables(live)
+    variables["pbs_job_drift"] = _drift_value(live)
+    return _when(_job_task(), variables)
 
 
 def _converged() -> dict:
@@ -161,3 +186,56 @@ def test_end_state_assertion_covers_the_new_fields():
     that = "\n".join(_assert_task()["ansible.builtin.assert"]["that"])
     for name in ("pbs_backup_bwlimit", "pbs_backup_compress", "pbs_backup_notes_template"):
         assert name in that, f"{name} is set but never asserted after the update"
+
+
+# --- check mode -----------------------------------------------------------
+# Under --check `pvesh set` does not run, so with drift the re-read shows the
+# old job. On 2026-12-15 `playbooks/pbs-storage.yml --check` failed the
+# end-state assert on `schedule` for exactly that reason, after #329 merged
+# and before it was applied (live "10:10", role "10:10 UTC").
+
+
+def _guard_vars(check: bool, live: dict) -> dict:
+    variables = _variables(live)
+    variables["pbs_job_drift"] = _drift_value(live)
+    variables["ansible_check_mode"] = check
+    return variables
+
+
+def test_drift_fact_renders_a_real_boolean_decision():
+    assert str(_drift_value(_converged())) in ("False", "false")
+    assert str(_drift_value(dict(LIVE_2026_12_15))) in ("True", "true")
+
+
+def test_assert_is_skipped_under_check_mode_when_the_update_would_run():
+    """The reproduction: check mode, live job still on the bare 10:10."""
+    assert _when(_assert_task(), _guard_vars(True, dict(LIVE_2026_12_15))) is False
+
+
+@pytest.mark.parametrize("check,live_is_converged", [
+    (True, True),     # check run with nothing to change: assert still guards
+    (False, True),    # real run, converged
+    (False, False),   # real run that just updated the job: must assert
+])
+def test_assert_runs_everywhere_else(check, live_is_converged):
+    live = _converged() if live_is_converged else dict(LIVE_2026_12_15)
+    assert _when(_assert_task(), _guard_vars(check, live)) is True
+
+
+@pytest.mark.parametrize("check,live_is_converged,expected", [
+    (True, False, True),
+    (True, True, False),
+    (False, False, False),
+    (False, True, False),
+])
+def test_check_mode_report_only_when_check_would_change_something(check, live_is_converged, expected):
+    live = _converged() if live_is_converged else dict(LIVE_2026_12_15)
+    assert _when(_named(REPORT), _guard_vars(check, live)) is expected
+
+
+def test_check_mode_report_shows_expected_and_live_schedule():
+    variables = _guard_vars(True, dict(LIVE_2026_12_15))
+    msg = Templar(loader=DataLoader(), variables=variables).template(
+        _named(REPORT)["ansible.builtin.debug"]["msg"])
+    line = next(m for m in msg if m.startswith("schedule"))
+    assert line == "schedule live=10:10 expected=10:10 UTC"

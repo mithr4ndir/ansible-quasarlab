@@ -170,6 +170,20 @@ Two findings:
   `/root/FreeNAS.pm.pre-25.04-20261214`. After the patch the canary logged
   `Using API version v2.0` and 106 booted. A package reinstall or upgrade
   reverts the hot patch until the pve role carries it.
+- **The hot patch missed pvescheduler, and two nights of backups failed.**
+  After the patch (02:30Z) pvedaemon, pveproxy and pvestatd were restarted
+  (02:59Z), but pvescheduler, up since 02:17Z, was not. Every scheduled vzdump
+  runs in a pvescheduler fork, so the 12-14 and 12-15 10:00Z jobs ran the
+  pre-patch plugin: NAS nginx logged `GET /api/v1.0/system/version/ 404 14`,
+  and every `truenas-iscsi` guest failed with `Could not find lu_name`. pvesm
+  and GUI runs load the file fresh, so they looked healthy. Fixed by
+  restarting pvescheduler on both nodes at 2026-12-15 16:22Z.
+  **Rule for every window: after any change to a storage plugin
+  (FreeNAS.pm, a package install, a hot patch), restart pvedaemon, pvestatd,
+  pvescheduler and pveproxy, then pve-ha-lrm, then pve-ha-crm, on each node.**
+  Then confirm with `systemctl show -p ActiveEnterTimestamp pvescheduler`
+  that it is later than the plugin file's mtime. The `freenas_iscsi` handler
+  restarts this whole list; a hand patch has to do it by hand.
 - **POSTINIT entry 1 (node_exporter) failed on both new boot environments.**
   The hand-made entry ran groupadd/useradd and `systemctl restart
   node_exporter`. The `sss_cache ... Unable to open config database` lines in
