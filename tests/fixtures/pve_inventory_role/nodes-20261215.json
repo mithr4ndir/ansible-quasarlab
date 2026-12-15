@@ -1,0 +1,1 @@
+[{"id":"node/pve","node":"pve","status":"online","type":"node","maxcpu":48,"maxmem":134911586304,"mem":58074066944},{"id":"node/pve2","node":"pve2","status":"online","type":"node","maxcpu":32,"maxmem":134966956032,"mem":88968413184}]
