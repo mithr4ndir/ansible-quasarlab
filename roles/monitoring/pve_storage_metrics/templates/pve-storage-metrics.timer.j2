@@ -3,7 +3,7 @@ Description=Run the PVE storage path metrics collector
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec={{ pve_storage_metrics_interval }}
+OnUnitActiveSec={{ monitoring_pve_storage_interval }}
 AccuracySec=5s
 Unit=pve-storage-metrics.service
 
