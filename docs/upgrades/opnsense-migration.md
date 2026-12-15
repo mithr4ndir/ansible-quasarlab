@@ -56,7 +56,7 @@ password: treat it as a secret. Take a fresh one at the start of the window
 
 | pfSense | NIC | MAC | Address | Notes |
 |---|---|---|---|---|
-| WAN | igb0 | 00:e0:97:1d:49:56 | DHCP, 23.121.22.36 (AT&T) | blockpriv and blockbogons on, DHCPv6 on |
+| WAN | igb0 | 00:e0:97:1d:49:56 | DHCP, 23.121.22.36 (AT&T) | blockpriv and blockbogons on, DHCPv6 on. DHCP server identifier 192.168.1.254 (the AT&T gateway, IP passthrough), so pfSense routes 192.168.1.254 to igb0 |
 | LAN | igb1 | 00:e0:97:1d:49:57 | 192.168.1.1/24 | IPv6 track6 from WAN, prefix id 0 |
 | OPT1 | igb2 | 00:e0:97:1d:49:58 | DHCP, 73.179.126.153 (Comcast) | blockpriv and blockbogons on |
 | OPT2 | igb3 | 00:e0:97:1d:49:59 | none | disabled, cable unplugged |
@@ -520,6 +520,11 @@ Still unproven on the real box:
 Each of these can be rehearsed on a two-disk OVMF VM first.
 
 ### Recommendation
+
+**Superseded on 2026-12-14** by the spare-FW4B plan with a helper on site:
+[opnsense-spare-cutover.md](opnsense-spare-cutover.md) (operator runbook)
+and [opnsense-helper-sheet.md](opnsense-helper-sheet.md) (the helper's
+page). The text below is kept for the record.
 
 On site is still the plan. The pre-seeded image changes what a remote
 cut-over needs. Install, interface assignment and first boot no longer need a

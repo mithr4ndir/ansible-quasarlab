@@ -11,10 +11,18 @@ Translated from the pfSense 2.8.1 config (igb0 WAN DHCP, igb1 LAN, igb2 OPT1
   - an API key for root (crypt $6$ hash, OPNsense ApiKeyField format).
   - web GUI cert signed by our CA, so clients verify TLS instead of skipping it.
   - initial wizard suppressed.
+  - optional: WAN MAC cloned from pfSense igb0 (--wan-mac), so the AT&T
+    gateway's IP passthrough, which is bound to that MAC, keeps handing the
+    public address to the new box.
+  - optional: the WireGuard instance and peers from roles/opnsense/defaults
+    (--wireguard-defaults), keys from wg.key/wg.pub in --secrets. The role's
+    first run replaces the key with the real one (P3) when they differ.
 
 usage: mkconfig.py --base default-config.xml --secrets DIR --nic igb|vtnet
                    [--wan-index 0 --lan-index 1 --opt-count 2]
                    --lan-ip 192.168.1.250 --hostname core --console serial|video
+                   [--wan-mac 00:e0:97:1d:49:56]
+                   [--wireguard-defaults roles/opnsense/defaults/main.yml]
                    --out config.xml
 
 --base is /conf/config.xml of an installed OPNsense 26.7 (see the runbook).
@@ -47,6 +55,49 @@ def b64file(path: Path) -> str:
     return base64.b64encode(path.read_bytes()).decode()
 
 
+WG_KEY = re.compile(r"[A-Za-z0-9+/]{43}=")
+
+
+def add_wireguard(root: ET.Element, defaults: Path, sec: Path) -> None:
+    """WireGuard instance and peers in the shape the 26.7 MVC model stores them
+    (copied from the staging VM after the role converged it)."""
+    import yaml  # only needed for this option
+
+    d = yaml.safe_load(defaults.read_text())
+    srv, peers = d["opnsense_wireguard_server"], d["opnsense_wireguard_peers"]
+    priv = (sec / "wg.key").read_text().strip()
+    pub = (sec / "wg.pub").read_text().strip()
+    if not (WG_KEY.fullmatch(priv) and WG_KEY.fullmatch(pub)):
+        raise SystemExit("wireguard key material malformed")
+    opn = root.find("OPNsense")
+    for el in opn.findall("wireguard"):
+        opn.remove(el)
+    wg = ET.SubElement(opn, "wireguard")
+    clients = ET.SubElement(ET.SubElement(wg, "client", {"version": "1.0.0"}), "clients")
+    peer_ids = []
+    for p in peers:
+        if not WG_KEY.fullmatch(p["public_key"]):
+            raise SystemExit(f"peer {p['name']}: bad public key")
+        pid = str(uuid.uuid4())
+        peer_ids.append(pid)
+        c = ET.SubElement(clients, "client", {"uuid": pid})
+        for k, v in (("enabled", "1"), ("name", p["name"]), ("pubkey", p["public_key"]), ("psk", None),
+                     ("tunneladdress", ",".join(p["allowed_ips"])), ("serveraddress", None),
+                     ("serverport", None), ("keepalive", str(p.get("keepalive", "")))):
+            ET.SubElement(c, k).text = v
+    ET.SubElement(ET.SubElement(wg, "general", {"version": "0.0.1"}), "enabled").text = "1"
+    servers = ET.SubElement(ET.SubElement(wg, "server", {"version": "1.0.1"}), "servers")
+    s = ET.SubElement(servers, "server", {"uuid": str(uuid.uuid4())})
+    for k, v in (("enabled", "1"), ("name", srv["name"]), ("instance", "0"), ("pubkey", pub),
+                 ("privkey", priv), ("port", str(srv["port"])), ("mtu", str(srv["mtu"])), ("dns", None),
+                 ("tunneladdress", srv["address"]), ("disableroutes", "0"), ("gateway", None),
+                 ("carp_depend_on", None), ("peers", ",".join(peer_ids)), ("debug", "0"),
+                 ("endpoint", None), ("peer_dns", None), ("allowed_ips", None)):
+        ET.SubElement(s, k).text = v
+    if pub != srv.get("public_key"):
+        print("note: wg.pub is not the pfSense tunnel key; the role's first run replaces it (P3)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True)
@@ -59,8 +110,18 @@ def main() -> None:
     ap.add_argument("--wan-index", type=int, default=0)
     ap.add_argument("--lan-index", type=int, default=1)
     ap.add_argument("--opt-count", type=int, choices=[0, 1, 2], default=2)
+    ap.add_argument("--wan-mac", help="clone this MAC on WAN (pfSense igb0)")
+    ap.add_argument("--wireguard-defaults", help="role defaults file with opnsense_wireguard_*")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+
+    wan_mac = None
+    if a.wan_mac:
+        wan_mac = a.wan_mac.lower()
+        if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", wan_mac):
+            raise SystemExit("bad --wan-mac")
+        if int(wan_mac[:2], 16) & 1:
+            raise SystemExit("--wan-mac is a multicast address")
 
     lan_ip = ipaddress.ip_address(a.lan_ip)
     if lan_ip not in ipaddress.ip_network("192.168.1.0/24"):
@@ -122,6 +183,8 @@ def main() -> None:
     for k, v in (("enable", "1"), ("if", nic(a.wan_index)), ("descr", "WAN"), ("ipaddr", "dhcp"),
                  ("blockpriv", "1"), ("blockbogons", "1")):
         ET.SubElement(wan, k).text = v
+    if wan_mac:
+        ET.SubElement(wan, "spoofmac").text = wan_mac
     lan = ET.SubElement(ifs, "lan")
     for k, v in (("enable", "1"), ("if", nic(a.lan_index)), ("descr", "LAN"), ("ipaddr", str(lan_ip)),
                  ("subnet", "24")):
@@ -143,6 +206,9 @@ def main() -> None:
     for r in dnsmasq.findall("dhcp_ranges"):
         dnsmasq.remove(r)
 
+    if a.wireguard_defaults:
+        add_wireguard(root, Path(a.wireguard_defaults), sec)
+
     # Web GUI certificate signed by our CA.
     ca_ref = uuid.uuid4().hex[:13]
     cert_ref = uuid.uuid4().hex[:13]
@@ -162,7 +228,8 @@ def main() -> None:
 
     ET.indent(tree, "  ")
     tree.write(a.out, encoding="unicode", xml_declaration=True)
-    print(f"wrote {a.out}: {a.nic} mapping, LAN {lan_ip}/24, hostname {a.hostname}.{a.domain}, DHCP off")
+    extra = (f", WAN MAC {wan_mac}" if wan_mac else "") + (", WireGuard" if a.wireguard_defaults else "")
+    print(f"wrote {a.out}: {a.nic} mapping, LAN {lan_ip}/24, hostname {a.hostname}.{a.domain}, DHCP off{extra}")
 
 
 if __name__ == "__main__":
