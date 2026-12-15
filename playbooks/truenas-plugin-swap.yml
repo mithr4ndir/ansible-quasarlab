@@ -109,7 +109,10 @@
   tags: [storage]
   tasks:
     - name: Manage the storage entry once, from a storage node
-      ansible.builtin.include_role:
+      # import_role, not include_role: a static import loads the role
+      # defaults at parse time, so the `when` below can see them. This play
+      # does not inherit defaults loaded by an earlier play.
+      ansible.builtin.import_role:
         name: pve/truenas_plugin
         tasks_from: storage.yml
       when: inventory_hostname == pve_truenas_plugin_storage_nodes | first
@@ -124,7 +127,10 @@
   tags: [never, move]
   tasks:
     - name: Move the batch once, from a storage node
-      ansible.builtin.include_role:
+      # import_role, not include_role: a static import loads the role
+      # defaults at parse time, so the `when` below can see them. This play
+      # does not inherit defaults loaded by an earlier play.
+      ansible.builtin.import_role:
         name: pve/truenas_plugin
         tasks_from: move.yml
       when:

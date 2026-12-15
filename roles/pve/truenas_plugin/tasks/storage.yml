@@ -9,11 +9,14 @@
 # storage types only, not a third-party plugin's `truenasplugin` type or its
 # tn_* options. pvesm is the interface PVE documents for those.
 
+# no_log: the result holds every entry's options, the old entry's
+# freenas_password and, once it exists, the new entry's tn_api_key.
 - name: Read the configured storages
   ansible.builtin.command: pvesh get /storage --output-format json
   register: pve_truenas_plugin_storages
   changed_when: false
   check_mode: false
+  no_log: true
 
 - name: Note whether the storage entry exists
   ansible.builtin.set_fact:
@@ -104,6 +107,9 @@
   register: pve_truenas_plugin_live_raw
   changed_when: false
   check_mode: false
+  # The raw result carries tn_api_key; dropping it in the next set_fact does
+  # not clean what the callbacks (ARA, -v) already received.
+  no_log: true
   # In check mode on a first run the entry does not exist yet.
   failed_when: >-
     pve_truenas_plugin_live_raw.rc != 0
@@ -115,6 +121,9 @@
       {{ (pve_truenas_plugin_live_raw.stdout | from_json) | dict2items
          | rejectattr('key', 'equalto', 'tn_api_key') | items2dict }}
   when: pve_truenas_plugin_live_raw.rc == 0
+  # The filter above drops the key; no_log as well, so a regression in the
+  # filter still never reaches the log.
+  no_log: true
 
 # The placement and connection fields are fixed parameters: PVE refuses to
 # change them in place, and changing them would orphan every volume. Fail
