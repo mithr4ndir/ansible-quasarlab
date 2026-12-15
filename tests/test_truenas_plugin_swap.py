@@ -1020,3 +1020,12 @@ def test_each_node_restarts_in_install_order_between_its_own_ha_checks():
 def test_the_hourly_role_no_longer_installs_the_old_plugin():
     defaults = yaml.safe_load((REPO / "roles/pve/freenas_iscsi/defaults/main.yml").read_text())
     assert defaults["pve_freenas_v2_plugin"] is False
+
+
+def test_the_dataset_destroy_outwaits_midclts_default_timeout():
+    # Gate 8, 2026-12-15: the client gave up at the 60 s default while the
+    # job took about 6 minutes.
+    argv = task(RETIRE_NAS, "Destroy the old dataset with its zvols and snapshots")["ansible.builtin.command"]["argv"]
+    assert argv[:4] == ["midclt", "-t", "{{ truenas_plugin_nas_retire_timeout_s }}", "call"]
+    assert "-j" in argv and argv.index("-t") < argv.index("call")   # -t is a global option, before the sub-command
+    assert NAS["truenas_plugin_nas_retire_timeout_s"] >= 1800

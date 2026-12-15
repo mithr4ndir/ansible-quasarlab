@@ -154,10 +154,15 @@
   when: not ansible_check_mode
 
 # -j waits for the job. recursive destroys every zvol and snapshot under it.
+# -t: midclt's client timeout defaults to 60 s, and the real destroy of 63
+# zvols and 2471 snapshots took about 6 min (2026-12-15): the client gave up
+# with "Call timeout" while the job ran on to success.
 - name: Destroy the old dataset with its zvols and snapshots
   ansible.builtin.command:
     argv:
       - midclt
+      - -t
+      - "{{ truenas_plugin_nas_retire_timeout_s }}"
       - call
       - -j
       - pool.dataset.delete

@@ -19,10 +19,33 @@ and 3.0.0 `Breaks:` 2.4.0. The evidence is in
 
 ## Status and lessons, 2026-12-15
 
-Gates 0 to 3 are done (ledger: `discoveries/lab_expert_council/reports/upgrades.md`,
-proxmox lines of 2026-12-15). 116 wazuh runs on `truenas-plugin` on pve2. The 24 h soak
-runs to 2026-12-16 18:30Z; gate 4 starts only on the operator's GO. Three findings change
-the plan below.
+**The swap is complete (2026-12-15 22:22Z).** Gates 0 to 8 ran the same day by
+user decision (ledger: `discoveries/lab_expert_council/reports/upgrades.md`, proxmox
+lines of 2026-12-15). Every guest disk, template and cloud-init drive is on
+`truenas-plugin`, served by both nodes. `truenas-iscsi`, freenas-proxmox, target
+`proxmox-cluster` and `tank/proxmox_zfs_vms` are gone. What remains:
+- rotate the TrueNAS root password: it sat in `storage.cfg` in plaintext (user action);
+- retarget the boot gate before TrueNAS 27 (gate 8, step 8 below).
+
+How the gates actually ran, where it differs from the plan below:
+- Gate 4: no 24 h soak. A 7 min fio stress (178 GiB) during a PBS backup replaced it.
+- Gate 5: batches ran back to back, in two streams (one per host), at
+  `pve_truenas_plugin_move_bwlimit_kib` 614400. Each guest took about 3 min, a 150G k8s
+  node about 6.
+- `unusedN`: dropped right after the moves, by user decision. When the old plugin
+  frees a volume it can hit "dataset is busy", and its rollback then leaves an
+  orphan extent. A second `qm set --delete` clears the config reference, and the
+  dataset destroy takes the zvol.
+- Gate 6: no rebuild. `qm disk move` of each template's base disk; PVE converts the copy
+  to a base volume. The cloud-init drive was replaced, not moved (see gate 7).
+- Gate 7: no reboots. `qm set <vmid> --ide2 truenas-plugin:cloudinit` on the running
+  guest allocates the new drive, writes the ISO, hot-swaps the QEMU media and then
+  frees the old one. Never `qm disk move` a cloud-init drive here: it frees the old
+  volume first, and a failed free leaves a config that cannot start.
+- Gate 8: the `retire` tag of the swap playbook, both nodes together, after a PBS
+  backup of every moved guest from its new disk. tank free went from 8.98T to 9.65T.
+
+The findings below are kept for the record.
 
 **Nothing new can land on `truenas-iscsi`.** The old plugin cannot create a LUN on
 TrueNAS 25.10. `FreeNAS.pm` (the #313 patch) posts `target`, `lunid` and `extent` to
