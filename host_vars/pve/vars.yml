@@ -17,3 +17,8 @@ pve_vmbr1_addresses:
   - "10.10.12.3/24"
 pve_static_routes:
   - "10.10.11.0/24 via 10.10.10.2 dev vmbr1"
+
+# TrueNAS plugin swap, gate 4 (docs/upgrades/truenas-plugin-swap.md). The hourly
+# run lays down the pinned apt repo, multipath.conf and lvmlocal.conf only; the
+# package is installed by scripts/run-truenas-plugin-swap.sh --tags hosts.
+pve_truenas_plugin_enabled: true
