@@ -1,0 +1,74 @@
+/*
+ * QuasarLab Argo CD UI overrides, served by argocd-server at
+ * ./custom/quasarlab.css (argocd-cm ui.cssurl). Purpose: make sync errors and
+ * application conditions readable.
+ *
+ * Class names were taken from the 3.6.6 UI bundle (main.e903a5ee70528db398d6.js
+ * and vendors.d45d40b3a5fea0f36b7c.js), not guessed. The UI has no
+ * sliding-panel--medium or --large modifier: the default panel (Last Sync
+ * Result, Operation, Conditions) is .sliding-panel__wrapper at 80%, --is-middle
+ * is 600px, and --is-narrow is 400px. After an Argo CD upgrade, check that these
+ * classes still exist in the new bundle.
+ *
+ * The UI injects its own styles after this file loads, so a property that the
+ * UI also sets at the same specificity needs !important here to win.
+ */
+
+/* Default and middle sliding panels: Last Sync Result, Operation details,
+ * Conditions, the Sync panel. --is-narrow (the version popup) is left alone. */
+.sliding-panel:not(.sliding-panel--is-narrow) .sliding-panel__wrapper {
+  width: 90vw !important;
+}
+
+/* Status bar at the top of an app: sync and health messages are clamped to
+ * two lines in a box 250 to 450px wide. */
+.application-status-panel__item-name {
+  max-width: 40vw !important;
+  -webkit-line-clamp: 8 !important;
+  font-size: 15px !important;
+  line-height: 1.35 !important;
+  overflow-wrap: anywhere;
+}
+.application-status-panel__conditions {
+  max-width: 40vw !important;
+}
+
+/* Operation panel: the MESSAGE row, and the per-resource message column of the
+ * sync result table. */
+.application-details .white-box__details-row .columns.small-9,
+.application-details .white-box__details-row .columns.small-9 pre {
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.application-operation-state__message {
+  font-size: 15px !important;
+  line-height: 1.4 !important;
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+/* Conditions panel. */
+.application-conditions,
+.application-conditions__condition .columns {
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Manifest, diff and event pre blocks inside an app: wrap instead of
+ * scrolling sideways. */
+.application-details pre {
+  font-size: 15px;
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+}
+
+/* YAML editor parse errors: fixed 290px wide and 500px high. */
+.yaml-editor__error {
+  width: auto !important;
+  max-height: 60vh !important;
+  font-size: 15px;
+}
