@@ -41,3 +41,10 @@ unattended_upgrades_auto_reboot: false
 sshd_root_key_only: true
 # Root keeps a key on the local disk for when /etc/pve is empty.
 sshd_root_break_glass_keys: true
+
+# TrueNAS plugin swap, gate 4: the truenas-plugin storage serves both nodes.
+# pve2 stays first: the storage play manages the cluster-wide entry from the
+# first node in this list, the one that has had the plugin longest.
+pve_truenas_plugin_storage_nodes:
+  - pve2
+  - pve

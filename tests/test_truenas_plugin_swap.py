@@ -76,12 +76,18 @@ def test_disabled_and_not_installing_by_default():
     assert PVE["pve_truenas_plugin_install"] is False
 
 
-# Gate 1 enables pve2 only; pve follows at gate 4 after the 24 h soak.
-@pytest.mark.parametrize("host, enabled", [("pve", False), ("pve2", True)])
-def test_only_the_staging_host_enables_the_plugin(host: str, enabled: bool):
+# Gate 1 enabled pve2; gate 4 enables pve and widens the storage to both.
+@pytest.mark.parametrize("host", ["pve", "pve2"])
+def test_both_nodes_enable_the_plugin_after_gate_4(host: str):
     host_vars = yaml.safe_load((REPO / "host_vars" / host / "vars.yml").read_text()) or {}
-    assert host_vars.get("pve_truenas_plugin_enabled", False) is enabled
+    assert host_vars.get("pve_truenas_plugin_enabled", False) is True
     assert "pve_truenas_plugin_install" not in host_vars
+    assert "pve_truenas_plugin_storage_nodes" not in host_vars
+
+
+def test_storage_serves_both_nodes_with_pve2_first():
+    group = yaml.safe_load((REPO / "group_vars" / "proxmox" / "vars.yml").read_text())
+    assert group["pve_truenas_plugin_storage_nodes"] == ["pve2", "pve"]
 
 
 def test_hourly_proxmox_run_includes_the_role_but_never_installs():
@@ -201,7 +207,8 @@ def test_target_iqn_is_what_the_nas_role_creates():
     assert PVE["pve_truenas_plugin_target_iqn"] == "iqn.2005-10.org.freenas.ctl:" + NAS["truenas_plugin_nas_target_name"]
 
 
-def test_staging_starts_on_pve2_only():
+def test_role_default_is_still_the_staging_node_only():
+    # The widening lives in group_vars/proxmox, so a new cluster starts narrow.
     assert PVE["pve_truenas_plugin_storage_nodes"] == ["pve2"]
 
 
