@@ -260,12 +260,25 @@
   when: groups['mw_k8s'] | default([]) | length > 0
 
 # The evacuation, for a Proxmox window whose plan moves something. The plan
-# and every refusal came first, in the open play, before any change.
+# and every refusal came first, in the open play, before any change. In every
+# other window mw_evac is the empty plan and these plays end at their first
+# task.
 - name: Make room on the target, then move the control node
   hosts: localhost
   gather_facts: false
   become: false
   tasks:
+    # Ends the play here unless the plan moves the control node or sheds a
+    # guest. It must come first: ansible-core templates delegate_to before it
+    # evaluates when, so in any other window the skipped tasks below still
+    # fail on an empty mw_evac.host or mw_evac.target ("Empty hostname
+    # produced from delegate_to", the standalone window on 2026-12-15).
+    - name: Skip the play when neither the control node moves nor a guest is shed
+      ansible.builtin.meta: end_play
+      when:
+        - maintenance_control_node not in mw_evac_moved | default([])
+        - mw_evac.shed | default([]) | length == 0
+
     - name: Shut down the guests that make room on the target
       ansible.builtin.command: "qm shutdown {{ mw_shed.vmid }} --timeout 300"
       delegate_to: "{{ mw_evac.target }}"
@@ -435,6 +448,17 @@
   gather_facts: false
   become: false
   tasks:
+    # Ends the play here unless the plan moves the control node or sheds a
+    # guest. It must come first: ansible-core templates delegate_to before it
+    # evaluates when, so in any other window the skipped tasks below still
+    # fail on an empty mw_evac.host or mw_evac.target ("Empty hostname
+    # produced from delegate_to", the standalone window on 2026-12-15).
+    - name: Skip the play when neither the control node moved nor a guest was shed
+      ansible.builtin.meta: end_play
+      when:
+        - maintenance_control_node not in mw_evac_moved | default([])
+        - mw_evac.shed | default([]) | length == 0
+
     - name: Move the control node back to its host
       ansible.builtin.import_tasks: tasks/maintenance_migrate.yml
       vars:

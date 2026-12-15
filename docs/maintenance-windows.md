@@ -105,6 +105,12 @@ and brings them back after the host passes its gates. Planned by
 `playbooks/filter_plugins/mw_evacuation.py`, settings `maintenance_evacuate_*` in
 `group_vars/all/maintenance_windows.yml`.
 
+Only a Proxmox window plans anything. In every other window (standalone, k8s, lb, pbs) the
+plan is empty, and the two localhost evacuation plays end at their first task, a `meta:
+end_play`. That task has to come first because ansible-core templates `delegate_to` before
+it evaluates `when`. Without it, a task that `when` skips still fails with "Empty hostname
+produced from delegate_to", which is how the standalone window failed on 2026-12-15.
+
 Order: shut down sheddable guests on the target if memory is short, move command-center1,
 move each control-plane member (`serial: 1`), patch and reboot, then the members back
 (`serial: 1`), command-center1 back, and the shed guests started.
