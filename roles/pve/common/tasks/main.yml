@@ -77,6 +77,43 @@
     state: absent
   when: pve_apt_ceph_repo | length == 0
 
+# Microsoft's repo, same suite as the node's release on both nodes. See
+# pve_apt_microsoft_* in defaults.
+- name: Configure the Microsoft repo
+  when: pve_apt_microsoft_suite | length > 0
+  tags: [pve_apt_microsoft]
+  block:
+    - name: Check that the Microsoft signing key is in place
+      ansible.builtin.stat:
+        path: "{{ pve_apt_microsoft_keyring }}"
+      register: pve_apt_microsoft_key
+
+    - name: Stop when the Microsoft signing key is missing
+      ansible.builtin.assert:
+        that: pve_apt_microsoft_key.stat.exists
+        fail_msg: >-
+          {{ pve_apt_microsoft_keyring }} is missing on {{ inventory_hostname }}, so a Microsoft repo
+          line would fail every apt update. Install the key or set pve_apt_microsoft_suites to {}.
+        quiet: true
+
+    - name: Write the Microsoft repo for this release
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/microsoft.list
+        content: |
+          deb [arch=amd64 signed-by={{ pve_apt_microsoft_keyring }}] {{ _url }} {{ pve_apt_microsoft_suite }} main
+        owner: root
+        group: root
+        mode: '0644'
+      vars:
+        _url: "https://packages.microsoft.com/repos/microsoft-debian-{{ pve_apt_microsoft_suite }}-prod"
+
+- name: Remove the Microsoft repo on a release without a suite for it
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/microsoft.list
+    state: absent
+  when: pve_apt_microsoft_suite | length == 0
+  tags: [pve_apt_microsoft]
+
 # Takes effect at the next boot, which for both nodes is the upgrade reboot.
 - name: Install CPU microcode
   ansible.builtin.apt:

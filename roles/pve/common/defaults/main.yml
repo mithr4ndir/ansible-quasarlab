@@ -7,6 +7,17 @@ pve_apt_debian_components: "main contrib non-free-firmware"
 # Proxmox's Ceph repo for this release, or "" for no Ceph repo at all. Reef has
 # no trixie suite, so a PVE 9 node needs Squid or nothing.
 pve_apt_ceph_repo: "{{ 'ceph-reef' if pve_apt_release == 'bookworm' else 'ceph-squid' }}"
+# Microsoft's repo, for the PowerShell installed on both nodes (pve 7.5.0,
+# pve2 7.7.1). It was added by hand: pve2 had the bullseye suite live, which
+# pve8to9 fails as "mixed old and new package repository suites", and pve had
+# the same line commented out. The suite follows the node's release, from this
+# map; a release with no entry removes the file. trixie has no entry yet: its
+# suite is signed with Microsoft's newer key EE4D7792F748182B, which
+# /usr/share/keyrings/microsoft.gpg (BC52 8686 ... BE12 29CF) does not hold.
+pve_apt_microsoft_suites:
+  bookworm: bookworm
+pve_apt_microsoft_suite: "{{ pve_apt_microsoft_suites[pve_apt_release] | default('') }}"
+pve_apt_microsoft_keyring: /usr/share/keyrings/microsoft.gpg
 # intel-microcode or amd64-microcode, from non-free-firmware. pve8to9 warns
 # when it is missing.
 pve_install_microcode: true
