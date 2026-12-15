@@ -22,7 +22,9 @@
 set -euo pipefail
 
 LOG_PREFIX="[build-cloud-template]"
-STORAGE="${STORAGE:-truenas-iscsi}"
+# truenas-plugin since the plugin swap (2026-12-15): the old freenas-proxmox
+# storage cannot create LUNs on TrueNAS 25.10.
+STORAGE="${STORAGE:-truenas-plugin}"
 CIUSER="${CIUSER:-ladino}"
 DISK_SIZE="${DISK_SIZE:-32G}"
 MEMORY="${MEMORY:-2048}"
