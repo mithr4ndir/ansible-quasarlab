@@ -114,12 +114,14 @@
     - truenas_plugin_nas_initiator_iqns | sort != tnp_initiator.initiators | sort
   changed_when: true
 
+# default(..., true): in check mode the skipped create still registers
+# stdout as "", which a plain default() leaves alone and from_json rejects.
 - name: Record the initiator group id
   ansible.builtin.set_fact:
     tnp_initiator_id: >-
       {{ tnp_initiator.id
          if tnp_initiator | length > 0
-         else ((tnp_initiator_created.stdout | default('{}') | from_json).id | default(0)) }}
+         else ((tnp_initiator_created.stdout | default('{}', true) | from_json).id | default(0)) }}
 
 - name: Read the plugin target
   ansible.builtin.command:

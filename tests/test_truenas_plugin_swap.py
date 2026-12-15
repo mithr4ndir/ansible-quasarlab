@@ -349,6 +349,25 @@ def test_portal_is_picked_by_listen_address():
 
 # --- Host config ---------------------------------------------------------------
 
+# In check mode the create task is skipped by the command module, which still
+# registers stdout as "" (not undefined), so a plain default('{}') never fires
+# and from_json fails. Found by the gate 0 check run on 2026-12-15.
+@pytest.mark.parametrize(
+    "existing, created, expected",
+    [
+        ({"id": 4, "initiators": []}, {"skipped": True}, 4),
+        ({}, {"changed": False, "skipped": True, "stdout": "", "msg": "Command would have run if not in check mode"}, 0),
+        ({}, {"skipped": True}, 0),
+        ({}, {"changed": True, "stdout": '{"id": 7, "initiators": []}'}, 7),
+    ],
+)
+def test_initiator_id_survives_check_mode(existing, created, expected):
+    t = task(NAS_ROLE / "tasks" / "main.yml", "Record the initiator group id")
+    expr = t["ansible.builtin.set_fact"]["tnp_initiator_id"]
+    got = template(expr, {"tnp_initiator": existing, "tnp_initiator_created": created})
+    assert int(got) == expected
+
+
 def render(name: str) -> str:
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(PVE_ROLE / "templates"), undefined=jinja2.StrictUndefined)
     return env.get_template(name).render(**PVE)
