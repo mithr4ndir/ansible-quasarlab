@@ -612,3 +612,35 @@ def test_host_vars_still_win_over_the_imported_defaults(tmp_path: Path):
     host.set_variable("pve_truenas_plugin_storage_nodes", ["pve2", "pve"])
     variables = vm.get_vars(play=plays["storage"], host=host)
     assert variables["pve_truenas_plugin_storage_nodes"] == ["pve2", "pve"]
+
+
+# --- Gate 1 check run, 2026-12-15 -----------------------------------------------
+
+# On a host's first check run the repository is not really added, so apt cannot
+# see the package and the install task failed the run with "No package matching
+# 'truenas-proxmox-plugin' is available". It should report "would install"
+# instead, and only for that reason: a missing package on a host whose repo is
+# already in place, or any failure in a real run, still fails.
+APT_MISSING = {"failed": True, "changed": False,
+               "msg": "No package matching 'truenas-proxmox-plugin' is available"}
+APT_OK_NEW = {"failed": False, "changed": True}
+APT_OK_SAME = {"failed": False, "changed": False}
+
+
+@pytest.mark.parametrize(
+    "check, repo_new, result, failed, changed",
+    [
+        (True, True, APT_MISSING, False, True),     # first check run: would install
+        (True, False, APT_MISSING, True, False),    # repo present, package gone: real problem
+        (False, True, APT_MISSING, True, False),    # real run never hides a failure
+        (False, False, APT_OK_NEW, False, True),    # real install
+        (False, False, APT_OK_SAME, False, False),  # already installed
+        (True, False, APT_OK_NEW, False, True),     # later check run, repo in place
+    ],
+)
+def test_install_reports_would_install_on_a_first_check_run(check, repo_new, result, failed, changed):
+    t = task(PVE_ROLE / "tasks" / "install.yml", "Install the pinned plugin without the postinst daemon restarts")
+    variables = {"ansible_check_mode": check, "pve_truenas_plugin_refresh_cache": repo_new,
+                 "pve_truenas_plugin_installed": result}
+    assert evaluate(t["failed_when"], variables) is failed
+    assert evaluate(t["changed_when"], variables) is changed
