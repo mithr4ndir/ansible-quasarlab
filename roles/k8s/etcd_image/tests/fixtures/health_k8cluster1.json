@@ -1,0 +1,1 @@
+[{"endpoint":"https://192.168.1.91:2379","health":true,"took":"8.831595ms"},{"endpoint":"https://192.168.1.89:2379","health":true,"took":"12.457717ms"},{"endpoint":"https://192.168.1.90:2379","health":true,"took":"17.8528ms"}]

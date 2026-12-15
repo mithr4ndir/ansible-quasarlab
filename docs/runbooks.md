@@ -532,6 +532,47 @@ Note: as of 2026-08-24 no VM on pve2 has a `hostpci` entry, consistent with the
 2026-05-31 move to CPU transcoding. See "GPU Passthrough (pve2)" above, which is
 marked historical for that reason.
 
+### Patching etcd
+
+kubeadm picks the etcd image at each Kubernetes upgrade. Between upgrades,
+`playbooks/k8s_etcd_image.yml` moves the members to the patch pinned in
+`roles/k8s/etcd_image/defaults/main.yml` by editing the image in the static
+pod manifest. It does not set `etcd.local.imageTag` in kubeadm-config, because
+a pinned imageTag stops kubeadm from upgrading etcd at the next minor, and
+kubeadm never downgrades etcd, so a later `kubeadm upgrade node` on the same
+minor leaves the newer patch alone.
+
+Before Kubernetes 1.37 every member must be on 3.6.11 or later: kubeadm
+v1.37.4 moves etcd to 3.7.0-0, and etcd supports a rolling 3.6 to 3.7 upgrade
+only from 3.6.11.
+
+For each member the role checks that all members are healthy, runs
+`etcd-snapshot.service` (the encrypted snapshot, `roles/k8s/etcd_snapshot`)
+and stops unless it succeeded, pulls the new image, copies the manifest to
+`/root/k8s-upgrade-backup/etcd.yaml.<old tag>`, edits the image, and waits up
+to 5 minutes for the member to report the new version and for every member to
+be healthy. It refuses a downgrade and a manifest whose image it does not
+recognise. No drain is needed: the API server keeps serving through the other
+two members.
+
+One member at a time, the etcd leader last, as ladino from
+`/var/lib/ansible-quasarlab/repo` at `origin/main`:
+
+```bash
+# Who leads:
+kubectl -n kube-system exec etcd-k8cluster1 -- etcdctl --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key \
+  endpoint status --cluster -w table
+ansible-playbook playbooks/k8s_etcd_image.yml -i inventory-cache.ini --limit k8cluster1 --check --diff
+ansible-playbook playbooks/k8s_etcd_image.yml -i inventory-cache.ini --limit k8cluster1
+# then the next follower, then the leader; gates (nodes Ready, Argo CD healthy,
+# VIP /readyz) between members.
+```
+
+Rollback of one member: copy the backup over
+`/etc/kubernetes/manifests/etcd.yaml`. Patch releases within 3.6 share the
+storage format.
+
 ### Rebooting the Kubernetes nodes
 
 The nodes never reboot themselves. When `RebootRequired` fires for one, run
