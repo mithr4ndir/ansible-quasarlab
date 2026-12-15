@@ -17,6 +17,44 @@ Why not truenas-proxmox 3.x: every 3.x is REST only, v3.1+ does not load on PVE 
 and 3.0.0 `Breaks:` 2.4.0. The evidence is in
 `discoveries/lab_expert_council/reports/proxmox_plugin_swap_phase1.md`.
 
+## Status and lessons, 2026-12-15
+
+Gates 0 to 3 are done (ledger: `discoveries/lab_expert_council/reports/upgrades.md`,
+proxmox lines of 2026-12-15). 116 wazuh runs on `truenas-plugin` on pve2. The 24 h soak
+runs to 2026-12-16 18:30Z; gate 4 starts only on the operator's GO. Three findings change
+the plan below.
+
+**Nothing new can land on `truenas-iscsi`.** The old plugin cannot create a LUN on
+TrueNAS 25.10. `FreeNAS.pm` (the #313 patch) posts `target`, `lunid` and `extent` to
+`iscsi/targetextent` as JSON strings, and the NAS answers 422 "Input should be a valid
+integer". A `qm clone 9001` on 2026-12-15 failed that way after the zvol and the extent
+were made. So no new disk, clone, restore, template rebuild or Terraform-created VM can
+go to `truenas-iscsi`. Existing disks, snapshots of them and vzdump reads are not
+affected. The old plugin is not patched for this: the swap retires it, and patching it
+would mean redeploying it and restarting every daemon in the middle of the swap.
+Until gate 4 widens the new storage:
+- a new VM on pve2 goes to `truenas-plugin`;
+- a new VM on pve goes to local SSD (`SSD1`, lvmthin, about 935 GB free) and moves at gate 5;
+- a Terraform stack that has to create or re-create a VM sets `storage_pool` to one of
+  those, and `target_node` to match. Eight stacks still name `truenas-iscsi` (wazuh is
+  fixed in terraform-quasarlab #51).
+
+**Discovery records every target, and open-iscsi logs into them at boot.** The plugin's
+first login runs sendtargets discovery. open-iscsi then records a node for every target
+the portal advertises, the old shared `proxmox-cluster` included, with the iscsid.conf
+default `node.startup = automatic`. `open-iscsi.service` runs
+`iscsiadm -m node --loginall=automatic`, so the next host reboot would have logged the
+host kernel into all of the old guest LUNs, outside the LVM filter. pve had such a record
+from 2026-12-14, pve2 got one at gate 2. It also failed `open-iscsi.service` on pve2, and
+with it the 18:15Z hourly run (pve/common starts that unit). #336 makes the iscsid default
+`manual` and sets every record other than the plugin's own target to manual, on every
+PVE host, plugin enabled or not. The plugin sets its own record to automatic on each
+login. Before any host reboot, check: `iscsiadm -m node -T
+iqn.2005-10.org.freenas.ctl:proxmox-cluster | grep node.startup` says `manual`.
+
+**Rollback cannot copy back to `truenas-iscsi`**, for the same reason as above. The
+gate 3, 5 and summary rollbacks below now use local SSD or the kept old zvol.
+
 ## What merging this PR does
 
 Nothing to any host. `pve_truenas_plugin_enabled` is false everywhere, so the hourly
@@ -166,10 +204,30 @@ freenas-proxmox is never touched.
 
 ## Gate 2: throwaway VM on the new storage (pve2)
 
-Create VM 9100 from Terraform, so it is in code. A one-off stack in
-`terraform-quasarlab` with `storage_pool = "truenas-plugin"` and `target_node = "pve2"`,
-cloned from 9001 (full clone, because the template is still on the old storage).
-Prove each of these and write the result in `reports/upgrades.md`:
+Done 2026-12-15. Not from Terraform and not as a clone of 9001, which the runbook first
+said. Both are impossible here:
+- PVE refuses a clone from pve (where the templates live) onto storage that only pve2
+  serves (`storage_check_enabled` on the source node);
+- `import-from` refuses a volume whose owner VM is on another node;
+- the old plugin cannot create the clone's LUNs at all (see Status).
+
+The VMs live for minutes and are destroyed at the end of the gate, like 9101 and 9102.
+Build 9100 on pve2 without touching the old storage for writes:
+
+```
+qm create 9100 --name tnp-test --memory 2048 --cores 2 --ostype l26 \
+  --scsihw virtio-scsi-single --agent enabled=1 --serial0 socket --vga serial0 \
+  --net0 virtio,bridge=vmbr0,link_down=1 --boot order=scsi0 \
+  --scsi0 truenas-plugin:32,discard=on,iothread=1,ssd=1 \
+  --ide2 truenas-plugin:cloudinit --ciuser ladino --ipconfig0 ip=192.0.2.100/24
+SRC=$(pvesm path truenas-iscsi:base-9001-disk-0)      # iscsi:// URL, read only
+DST=$(pvesm path truenas-plugin:<scsi0 volume from qm config 9100>)
+qemu-img convert -p -n -f raw -O raw "$SRC" "$DST"
+```
+
+The NIC stays link-down (no DHCP lease, no LAN traffic). Every test runs through the
+guest agent (`qm guest exec`). Prove each of these and write the result in
+`reports/upgrades.md`:
 
 | Test | Pass when |
 |---|---|
@@ -183,12 +241,15 @@ Prove each of these and write the result in `reports/upgrades.md`:
 
 Live migration needs the storage on both nodes, so it waits for gate 4.
 
-Rollback: `qm destroy` 9100 to 9102 with `--purge`, then remove the Terraform stack.
+Rollback: `qm destroy` 9100 to 9102 with `--purge`. Remove the throwaway PBS backup from
+the PBS side: the PVE token cannot prune, by design.
 
 ## Gate 3: one low-value guest (pve2)
 
 106 palworld, which is stopped. If it has to be a running guest, use 116 wazuh, whose
-outage is visible but not structural.
+outage is visible but not structural. Done 2026-12-15 with 116 (the user wanted a running
+guest): moved online in 10 min, dashboard and all 19 agents up throughout, boot test
+about 90 s.
 
 ```
 scripts/run-truenas-plugin-swap.sh --tags move -e '{"pve_truenas_plugin_move_batch": [106]}' --check
@@ -200,10 +261,24 @@ restart test, under a pve2 silence: restart pvedaemon, pvestatd, pve-ha-lrm and
 pve-ha-crm one at a time, with `ha-manager status` clean before and after. Confirm the
 guest keeps running, keeps its disk, and the storage stays active.
 
-Rollback: `qm disk move 106 scsi0 truenas-iscsi --delete 1` copies it back and
-deletes the new zvol. The original old zvol stays as `unused0` and goes in gate 8.
+Rollback, either of:
+- online, to pve2's local SSD (`ssd_1` and `ssd_2` are lvmthin with about 950 GB free
+  each): `qm disk move <vmid> scsi0 ssd_1 --delete 1`. It moves to `truenas-plugin`
+  again later with the move play.
+- offline, back to the old zvol the move kept as `unusedN`: stop the guest, then
+  `qm set <vmid> --scsi0 truenas-iscsi:vm-<vmid>-disk-<n>,<the old options>`. Writes
+  since the move are lost, so use it only for a move that failed.
+
+Not `qm disk move ... truenas-iscsi`: the old plugin cannot create the LUN.
 
 ## Gate 4: 24 h soak, then widen
+
+**Changed 2026-12-15 by user decision: no 24 h soak.** It is replaced by a 5 to 10
+minute I/O stress on `truenas-plugin`: fio in a throwaway VM, with mixed random
+read/write, fsync-heavy and sequential phases, a few GiB in total, while a PBS backup of
+116 runs at the same time. Pass: 0 I/O errors in the guest's `dmesg` and in the hosts'
+kernel log, no iscsid or multipathd events, p99 latency reported and sane, and the
+storage stays active. The bullet below is kept for the record.
 
 - Leave it 24 h. Every hourly `ansible-proxmox` run must show `changed=0` for
   `pve/truenas_plugin` on pve2 (ARA). The install-version assert must hold, and so must
@@ -214,9 +289,12 @@ deletes the new zvol. The original old zvol stays as `unused0` and goes in gate 
      `pve_truenas_plugin_storage_nodes` to `[pve, pve2]`.
   2. Then run `--tags hosts,storage --limit pve` under the same checks.
   3. Then `--tags storage` reconciles `nodes`.
-- Live migration test: VM 9100 pve2 to pve and back, with `qm migrate --online`. pve is
-  Intel and pve2 AMD, so 9100 uses `cpu: x86-64-v2-AES`. HA test: add 9100 to HA,
-  `ha-manager migrate` it, then remove it.
+- Before widening, check on pve: `iscsid.conf` and every non-plugin node record say
+  `node.startup = manual` (#336, applied by the hourly run).
+- Live migration test: a throwaway VM built on pve2 the gate 2 way (9100 was destroyed
+  after gate 2), pve2 to pve and back, with `qm migrate --online`. pve is Intel and pve2
+  AMD, so it uses `cpu: x86-64-v2-AES`. HA test: add it to HA, `ha-manager migrate` it,
+  then remove it and destroy it.
 
 Rollback: revert the PR, and gate 1's rollback on pve.
 
@@ -232,6 +310,11 @@ breaks a rule:
 
 Before each batch, check its PBS backups. After each batch, verify every guest in it:
 it boots, or stays running with its agent answering, and its service checks are green.
+Also check the guest's `dmesg` for I/O errors.
+
+Rollback for a batch: per guest, as in gate 3, to local SSD on its node (`ssd_1`/`ssd_2`
+on pve2, `SSD1` on pve) or back to the kept `unusedN` old zvol. Never to `truenas-iscsi`.
+116 wazuh moved at gate 3, so batch 5c is 118 and 119.
 
 | Batch | Guests | Notes |
 |---|---|---|
@@ -325,9 +408,11 @@ In this order, each step by PR or wrapper run:
 ## Rollback summary
 
 Until gate 8 step 5, freenas-proxmox 2.4.0 and `truenas-iscsi` are untouched and keep
-serving every disk not yet moved. A moved disk goes back with
-`qm disk move <vmid> <disk> truenas-iscsi`. The old zvol stays as `unusedN` until gate
-8, so a failed move can also be undone by pointing the config back at it. Removing the
+serving every disk not yet moved. They cannot take a disk back: the old plugin cannot
+create LUNs on TrueNAS 25.10 (see Status). A moved disk goes back online to local SSD
+on its node (`qm disk move <vmid> <disk> ssd_1 --delete 1` on pve2, `SSD1` on pve). Or,
+for a failed move, point the stopped guest's config at the old zvol, kept as `unusedN`
+until gate 8. Removing the
 new storage entry and purging the plugin returns a node to today's state. Gate 8 step 5
 is the one-way door: after it, going back means reinstalling 2.4.0 through the role and
 moving every disk back.
@@ -349,5 +434,9 @@ moving every disk back.
 - **Kernel iSCSI is new on these hosts.** Watch `journalctl -k` for iSCSI errors during
   the soak. #223 (the `GET_LBA_STATUS` flood) came from QEMU's userspace client, so it
   may change.
-- **The 1Password write is unproven.** The `op item create` from a JSON template on
-  stdin has not been run here; gate 0's SHA-256 read-back is what proves it.
+- **The 1Password write is proven.** Gate 0 created the item from a JSON template on
+  stdin with the write token, and the SHA-256 read-back matched (2026-12-15).
+- **Check-mode gaps found at the gates, all fixed:** #328 (initiator id from a skipped
+  create), #334 and #335 (apt install and dpkg hold of a package the check run cannot
+  see yet), #332 (role defaults in the storage and move plays, `no_log` on the storage
+  reads, which also carried the old entry's root password).
