@@ -75,3 +75,69 @@
   when:
     - inventory_hostname == 'pve'
     - "'vm:115' not in ha_status.stdout"
+
+# PVE 9 only (the group check above said "migrated to rules"): keep the
+# node-affinity rule that replaced group gpu-vms. Terraform cannot: the Telmate
+# provider has no rule resource (terraform-quasarlab drops hagroup for this).
+# Compared as sets, priorities ignored, so the CRM's own order is not drift.
+- name: Read the HA rules
+  ansible.builtin.command:
+    cmd: ha-manager rules config --output-format json
+  register: ha_rules
+  changed_when: false
+  check_mode: false
+  when:
+    - inventory_hostname == 'pve'
+    - "'migrated to rules' in ha_groups.stderr"
+
+- name: Decide what the GPU node-affinity rule needs
+  ansible.builtin.set_fact:
+    ha_gpu_rule_action: >-
+      {%- set rules = ha_rules.stdout | from_json -%}
+      {%- set found = rules | selectattr('rule', 'equalto', ha_gpu_rule_name) | list -%}
+      {%- if not found -%}add
+      {%- else -%}
+      {%- set r = found | first -%}
+      {%- set nodes = (r.nodes | default('')).split(',') | map('regex_replace', ':.*$', '') | sort | list -%}
+      {%- set res = (r.resources | default('')).split(',') | sort | list -%}
+      {%- if r.type | default('') != 'node-affinity' -%}wrong-type
+      {%- elif nodes != (ha_gpu_rule_nodes | sort | list)
+            or res != (ha_gpu_rule_resources | sort | list)
+            or (r.enabled | default(1) | int) != 1
+            or r.affinity | default('positive') != 'positive' -%}set
+      {%- else -%}ok
+      {%- endif -%}
+      {%- endif -%}
+  when: ha_rules is not skipped
+
+# A rule of another type under this name is not ours to rewrite.
+- name: Refuse a rule of another type under the GPU rule's name
+  ansible.builtin.fail:
+    msg: >-
+      HA rule {{ ha_gpu_rule_name }} exists but is not a node-affinity rule.
+      Look at `ha-manager rules config` by hand. Nothing was changed.
+  when:
+    - ha_rules is not skipped
+    - ha_gpu_rule_action == 'wrong-type'
+
+- name: Create the GPU node-affinity rule
+  ansible.builtin.command:
+    cmd: >-
+      ha-manager rules add node-affinity {{ ha_gpu_rule_name }}
+      --resources {{ ha_gpu_rule_resources | join(',') }}
+      --nodes {{ ha_gpu_rule_nodes | join(',') }}
+      --comment "Managed by ansible-quasarlab roles/pve/ha."
+  when:
+    - ha_rules is not skipped
+    - ha_gpu_rule_action == 'add'
+
+- name: Bring the GPU node-affinity rule back to its declared state
+  ansible.builtin.command:
+    cmd: >-
+      ha-manager rules set node-affinity {{ ha_gpu_rule_name }}
+      --resources {{ ha_gpu_rule_resources | join(',') }}
+      --nodes {{ ha_gpu_rule_nodes | join(',') }}
+      --affinity positive --disable 0
+  when:
+    - ha_rules is not skipped
+    - ha_gpu_rule_action == 'set'
