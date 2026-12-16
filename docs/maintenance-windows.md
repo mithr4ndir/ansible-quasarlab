@@ -200,10 +200,12 @@ Checked read-only on 2026-12-13:
   from a laptop, before the window. It is down a few minutes each way.
   With command-center1 out of the way, pve2's plan is: k8cluster3 offline to pve (its etcd disk
   ssd_2 to SSD1), and back after.
-- **k8s window stops at the placement check** in `k8s_rolling_reboot.yml`, for the same
-  reason. Rebooting the guests one at a time is still safe, so the operator can run it by
-  hand with `-e k8s_rolling_reboot_ack_shared_host=pve2`, as #266 designed. The timer does
-  not pass that flag.
+- **k8s window stopped at the placement check** in `k8s_rolling_reboot.yml`, for the same
+  reason, and failed that way on 2026-12-16. Rebooting the guests one at a time is still
+  safe, so the window now imports the playbook with `k8s_rolling_reboot_guests_only: true`
+  and the check passes there. A hand run of `k8s_rolling_reboot.yml` still stops until the
+  operator passes `-e k8s_rolling_reboot_ack_shared_host=pve2`, as #266 designed. Proxmox
+  host windows never import it and refuse a shared host on their own.
 - No host has `/var/run/reboot-required` right now (k8s nodes, LBs, PBS), and both Proxmox
   hosts run their newest kernel, so the first run should patch and reboot nothing.
 

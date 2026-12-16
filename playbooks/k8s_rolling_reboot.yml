@@ -41,6 +41,13 @@
 # control-plane node. Rebooting the guests one at a time is still safe in that
 # state, so the operator can name the host to go on. Any other shared host
 # still fails.
+#
+# The scheduled k8s maintenance window imports this playbook with
+# k8s_rolling_reboot_guests_only: true. It reboots only guests, and with three
+# nodes on two Proxmox hosts one host always runs two, so the check could never
+# pass there. The window still shows the placement. Proxmox host windows never
+# import this playbook: maintenance-window.yml refuses a host that runs two
+# members of one cluster on its own.
 
 - name: Reboot Kubernetes nodes one at a time
   hosts: k8s
@@ -51,6 +58,9 @@
   vars:
     k8s_rolling_reboot_force: false
     k8s_rolling_reboot_ack_shared_host: ""
+    # Set by maintenance-window.yml for the k8s window only: no Proxmox host
+    # reboots in this run, so a shared host is not a reason to stop.
+    k8s_rolling_reboot_guests_only: false
     # Seconds between uncordoning one node and gating the next.
     k8s_rolling_reboot_settle_seconds: 120
     k8s_rolling_reboot_drain_timeout_seconds: 600
@@ -109,7 +119,9 @@
 
     - name: Check that no Proxmox host runs more than one control-plane node
       ansible.builtin.assert:
-        that: k8s_shared_hosts | difference([k8s_rolling_reboot_ack_shared_host]) | length == 0
+        that: >-
+          k8s_rolling_reboot_guests_only | bool
+          or k8s_shared_hosts | difference([k8s_rolling_reboot_ack_shared_host]) | length == 0
         fail_msg: >-
           Rebooting {{ k8s_shared_hosts | join(' or ') }} would stop more than one control-plane node.
           Placement: {{ k8s_placement }}. Do not reboot that Proxmox host without moving a node off it first.
