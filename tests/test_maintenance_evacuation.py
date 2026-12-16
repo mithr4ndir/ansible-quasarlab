@@ -70,6 +70,12 @@ def plan(host: str, fixture: dict | None = None, **overrides) -> dict:
         fixture["ha_resources"])
 
 
+# The planner can still model a live cross-vendor move, which these tests use to
+# exercise its memory, storage and delegation logic. The shipped settings
+# forbid it (test_no_cpu_type_may_move_live_across_vendors): it is never safe.
+HYPOTHETICAL_CROSS_VENDOR = {"cross_vendor_live": True, "cross_vendor_cpu_types": ["x86-64-v3"]}
+
+
 def with_cpu(vmid: int, cpu: str) -> dict:
     fixture = copy.deepcopy(FIXTURE)
     fixture["configs"][str(vmid)]["cpu"] = cpu
@@ -132,7 +138,7 @@ def test_pve2_without_the_control_node_moves_k8cluster3_offline_with_its_etcd_di
 
 
 def test_pve2_once_the_control_node_is_portable_and_opted_in():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True)
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR)
     assert result["refuse"] == ""
     assert [(m["name"], m["mode"], m["targetstorage"], m["return_targetstorage"]) for m in result["moves"]] == [
         ("k8cluster3", "offline", "ssd_2:SSD1", "SSD1:ssd_2"),
@@ -149,7 +155,7 @@ def test_pve2_once_the_control_node_is_portable_and_opted_in():
 
 
 def test_a_portable_type_alone_is_not_enough_without_the_opt_in():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"))
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_cpu_types=["x86-64-v3"])
     assert "cross_vendor_live is false" in result["refuse"]
     assert "not in cross_vendor_cpu_types" not in result["refuse"]
 
@@ -165,7 +171,7 @@ def test_same_vendor_hosts_move_live():
 # --- memory ---------------------------------------------------------------------
 
 def test_no_sheddable_guest_means_refuse_with_the_numbers():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True, sheddable=[])
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR, sheddable=[])
     assert result["moves"] == [] and result["shed"] == []
     assert result["refuse"] == (
         "pve has 35.9 GiB free, the guests leaving pve2 need 32.0 GiB and 8 GiB must stay free. "
@@ -173,7 +179,7 @@ def test_no_sheddable_guest_means_refuse_with_the_numbers():
 
 
 def test_only_as_many_guests_are_shed_as_needed():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True,
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR,
                   sheddable=["llm1", "jellyfin"])
     assert [s["name"] for s in result["shed"]] == ["llm1"]
 
@@ -182,7 +188,7 @@ def test_shedding_that_still_falls_short_refuses():
     fixture = with_cpu(105, "x86-64-v3")
     llm = next(r for r in fixture["resources"] if r.get("name") == "llm1")
     llm["mem"] = 2 * 1024 ** 3
-    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    result = plan("pve2", fixture=fixture, **HYPOTHETICAL_CROSS_VENDOR)
     assert result["moves"] == [] and result["shed"] == []
     assert "Shutting down llm1 gives back 2.0 GiB, which is not enough" in result["refuse"]
 
@@ -190,7 +196,7 @@ def test_shedding_that_still_falls_short_refuses():
 def test_enough_memory_sheds_nothing():
     fixture = with_cpu(105, "x86-64-v3")
     node(fixture, "pve")["mem"] = 40 * 1024 ** 3
-    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    result = plan("pve2", fixture=fixture, **HYPOTHETICAL_CROSS_VENDOR)
     assert result["refuse"] == "" and result["shed"] == []
 
 
@@ -205,7 +211,7 @@ def test_too_little_room_on_the_target_storage_refuses_before_shedding():
     fixture = with_cpu(105, "x86-64-v3")
     row = storage_row(fixture, "pve", "SSD2")
     row["disk"] = row["maxdisk"] - 100 * 1024 ** 3
-    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    result = plan("pve2", fixture=fixture, **HYPOTHETICAL_CROSS_VENDOR)
     assert result["refuse"] == ("SSD2 on pve has 100.0 GiB free and the disks moving onto it are 250.0 GiB. "
                                 "Nothing was changed.")
     assert result["moves"] == [] and result["shed"] == []
@@ -273,6 +279,22 @@ def test_the_shipped_settings_are_the_ones_these_tests_assume():
     assert SETTINGS["soak_seconds"] == 300
     assert SETTINGS["bwlimit_kib"] == 512000
     assert "host" not in SETTINGS["cross_vendor_cpu_types"]
+
+
+def test_no_cpu_type_may_move_live_across_vendors():
+    # 2026-12-16: every guest on x86-64-v3, five of six moved live from pve2
+    # (AMD) to pve (Intel) panicked within 1 to 3 minutes (kvm_kick_cpu, the
+    # boot-time VMMCALL/VMCALL patch). A common cpu model makes the migration
+    # start, not survive, in both directions. Turning either setting back on
+    # brings that back.
+    assert SETTINGS["cross_vendor_cpu_types"] == []
+    assert SETTINGS["cross_vendor_live"] is False
+
+
+def test_with_the_shipped_settings_a_cross_vendor_move_is_never_live():
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"))
+    assert result["moves"] == [] or all(m["mode"] != "live" for m in result["moves"])
+    assert "offline by hand" in result["refuse"]
 
 
 # --- the playbook ---------------------------------------------------------------
@@ -611,7 +633,7 @@ def test_without_a_plan_the_play_ends_before_any_delegated_task(name):
 def test_with_the_control_node_moving_every_delegate_to_has_a_host():
     # The other side: when the play does not end, the plan always names both
     # hosts, so delegate_to is never empty on a real move.
-    moving = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True)
+    moving = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR)
     assert moving["refuse"] == "" and moving["host"] == "pve2" and moving["target"] == "pve"
     for name in EVAC_PLAYS:
         play = next(p for p in PLAYBOOK if p.get("name") == name)

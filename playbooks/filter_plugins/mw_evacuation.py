@@ -198,8 +198,8 @@ def mw_evacuation_plan(resources, configs, node_models, host, evacuation, cluste
                 f"cpu type is {cpu} and the hosts are {node_models.get(host, '?')} and "
                 f"{node_models.get(target, '?')}. Live migration across CPU vendors is not safe with that type"
                 f"{'' if cpu in portable else ' (not in cross_vendor_cpu_types)'}"
-                f"{'' if cross_ok else ' and cross_vendor_live is false'}. Move it to {target} by hand before "
-                f"the window, or give it a portable cpu type and opt in. Nothing was changed.")
+                f"{'' if cross_ok else ' and cross_vendor_live is false'}. Shut it down and move it to {target} "
+                f"offline by hand before the window, from a laptop. Nothing was changed.")
             break
         plan["moves"].append({
             "name": name, "vmid": int(vm["vmid"]), "cluster": cluster, "mode": mode, "why": why,

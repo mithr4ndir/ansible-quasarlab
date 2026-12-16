@@ -53,15 +53,17 @@ maintenance_clusters:
 # and return plays of maintenance-window.yml with
 # playbooks/tasks/maintenance_migrate.yml and maintenance_move_k8s.yml.
 #
-# pve is an Intel Xeon E5-2678 v3 and pve2 an AMD Ryzen 9 5950X, and these VMs
-# use cpu type host. Proxmox: "Live migrations between Intel and AMD host CPUs
-# have no guarantee to work", and a guest whose CPU flags vanish is stopped by
-# QEMU. So across the two hosts a control-plane member moves OFFLINE (shut
-# down, migrate, start, gate, soak: one etcd member down for a few minutes, the
-# same as a rolling reboot), and the control node, which cannot shut itself
-# down mid-run, makes the window refuse until it has a portable cpu type and
-# maintenance_evacuate_cross_vendor_live is turned on after a canary test.
-# See docs/maintenance-windows.md.
+# pve is an Intel Xeon E5-2678 v3 and pve2 an AMD Ryzen 9 5950X. Live
+# migration between them is never safe, whatever the cpu type: on 2026-12-16
+# every guest is on x86-64-v3, and five of six guests moved live from pve2 to
+# pve kernel-panicked within 1 to 3 minutes (RIP kvm_kick_cpu). A guest patches
+# its KVM hypercalls at boot to VMMCALL (AMD) or VMCALL (Intel); on the other
+# vendor KVM has to rewrite that instruction in read-only kernel text, which
+# faults. Both directions. So across the two hosts a control-plane member moves
+# OFFLINE (shut down, migrate, start, gate, soak: one etcd member down for a
+# few minutes, the same as a rolling reboot), and the control node, which
+# cannot shut itself down mid-run, makes the window refuse: move it offline by
+# hand from a laptop first. See docs/maintenance-windows.md.
 maintenance_evacuate_enabled: true
 # Of each cluster on the host, the first member in maintenance_clusters order
 # stays and goes down with the host; the rest move.
@@ -76,9 +78,11 @@ maintenance_evacuate_sheddable: [llm1]
 # After each control-plane move the Kubernetes API must answer through the VIP
 # every 10 seconds for this long, without a miss.
 maintenance_evacuate_soak_seconds: 300
-# Only these cpu types may move live between hosts of different vendors, and
-# only once cross_vendor_live is true.
-maintenance_evacuate_cross_vendor_cpu_types: [x86-64-v2-AES, x86-64-v3]
+# No cpu type is safe to move live between hosts of different vendors (see
+# above), so the list is empty and the switch stays off. Do not turn it on:
+# x86-64-v3 makes the migration START, and the guest dies minutes later.
+# tests/test_maintenance_evacuation.py guards both.
+maintenance_evacuate_cross_vendor_cpu_types: []
 maintenance_evacuate_cross_vendor_live: false
 # Disks on these storages are reachable from both hosts and do not move.
 # truenas-plugin serves both nodes since the plugin swap gate 4 (2026-12-15).

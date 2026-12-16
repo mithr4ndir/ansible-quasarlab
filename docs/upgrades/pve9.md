@@ -17,9 +17,46 @@ on the same day.
 
 ## 0. Decisions, in one place
 
+### 0.0 Never live-migrate between pve and pve2 (2026-12-16)
+
+**x86-64-v3 makes a live migration between the two vendors start, not survive.**
+On 2026-12-16, in the pve2 window, every guest ran `cpu: x86-64-v3` (user decision
+the same day, terraform-quasarlab #59, ansible-quasarlab #364). Six guests moved live
+from pve2 (AMD) to pve (Intel). Each migration task finished cleanly, with about 50 ms
+of downtime.
+
+- Five of them then hung or kernel-panicked within 1 to 3 minutes: command-center1,
+  authentik, wazuh, jellyfin and k8cluster3. The panic was `RIP kvm_kick_cpu+0x61`,
+  "Fatal exception in interrupt".
+- The sixth, an authentik round trip earlier that day, survived by luck.
+- pve also logged a TSC frequency mismatch: VM 3393624 kHz against host 2494223 kHz,
+  with no TSC scaling.
+
+Cause (operator RCA):
+- A guest patches every KVM hypercall at boot to VMMCALL (AMD) or VMCALL (Intel).
+- On the other vendor, KVM has to rewrite that instruction in read-only kernel text,
+  which faults.
+- `kvm_kick_cpu`, the PV spinlock kick enabled by PVE's default `+kvm_pv_unhalt`, is
+  the hypercall in use. It fails in both directions.
+
+Rules from now on, both windows and any other move:
+- **Offline only**: `qm shutdown`, `qm migrate` (disks on `truenas-plugin` are shared,
+  so it moves only the config), `qm start` on the other host.
+- **HA guests** (jellyfin): `ha-manager crm-command relocate vm:<id> <node>`, which
+  stops and starts. Never HA node maintenance mode, which live-migrates.
+- **Live plus an immediate reboot is not acceptable**: the panic can come first.
+- A green migration task and a ping test prove nothing; the guest died minutes later.
+- The way back for a hung guest is `qm reset`. `qm reboot` and `qm shutdown` time out
+  because the guest agent is dead.
+
+`maintenance_evacuate_cross_vendor_cpu_types` is empty and `_live` is false, and a
+test guards both (`tests/test_maintenance_evacuation.py`). Decision 0.1 (1)(a), 4.2
+and the live moves in 7.2 below are superseded by this section.
+
 ### 0.1 Open, for the user (2026-12-15)
 
-1. **command-center1 (VM 105) across CPU vendors.** tf #47 is merged
+1. **command-center1 (VM 105) across CPU vendors.** SUPERSEDED by 0.0: there is no live
+   option, only (b) or (c). Original text: tf #47 is merged
    (2026-12-14) but not applied: `qm config 105` still says `cpu: host` with
    nothing pending. pve2 is AMD and pve is Intel, so with `host` it cannot move
    live. Pick one:
@@ -47,7 +84,7 @@ on the same day.
 | NFS bridge (the 12-13 plan)? | Superseded. It removes the plugin but leaves every VM running from the NAS. | 3.2 |
 | Storage route | **Done another way, 2026-12-15**: every guest disk is on `truenas-plugin` (official TrueNAS plugin, served by both nodes); freenas-proxmox, `truenas-iscsi` and the old dataset are gone (`truenas-plugin-swap.md`). Section 3 is history. | 3 |
 | Host order | **pve first**, then pve2 at least a day later. Not pve2 first: see 4. | 4 |
-| command-center1 | Apply tf #47, cold boot, canary cross-vendor live migration, then set `maintenance_evacuate_cross_vendor_live: true`. All before the pve2 window. | 4.2 |
+| command-center1 | No live move across vendors, whatever the cpu type (0.0). Shut it down and move it offline by hand from a laptop, or leave it down for the window. | 0.0 |
 
 ## 1. pve8to9 --full, 2026-12-14 (read only)
 
@@ -300,6 +337,11 @@ the canary passed. Even then, pve first is no worse.
 
 ### 4.2 Before window 2 (pve2): command-center1 must be live-movable
 
+**SUPERSEDED 2026-12-16 by 0.0.** Steps 1 and 2 were done (every guest is on
+x86-64-v3). The canary of step 3 "passed" for authentik and then failed for five
+guests: never set `maintenance_evacuate_cross_vendor_live: true` (step 4).
+Original text:
+
 1. OPERATOR: `terraform apply` in `proxmox/command-center` (tf #47). The plan is
    1 in-place change: `cpu type "host" -> "x86-64-v3"` plus the desc/description
    rename. With `automatic_reboot = false` the provider does not reboot, and PVE
@@ -543,9 +585,12 @@ Rewritten 2026-12-15 after the plugin swap, from live state. Decisions 0.1 apply
 | 120 | pbs2 | `ssd_1` 32G + `nvme_1tb` 600G | stays and goes down; pbs1 keeps backing up |
 | 106 | palworld | `truenas-plugin` | already stopped |
 
-Every guest uses `cpu: host` (106 excepted). AMD to Intel is not live-movable,
-so each move here is **offline**: shut down, `qm migrate`, start. With the disk
-shared, the migrate moves only the config.
+Every move here is **offline** (0.0): shut down, `qm migrate`, start. That holds
+for every cpu type, x86-64-v3 included. Park local disks on `truenas-plugin` first
+with an online `qm disk move <id> <disk> truenas-plugin --delete 1 --bwlimit 204800`
+on pve2. The migrate then moves only the config, and pve's local SSDs see no
+writes. Never target pve's SSD1: k8cluster1's etcd disk is on it, and the zero-fill
+of a migration target stalled k8cluster1 for 16 minutes on 2026-12-16.
 
 **Memory on pve:** 76 GiB available. The moves need 105 16 + 111 16 + 115 12 +
 118 4 = 48 GiB, and wazuh adds 16. With the 8 GiB reserve that is 56, or 72 with
@@ -580,12 +625,13 @@ or shut down llm1 (48 GiB, sheddable).
      `qm shutdown 111 && qm migrate 111 pve --with-local-disks --targetstorage SSD1 --bwlimit 512000 && qm start 111`
      (run on pve2). Then uncordon, SQLite start, 5 minutes of `/readyz` through the VIP,
      and `etcdctl endpoint health` 3 of 3 before going on.
-   - jellyfin: `ha-manager relocate vm:115 pve`.
+   - jellyfin: `ha-manager crm-command relocate vm:115 pve` (stop, move, start; never
+     node maintenance mode, which live-migrates).
    - authentik and, if memory allows, wazuh:
      `qm shutdown <id> && qm migrate <id> pve && ssh pve qm start <id>`.
-   - command-center1 per decision 0.1 (1). For (a):
-     `qm migrate 105 pve --online --with-local-disks --targetstorage SSD2 --bwlimit 512000`,
-     run from a laptop.
+   - command-center1: from a laptop, since the session runs on it,
+     `qm shutdown 105 && qm migrate 105 pve && ssh pve qm start 105`, with its disk
+     parked on `truenas-plugin` first. Never live (0.0).
 2. Cordon, SQLite stop, drain k8cluster2. Shut down 109, 113 and 120.
 3. Rollback points, then the fixes on PVE 8:
    ```
@@ -601,9 +647,11 @@ or shut down llm1 (48 GiB, sheddable).
    (16 GiB free in VG `pve`). Then 7.1 step 3 (sources, `apt dist-upgrade`).
    Reboot. Section 8 on pve2.
 5. Start 120, 113 and 109; uncordon k8cluster2, SQLite start, etcd 3 of 3.
-6. Moves back: optional. A guest that ran on an upgraded pve comes back to pve2
-   only with the same offline commands (target pve2, storages `ssd_2` and
-   `nvme_1tb`). Record any placement that stays changed in terraform-quasarlab by PR,
+6. Moves back, offline only (0.0): `qm shutdown`, `qm migrate <id> pve2`,
+   `qm start` on pve2. For jellyfin, `ha-manager crm-command relocate vm:115 pve2`.
+   With the disks parked on `truenas-plugin`, this moves only the config. Moving
+   the disks back to `ssd_2` and `nvme_1tb` is a later, separate online
+   `qm disk move` on pve2. Record any placement that stays changed in terraform-quasarlab by PR,
    so no apply moves it.
 
 **Rollback**
@@ -621,7 +669,8 @@ or shut down llm1 (48 GiB, sheddable).
 - Guest disks are on `truenas-plugin` or on pve2's local SSDs, never on the root
   disk, so a root rollback does not touch them. Anything lost restores from PBS
   (pbs1 on pve; pbs2 holds the replicated copies).
-- PVE 9 to 8 live migration is not supported; guests move back cold.
+- No live migration between pve and pve2 at all (0.0), and PVE 9 to 8 is not
+  supported either: guests move back cold.
 
 ## 8. Verification, each host
 
@@ -692,7 +741,7 @@ known desc/description rename, and no disk changes (`scripts/check-plan.py`).
 
 ## 10. Follow-up PRs
 
-- `maintenance_evacuate_cross_vendor_live: true`, after the 4.2 canary.
+- ~~`maintenance_evacuate_cross_vendor_live: true`, after the 4.2 canary.~~ Never (0.0).
 - Done 2026-12-15: `pve_freenas_v2_plugin: false` (#349), freenas-proxmox purged (gate 8), the boot gate probes the WebSocket API and the iSCSI portal instead of REST (#355).
 - Optional: a `maintenance-window.yml` mode that stops after the evacuation and
   waits for the operator to signal the host is back. It would let both windows
