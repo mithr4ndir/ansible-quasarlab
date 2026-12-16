@@ -44,7 +44,7 @@
   when: (vm_baseline_sysctl | combine(vm_baseline_sysctl_host)).get('net.ipv4.tcp_congestion_control') == 'bbr'
 
 - name: Load tcp_bbr now where a host selects BBR
-  ansible.builtin.modprobe:
+  community.general.modprobe:
     name: tcp_bbr
     state: present
   when: (vm_baseline_sysctl | combine(vm_baseline_sysctl_host)).get('net.ipv4.tcp_congestion_control') == 'bbr'
