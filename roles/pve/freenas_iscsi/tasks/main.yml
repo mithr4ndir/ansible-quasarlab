@@ -51,9 +51,35 @@
   tags:
     - wait_truenas
 
-- name: Reload systemd so the new drop-in is picked up
+# The same gate for the boot-time iSCSI login: without it open-iscsi.service
+# fails on PVE 9 when the storage bridge is not forwarding yet (see the
+# template).
+- name: Ensure open-iscsi drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/open-iscsi.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - wait_truenas
+
+- name: Deploy open-iscsi wait-for-TrueNAS drop-in
+  ansible.builtin.template:
+    src: open-iscsi-wait-truenas.conf.j2
+    dest: /etc/systemd/system/open-iscsi.service.d/wait-truenas-api.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: open_iscsi_dropin
+  tags:
+    - wait_truenas
+
+# Reload only. The drop-in matters at the next boot; restarting open-iscsi
+# now would run its ExecStop and log the host out of every iSCSI session.
+- name: Reload systemd so the new drop-ins are picked up
   ansible.builtin.systemd:
     daemon_reload: true
-  when: pve_guests_dropin.changed
+  when: pve_guests_dropin.changed or open_iscsi_dropin.changed
   tags:
     - wait_truenas

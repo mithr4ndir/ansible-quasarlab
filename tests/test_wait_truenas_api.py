@@ -107,3 +107,47 @@ def test_the_drop_in_passes_the_websocket_url_and_the_portal():
     assert defaults["freenas_api_wait_ws_url"] == "https://10.10.12.2/api/current"
     assert defaults["freenas_api_wait_iscsi_portal"] == "10.10.12.2:3260"
     assert "api/v2.0" not in yaml.safe_dump(defaults)
+
+
+def _render(name):
+    import jinja2
+    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    tmpl = env.from_string((ROLE / "templates" / name).read_text())
+    return tmpl.render(ansible_managed="Ansible managed", **defaults), defaults
+
+
+def test_open_iscsi_waits_for_the_portal_before_the_boot_login():
+    text, defaults = _render("open-iscsi-wait-truenas.conf.j2")
+    lines = text.splitlines()
+    assert "[Service]" in lines
+    assert "ExecStartPre=/usr/local/sbin/wait-truenas-api.sh" in lines
+    assert "Environment=TRUENAS_ISCSI_PORTAL=10.10.12.2:3260" in lines
+    assert "Environment=TRUENAS_WS_URL=https://10.10.12.2/api/current" in lines
+    # Must not replace the unit's own ExecStart lines (an empty ExecStart= would).
+    assert not any(line.startswith("ExecStart=") for line in lines)
+
+
+def test_open_iscsi_wait_is_bounded_and_outlasts_the_probe():
+    text, defaults = _render("open-iscsi-wait-truenas.conf.j2")
+    limit = [line for line in text.splitlines() if line.startswith("TimeoutStartSec=")]
+    assert limit, "a oneshot has no start timeout by default; set one"
+    secs = int(limit[0].split("=", 1)[1])
+    assert secs > int(defaults["freenas_api_wait_timeout_secs"])
+    assert secs <= int(defaults["freenas_api_wait_timeout_secs"]) + 120
+
+
+def test_the_role_installs_the_open_iscsi_drop_in_and_only_reloads():
+    tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+    by_name = {t.get("name"): t for t in tasks}
+    deploy = by_name["Deploy open-iscsi wait-for-TrueNAS drop-in"]["ansible.builtin.template"]
+    assert deploy["dest"] == "/etc/systemd/system/open-iscsi.service.d/wait-truenas-api.conf"
+    assert deploy["src"] == "open-iscsi-wait-truenas.conf.j2"
+    reload = by_name["Reload systemd so the new drop-ins are picked up"]
+    assert reload["ansible.builtin.systemd"] == {"daemon_reload": True}
+    assert "open_iscsi_dropin.changed" in reload["when"]
+    assert "pve_guests_dropin.changed" in reload["when"]
+    # Restarting open-iscsi on a running host logs out every iSCSI session.
+    for t in tasks:
+        mod = t.get("ansible.builtin.systemd") or t.get("ansible.builtin.service") or {}
+        assert not (mod.get("name") in ("open-iscsi", "iscsi") and mod.get("state")), t
