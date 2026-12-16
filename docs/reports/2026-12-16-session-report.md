@@ -23,7 +23,7 @@ section says otherwise. The ledger of record is
 | Proxmox | PVE 9 window on pve2 | Planned and approved, gated on Kubernetes | none yet |
 | Kubernetes | 1.37.4 upgrade | k8cluster2 and k8cluster1 done, k8cluster3 in progress | ansible-quasarlab#358, k8s-argocd#324 |
 | Networking | OPNsense parity with the current router | Merged | ansible-quasarlab#359, #360 |
-| Networking | Jellyfin playback pauses | Root caused: single-stream WAN throughput | the BBR PR |
+| Networking | Jellyfin playback pauses | Root caused: single-stream WAN throughput | ansible-quasarlab#366 |
 | Networking | npm SSH host key mismatch on the laptop | Explained, needs operator confirmation | none |
 | Process | Three firing AnsiblePlaybookFailed alerts | Open | ansible-quasarlab#330 (one of them) |
 | Workstation | Voice dictation and headset setup | Configured | none |
@@ -564,8 +564,8 @@ NFS were not the cause. The limit is one long-distance TCP connection with
 default tuning, not raw bandwidth on either end.
 
 **What we did.**
-- Turned on BBR with `fq` on npm through the Ansible baseline role. That is the
-  BBR PR; see the npm BBR decision record in `docs/decisions`.
+- Turned on BBR with `fq` on npm through the Ansible baseline role. That is ansible-quasarlab#366; see the decision record
+  `docs/decisions/2026-12-16-npm-tcp-bbr.md`.
 - Recommended to the user:
   - play remotely in Jellyfin Media Player or Infuse, which buffer far more
     than the browser;
