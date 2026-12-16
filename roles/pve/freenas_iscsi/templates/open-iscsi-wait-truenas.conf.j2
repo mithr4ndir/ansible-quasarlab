@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# Drop-in for open-iscsi.service: hold the boot-time `iscsiadm -m node
+# --loginall=automatic` until the TrueNAS iSCSI portal answers.
+#
+# On PVE 9 (trixie) the node database is /var/lib/iscsi/nodes, and the
+# truenas-plugin target record there has node.startup = automatic (the plugin
+# sets it on every login, so making it manual would not stick). open-iscsi is
+# ordered only after network-online.target, which is reached before the
+# storage bridge forwards. On pve2 on 2026-12-16 the login ran at +0.06s after
+# network-online, the portal was unreachable for another ~20s, and the unit
+# failed (exit 19, "Could not login all leading-login portals"). The plugin's
+# broker logged in on its own seconds later, so no guest was affected, but the
+# host booted with a failed unit.
+#
+# The same probe as the pve-guests gate. It exits 0 on success or on timeout,
+# so this never blocks the boot for longer than TRUENAS_API_TIMEOUT.
+[Service]
+# Bounded: the probe's own timeout plus a minute. open-iscsi is a oneshot,
+# whose start timeout is otherwise disabled.
+TimeoutStartSec={{ freenas_api_wait_timeout_secs | int + 60 }}
+Environment=TRUENAS_WS_URL={{ freenas_api_wait_ws_url }}
+Environment=TRUENAS_ISCSI_PORTAL={{ freenas_api_wait_iscsi_portal }}
+Environment=TRUENAS_API_TIMEOUT={{ freenas_api_wait_timeout_secs }}
+Environment=TRUENAS_API_INTERVAL={{ freenas_api_wait_interval_secs }}
+ExecStartPre=/usr/local/sbin/wait-truenas-api.sh
