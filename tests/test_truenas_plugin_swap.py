@@ -31,6 +31,16 @@ PVE_ROLE = REPO / "roles" / "pve" / "truenas_plugin"
 NAS_ROLE = REPO / "roles" / "truenas_plugin_nas"
 PVE = yaml.safe_load((PVE_ROLE / "defaults" / "main.yml").read_text())
 NAS = yaml.safe_load((NAS_ROLE / "defaults" / "main.yml").read_text())
+# The storage the plugin swap created, first in pve_truenas_plugin_storages.
+TNP = PVE["pve_truenas_plugin_storages"][0]
+# tank-split's second storage (docs/upgrades/tank-split.md), as its own PR
+# declares it. Names agreed with expert-truenas on 2026-12-16.
+FLASH = {"id": "truenas-flash", "dataset": "flash/proxmox_plugin",
+         "target_iqn": "iqn.2005-10.org.freenas.ctl:proxmox-flash"}
+BOTH = [TNP, FLASH]
+# The plugin swap's moves went from the old storage to the plugin storage.
+SWAP_MOVE = {"pve_truenas_plugin_move_source": "truenas-iscsi",
+             "pve_truenas_plugin_move_target": "truenas-plugin"}
 PLAYBOOK = REPO / "playbooks" / "truenas-plugin-swap.yml"
 WRAPPER = REPO / "scripts" / "run-truenas-plugin-swap.sh"
 
@@ -197,14 +207,15 @@ def test_ha_check_stops_on_an_unhealthy_cluster(ha: str, quorum: str):
 
 def test_dataset_is_a_sibling_of_the_old_pool_not_a_child():
     old = "tank/proxmox_zfs_vms"
-    new = PVE["pve_truenas_plugin_dataset"]
+    new = TNP["dataset"]
     assert new != old and not new.startswith(old + "/")
     assert NAS["truenas_plugin_nas_dataset"] == new
 
 
 def test_target_iqn_is_what_the_nas_role_creates():
     # Global basename read from the NAS (iscsi.global.config) on 2026-12-14.
-    assert PVE["pve_truenas_plugin_target_iqn"] == "iqn.2005-10.org.freenas.ctl:" + NAS["truenas_plugin_nas_target_name"]
+    assert TNP["target_iqn"] == "iqn.2005-10.org.freenas.ctl:" + NAS["truenas_plugin_nas_target_name"]
+    assert TNP["id"] == "truenas-plugin"
 
 
 def test_role_default_is_still_the_staging_node_only():
@@ -212,7 +223,7 @@ def test_role_default_is_still_the_staging_node_only():
     assert PVE["pve_truenas_plugin_storage_nodes"] == ["pve2"]
 
 
-NEEDS_SET = task(PVE_ROLE / "tasks" / "storage.yml",
+NEEDS_SET = task(PVE_ROLE / "tasks" / "storage_entry.yml",
                  "Decide whether the mutable parameters drifted")["ansible.builtin.set_fact"]["pve_truenas_plugin_needs_set"]
 LIVE_OK = {"nodes": "pve2", "content": "images", "shared": 1, "tn_api_username": "proxmox_plugin",
            "tn_use_multipath": 0, "tn_sparse": 1}
@@ -239,7 +250,7 @@ def test_storage_drift_is_reconciled(live: dict, nodes: list[str]):
 
 
 def test_the_key_never_reaches_the_recorded_live_entry():
-    t = task(PVE_ROLE / "tasks" / "storage.yml", "Record the live storage entry, without the key")
+    t = task(PVE_ROLE / "tasks" / "storage_entry.yml", "Record the live storage entry, without the key")
     raw = '{"storage": "truenas-plugin", "tn_api_key": "SECRETVALUE", "nodes": "pve2"}'
     out = template(t["ansible.builtin.set_fact"]["pve_truenas_plugin_live"],
                    {"pve_truenas_plugin_live_raw": {"stdout": raw}})
@@ -377,15 +388,36 @@ def test_initiator_id_survives_check_mode(existing, created, expected):
     assert int(got) == expected
 
 
-def render(name: str) -> str:
+def lvm_filter(storages: list[dict]) -> list[str]:
+    return template(PVE["pve_truenas_plugin_lvm_global_filter"], {**PVE, "pve_truenas_plugin_storages": storages})
+
+
+def render(name: str, storages: list[dict] | None = None) -> str:
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(PVE_ROLE / "templates"), undefined=jinja2.StrictUndefined)
-    return env.get_template(name).render(**PVE)
+    return env.get_template(name).render(**{**PVE, "pve_truenas_plugin_lvm_global_filter": lvm_filter(storages or [TNP])})
+
+
+def test_the_generated_lvm_filter_is_byte_for_byte_the_old_one():
+    # Before tank-split the filter was a literal list. The generated one must
+    # render the same lvmlocal.conf, or the hourly run rewrites it on both hosts.
+    assert lvm_filter([TNP]) == [
+        "r|/dev/zd.*|", "r|/dev/rbd.*|",
+        "r|/dev/disk/by-path/ip-10\\.10\\.12\\.2:3260-iscsi-iqn\\.2005-10\\.org\\.freenas\\.ctl:proxmox-plugin-lun-.*|"]
+
+
+def test_a_second_storage_gets_its_own_lvm_reject():
+    f = lvm_filter(BOTH)
+    assert len(f) == 4 and f[:3] == lvm_filter([TNP])
+    rx = re.compile(f[3][2:-1])
+    assert rx.search("/dev/disk/by-path/ip-10.10.12.2:3260-iscsi-iqn.2005-10.org.freenas.ctl:proxmox-flash-lun-0")
+    assert not rx.search("/dev/disk/by-path/ip-10.10.12.2:3260-iscsi-iqn.2005-10.org.freenas.ctl:proxmox-plugin-lun-0")
+    assert '"r|/dev/disk/by-path/ip-10\\.10\\.12\\.2:3260-iscsi-iqn\\.2005-10\\.org\\.freenas\\.ctl:proxmox-flash-lun-.*|"' in render("lvmlocal.conf.j2", BOTH)
 
 
 def test_lvm_filter_keeps_pves_rejects_and_adds_the_plugin_luns():
     out = render("lvmlocal.conf.j2")
     assert '"r|/dev/zd.*|"' in out and '"r|/dev/rbd.*|"' in out
-    pattern = PVE["pve_truenas_plugin_lvm_global_filter"][2][2:-1]
+    pattern = lvm_filter([TNP])[2][2:-1]
     rx = re.compile(pattern)
     assert rx.search("/dev/disk/by-path/ip-10.10.12.2:3260-iscsi-iqn.2005-10.org.freenas.ctl:proxmox-plugin-lun-3")
     # Local disks and the old target's name must stay visible to LVM.
@@ -459,12 +491,14 @@ RESOURCES = [
 ]
 
 
-def batch_ok(batch: list[int], nodes: list[str]) -> bool:
+def batch_ok(batch: list[int], nodes: list[str], storages: list[dict] = BOTH, moves: dict | None = None) -> bool:
+    moves = moves or {}
     index = template(task(MOVE, "Index the batch")["ansible.builtin.set_fact"]["tnp_batch"],
                      {"tnp_resources": {"stdout": __import__("json").dumps(RESOURCES)},
                       "pve_truenas_plugin_move_batch": batch})
     return evaluate(BATCH_RULES, {**PVE, "tnp_batch": index, "pve_truenas_plugin_move_batch": batch,
-                                  "pve_truenas_plugin_storage_nodes": nodes})
+                                  "pve_truenas_plugin_storage_nodes": nodes,
+                                  "pve_truenas_plugin_storages": storages, **moves})
 
 
 @pytest.mark.parametrize(("batch", "nodes"), [
@@ -491,9 +525,9 @@ def test_batches_that_break_a_rule(batch, nodes):
     assert not batch_ok(batch, nodes)
 
 
-def drives(config: dict) -> tuple[list[str], list[str]]:
+def drives(config: dict, moves: dict = SWAP_MOVE) -> tuple[list[str], list[str]]:
     sf = task(GUEST, "Work out which drives move ({{ tnp_guest.vmid }})")["ansible.builtin.set_fact"]
-    v = {**PVE, "tnp_cfg": {"stdout": __import__("json").dumps(config)}}
+    v = {**PVE, **moves, "tnp_cfg": {"stdout": __import__("json").dumps(config)}}
     return template(sf["tnp_data_disks"], v), template(sf["tnp_cloudinit"], v)
 
 
@@ -525,8 +559,9 @@ def test_moves_keep_the_source_and_never_reboot():
 
 def test_cloudinit_is_opt_in():
     assert PVE["pve_truenas_plugin_move_cloudinit"] is False
-    t = task(GUEST, "Recreate the cloud-init drive on the new storage ({{ tnp_guest.vmid }})")
+    t = task(GUEST, "Replace the cloud-init drive on the new storage ({{ tnp_guest.vmid }})")
     assert not evaluate(t["when"], {"pve_truenas_plugin_move_cloudinit": False})
+    assert evaluate(t["when"], {"pve_truenas_plugin_move_cloudinit": True})
 
 
 def test_move_play_only_runs_when_asked():
@@ -709,10 +744,32 @@ def test_iscsid_default_startup_is_manual():
     ],
 )
 def test_every_record_but_the_plugins_own_is_selected(stdout, expected):
-    t = task(BOOT, "Select the node records that are not the plugin's target")
-    expr = t["ansible.builtin.set_fact"]["pve_truenas_plugin_foreign_nodes"]
-    got = template(expr, {**PVE, "pve_truenas_plugin_iscsi_nodes": {"stdout": stdout}})
+    got = foreign(stdout, [TNP])
     assert [list(x) for x in got] == expected
+
+
+def foreign(stdout: str, storages: list[dict]) -> list:
+    t = task(BOOT, "Select the node records that are not a plugin storage's target")
+    expr = t["ansible.builtin.set_fact"]["pve_truenas_plugin_foreign_nodes"]
+    return template(expr, {**PVE, "pve_truenas_plugin_storages": storages,
+                           "pve_truenas_plugin_iscsi_nodes": {"stdout": stdout}})
+
+
+FLASH_RECORDS = ("10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-plugin\n"
+                 "10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-flash\n")
+
+
+def test_a_declared_flash_target_keeps_logging_in_at_boot():
+    # The hourly run sets every other target to manual startup. With one
+    # hardcoded iqn it would have done that to proxmox-flash, and VMs on
+    # truenas-flash would not start after a host reboot.
+    assert foreign(FLASH_RECORDS, BOTH) == []
+
+
+def test_an_undeclared_flash_target_would_be_set_manual():
+    # Guards the test above: the list is what keeps it.
+    assert [list(x) for x in foreign(FLASH_RECORDS, [TNP])] == [
+        ["iqn.2005-10.org.freenas.ctl:proxmox-flash", "10.10.12.2:3260"]]
 
 
 def test_foreign_targets_are_set_manual_by_the_module_never_logged_in():
@@ -731,7 +788,7 @@ def test_foreign_targets_are_set_manual_by_the_module_never_logged_in():
 # The gate 4 check run failed: `pvesm set --nodes pve2,pve` is skipped in check
 # mode, pve still reported `truenas-plugin truenasplugin disabled`, and the
 # assert demanded `active` there.
-ACTIVE = task(PVE_ROLE / "tasks" / "storage.yml", "Assert the storage is active on every storage node")
+ACTIVE = task(PVE_ROLE / "tasks" / "storage_entry.yml", "Assert the storage is active on every storage node")
 LIVE_PVE2 = {"nodes": "pve2"}
 
 
@@ -754,10 +811,10 @@ def test_check_mode_asserts_only_nodes_the_entry_already_serves(check_mode, node
 def test_a_disabled_node_fails_the_assert_when_it_is_asserted():
     # Real `pvesm status --storage truenas-plugin` output on pve, 2026-12-15 19:03Z.
     out = "Name                  Type     Status           Total            Used       Available        %\ntruenas-plugin  truenasplugin   disabled               0               0               0      N/A"
-    variables = {**PVE, "item": {"stdout": out}}
+    variables = {**PVE, "tnp_storage": TNP, "item": {"stdout": out}}
     assert not evaluate(ACTIVE["ansible.builtin.assert"]["that"], variables)
     active = out.replace("disabled", "active  ")
-    assert evaluate(ACTIVE["ansible.builtin.assert"]["that"], {**PVE, "item": {"stdout": active}})
+    assert evaluate(ACTIVE["ansible.builtin.assert"]["that"], {**PVE, "tnp_storage": TNP, "item": {"stdout": active}})
 
 
 # --- Batch silences in the move play (user requirement for gate 5) ---------------
@@ -838,7 +895,7 @@ def guard_block() -> list[dict]:
     return next(t for t in retire_plays()[0]["tasks"] if "block" in t)["block"]
 
 
-GUARD_VARS = {**PVE, "tnp_old_storage": PVE["pve_truenas_plugin_move_source"]}
+GUARD_VARS = {**PVE, "tnp_old_storage": PVE["pve_truenas_plugin_retired_storage"]}
 
 
 def test_every_retire_play_stops_all_hosts_on_any_failure():
@@ -862,7 +919,7 @@ def test_the_guard_play_uses_no_role_default_it_cannot_see():
     assert load_vars["name"] == "tnp_role_defaults"   # namespaced: never overrides group_vars
     path = (PLAYBOOK.parent / load_vars["file"]).resolve()
     assert path == (PVE_ROLE / "defaults" / "main.yml").resolve()
-    assert "pve_truenas_plugin_move_source" in yaml.safe_load(path.read_text())
+    assert yaml.safe_load(path.read_text())["pve_truenas_plugin_retired_storage"] == "truenas-iscsi"
 
 
 def test_the_purge_does_not_depend_on_the_hold_release_having_run():
@@ -1029,3 +1086,79 @@ def test_the_dataset_destroy_outwaits_midclts_default_timeout():
     assert argv[:4] == ["midclt", "-t", "{{ truenas_plugin_nas_retire_timeout_s }}", "call"]
     assert "-j" in argv and argv.index("-t") < argv.index("call")   # -t is a global option, before the sub-command
     assert NAS["truenas_plugin_nas_retire_timeout_s"] >= 1800
+
+
+# --- tank-split: the flag keeps a merge inert (2026-12-16) ---------------------
+
+GROUP = yaml.safe_load((REPO / "group_vars" / "proxmox" / "vars.yml").read_text())
+TANK_SPLIT = yaml.safe_load((REPO / "group_vars" / "all" / "tank_split.yml").read_text())
+
+
+def storages(enabled: bool) -> list[dict]:
+    return template(GROUP["pve_truenas_plugin_storages"], {**GROUP, "tank_split_enabled": enabled})
+
+
+def test_tank_split_is_off_until_the_window():
+    assert TANK_SPLIT == {"tank_split_enabled": False}
+
+
+def test_off_the_storages_are_exactly_what_runs_today():
+    # Same list as the role default, so lvmlocal.conf, the iSCSI boot records
+    # and the storage play are unchanged by the merge.
+    assert storages(False) == PVE["pve_truenas_plugin_storages"] == [TNP]
+    assert lvm_filter(storages(False)) == lvm_filter([TNP])
+
+
+def test_on_truenas_flash_joins_with_the_agreed_names():
+    assert storages(True) == BOTH
+
+
+def test_a_move_to_flash_refuses_while_the_flag_is_off():
+    tank_split = {"pve_truenas_plugin_move_source": "truenas-plugin",
+                  "pve_truenas_plugin_move_target": "truenas-flash"}
+    assert {k: PVE[k] for k in tank_split} == tank_split     # the role defaults
+    assert not batch_ok([106], ["pve", "pve2"], storages=storages(False), moves=tank_split)
+    assert batch_ok([106], ["pve", "pve2"], storages=storages(True), moves=tank_split)
+
+
+def test_a_move_onto_its_own_source_refuses():
+    same = {"pve_truenas_plugin_move_source": "truenas-flash", "pve_truenas_plugin_move_target": "truenas-flash"}
+    assert not batch_ok([106], ["pve", "pve2"], storages=BOTH, moves=same)
+
+
+def test_tank_split_drive_selection_moves_plugin_volumes_only():
+    cfg = {"scsi0": "truenas-plugin:vol-vm-116-disk-0-lun1,discard=on,size=105984M",
+           "ide2": "truenas-plugin:vol-vm-116-cloudinit-lun2,media=cdrom",
+           "scsi1": "ssd_1:vm-116-disk-0,size=20G",
+           "tpmstate0": "NAS:116/vm-116-disk-0.raw,size=4M",
+           "unused0": "truenas-plugin:vol-vm-116-disk-9-lun9"}
+    data, ci = drives(cfg, {"pve_truenas_plugin_move_source": "truenas-plugin",
+                            "pve_truenas_plugin_move_target": "truenas-flash"})
+    assert data == ["scsi0"] and ci == ["ide2"]
+
+
+@pytest.mark.parametrize("bad", [
+    [TNP, {**FLASH, "id": "truenas-plugin"}],                         # same id
+    [TNP, {**FLASH, "dataset": "tank/proxmox_plugin"}],               # same dataset
+    [TNP, {**FLASH, "target_iqn": TNP["target_iqn"]}],                # same target
+])
+def test_the_storage_list_refuses_duplicates(bad):
+    that = task(PVE_ROLE / "tasks" / "storage.yml", "Assert the declared storages are distinct and never nested")["ansible.builtin.assert"]["that"]
+    assert evaluate(that, {"pve_truenas_plugin_storages": BOTH})
+    assert not evaluate(that, {"pve_truenas_plugin_storages": bad})
+
+
+def test_the_storage_list_refuses_a_nested_dataset():
+    t = task(PVE_ROLE / "tasks" / "storage.yml", "Assert no storage dataset sits inside another")
+    nested = [TNP, {**FLASH, "dataset": "tank/proxmox_plugin/flash"}]
+    pairs = lambda s: template(t["loop"], {"pve_truenas_plugin_storages": s})
+    assert all(evaluate(t["ansible.builtin.assert"]["that"], {"item": p}) for p in pairs(BOTH))
+    assert not all(evaluate(t["ansible.builtin.assert"]["that"], {"item": p}) for p in pairs(nested))
+
+
+def test_the_retire_plays_keep_their_own_storage_name():
+    # The move source is a live plugin storage now; the gate 8 plays purge a
+    # package and destroy a NAS dataset, so they must never follow it.
+    assert PVE["pve_truenas_plugin_retired_storage"] == "truenas-iscsi"
+    assert PVE["pve_truenas_plugin_move_source"] != PVE["pve_truenas_plugin_retired_storage"]
+    assert "move_source" not in RETIRE_PVE.read_text()

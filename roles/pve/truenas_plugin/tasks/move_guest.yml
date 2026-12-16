@@ -46,7 +46,7 @@
       - move
       - "{{ tnp_guest.vmid }}"
       - "{{ item }}"
-      - "{{ pve_truenas_plugin_storage_id }}"
+      - "{{ pve_truenas_plugin_move_target }}"
       - --delete
       - "0"
       - --bwlimit
@@ -55,17 +55,12 @@
   loop: "{{ tnp_data_disks }}"
   changed_when: true
 
-- name: Recreate the cloud-init drive on the new storage ({{ tnp_guest.vmid }})
+# In place, no --delete first: on a running guest this allocates the new drive,
+# writes the ISO, hot-swaps the media, then frees the old one (gate 7 of the
+# plugin swap). A failed free only warns and leaves the old volume behind.
+- name: Replace the cloud-init drive on the new storage ({{ tnp_guest.vmid }})
   ansible.builtin.command:
-    argv: [qm, set, "{{ tnp_guest.vmid }}", --delete, "{{ item }}"]
-  delegate_to: "{{ tnp_guest.node }}"
-  loop: "{{ tnp_cloudinit }}"
-  changed_when: true
-  when: pve_truenas_plugin_move_cloudinit | bool
-
-- name: Attach the new cloud-init drive ({{ tnp_guest.vmid }})
-  ansible.builtin.command:
-    argv: [qm, set, "{{ tnp_guest.vmid }}", "--{{ item }}", "{{ pve_truenas_plugin_storage_id }}:cloudinit"]
+    argv: [qm, set, "{{ tnp_guest.vmid }}", "--{{ item }}", "{{ pve_truenas_plugin_move_target }}:cloudinit"]
   delegate_to: "{{ tnp_guest.node }}"
   loop: "{{ tnp_cloudinit }}"
   changed_when: true
@@ -83,9 +78,9 @@
   ansible.builtin.assert:
     that: >-
       tnp_data_disks | map('extract', tnp_cfg_after.stdout | from_json)
-      | select('match', pve_truenas_plugin_storage_id ~ ':') | list | length
+      | select('match', pve_truenas_plugin_move_target ~ ':') | list | length
       == tnp_data_disks | length
-    fail_msg: "{{ tnp_guest.vmid }}: a drive did not land on {{ pve_truenas_plugin_storage_id }}."
+    fail_msg: "{{ tnp_guest.vmid }}: a drive did not land on {{ pve_truenas_plugin_move_target }}."
     quiet: true
   when: not ansible_check_mode
 

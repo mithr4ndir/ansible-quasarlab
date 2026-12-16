@@ -634,7 +634,7 @@ def test_the_retired_storage_is_no_longer_listed_as_shared():
     # a disk somehow still naming it would be planned as shared and left
     # behind on a host going down, instead of being copied or refused.
     assert "truenas-iscsi" not in SETTINGS["shared_storages"]
-    assert SETTINGS["shared_storages"] == ["truenas-plugin", "NAS"]
+    assert SETTINGS["shared_storages"] == ["truenas-plugin", "truenas-flash", "NAS"]
 
 
 @pytest.mark.parametrize("host", ["pve", "pve2"])
