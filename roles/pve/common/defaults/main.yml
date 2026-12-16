@@ -115,3 +115,10 @@ pve_libvirt_daemon_packages:
   - libvirt-daemon-plugin-lockd
   - libvirt-daemon-system
   - libvirt-daemon-system-systemd
+
+# Cluster known_hosts for root. Every other node in this group is added to
+# root's own known_hosts by inventory name, management IP and vmbr1 IPs (the
+# 10.10.12.0/24 migration network included), so `ssh 192.168.1.11` from pve
+# works in BatchMode. See the task in tasks/main.yml for why this file.
+pve_cluster_known_hosts_group: proxmox
+pve_cluster_known_hosts_path: /root/.ssh/known_hosts
