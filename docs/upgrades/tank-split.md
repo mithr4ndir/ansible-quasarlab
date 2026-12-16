@@ -580,3 +580,61 @@ Merging must change nothing on a running system.
   path change is the window PR itself. It is opened as a draft, labelled "do
   not merge before the window", after `flash/k8s` exists. The per-app
   scale 0 and 1 commits are part of the window.
+
+### Window plan, k8s part (re-read 2026-12-16 about 23:00Z)
+
+**Facts that changed since the 16:30Z read**
+- All three etcd disks are local: k8cluster1 on pve SSD1, k8cluster2 on pve2
+  ssd_1, k8cluster3 on pve2 ssd_2. Only the 150G OS disks (scsi0) and the
+  cloud-init drives sit on truenas-plugin (lun3, lun4, lun20).
+- 16 app PVs are Bound on `tank/k8s`. 12 Released PVs remain, all Retain.
+- 12 of the 16 PVCs are in git (Argo recreates them after a delete; selfHeal
+  is on). The 4 monitoring ones come from StatefulSet claim templates
+  (alertmanager-0, alertmanager-1, prometheus-0, loki-0). The StatefulSet
+  recreates them when its pod starts without a PVC.
+- sonarr.db is damaged: one index plus one page (k8s-argocd #330). It is
+  repaired before the window, so it moves clean. If not, it moves as-is; the
+  repair does not depend on where the file lives.
+- MetalLB now has memberlist (k8s-argocd #331, #333), so a node that goes
+  down no longer strands its L2 IPs.
+
+**Why k8s goes right after the seed.** Once `flash` takes the SN850X drives,
+`tank` has no SLOG. Every NFS commit from Prometheus, Loki, Alertmanager and
+the SQLite apps then lands on the SATA mirrors, mirror-2 included, until that
+app has moved. So the k8s moves start as soon as `flash/k8s` is exported and
+the seed has landed. They can run while the PVE batches run, because the
+per-app copy is a NAS-local rsync of at most 7G.
+
+**Order**
+
+| Step | What | How | Est. |
+|---|---|---|---|
+| K0 | Delete the 12 Released PVs | `kubectl delete pv` (Retain: no data touched) | 2 min |
+| K1 | Provisioner to flash | merge k8s-argocd #334 (draft today); gate: new provisioner pod Ready, `findmnt` shows `/mnt/flash/k8s` | 10 min |
+| K2 | goatcounter, prowlarr, bazarr, jellyseerr, sonarr, radarr, qbittorrent, nzbget | one PR scales all 8 to 0; then **one app at a time**: final rsync, delete PVC + PV, Argo recreates the PVC on flash, check the mount source and `integrity_check`; then one PR scales all 8 to 1 | 45 min |
+| K3 | hobby-bot, outings, lab-scout, hats-catalogs | same pattern: one stop PR (replicas 0, CronJobs suspended), per-app moves, one start PR | 30 min |
+| K4 | alertmanager-0, then alertmanager-1 | no PR: for one replica, delete the PVC, then the pod; the StatefulSet recreates both on flash; wait Ready and gossip 2/2 before the other | 10 min |
+| K5 | loki-0, then prometheus-0 | one stop PR (loki replicas 0, Prometheus CR replicas 0); move loki, then prometheus; one start PR. Logs and metrics gap for the copy only | 25 min |
+
+About 2 hours for the k8s part, mostly PR CI and the Argo poll. The data
+copies are under 15G in total.
+
+Grouping the stop and start into one PR per phase saves about 12 PR cycles.
+The data moves stay strictly one app at a time, with a gate per app. The user
+accepted brief downtime on 2026-12-16.
+
+**PVE batches 6 to 8 (the k8s VMs' OS disks).** These are same-host online
+`qm disk move` of scsi0 only. etcd is not on the plugin, so no drain is
+needed. Rules:
+- one node at a time;
+- k8s-core gives "kN GO" after etcd is 3/3, and checks Ready, etcd 3/3 and
+  the VIP after each move before the next.
+
+**Rollback**
+- One app: stop it through git, then either point a static PV with the old
+  `tank` path at the recreated PVC (claimRef), or rsync back. Start it through
+  git.
+- All of k8s: revert #334, then do the per-app rollback above for each moved
+  app. `tank/k8s` stays untouched until every app has run a week on flash.
+- Nothing in K0 to K5 deletes data: PVs are Retain and `tank/k8s` is only
+  read.
