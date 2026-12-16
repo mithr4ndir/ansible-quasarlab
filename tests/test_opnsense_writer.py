@@ -301,3 +301,12 @@ def test_phase_b_reruns_every_task_that_uses_the_lan_address():
         assert m, f"{name} not imported with a tag in main.yml"
         assert m.group(1) in tags, f"phase B does not re-run {name} ({m.group(1)})"
     assert "opnsense_api_host=192.168.1.1" in run
+
+
+def test_helper_sheet_names_the_runbook_writer_image():
+    # One writer image per cut-over: the printed sheet and the runbook's hash
+    # table must name the same one, or the stick and the sheet can disagree.
+    row = re.search(r"^\| `writer-fw4b\.img`[^|]*\| `([0-9a-f]{64})` \|", RUNBOOK, re.M)
+    assert row, "runbook hash table has no writer-fw4b.img row"
+    sheet = (REPO / "docs" / "upgrades" / "opnsense-helper-sheet.md").read_text()
+    assert re.findall(r"\b[0-9a-f]{64}\b", sheet) == [row.group(1)]

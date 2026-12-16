@@ -66,6 +66,10 @@
   ansible.builtin.import_tasks: pfsense_syslog_heal.yml
   when: cmd_center_pfsense_syslog_heal_enabled | bool
 
+- name: Retire the pfSense syslogd heal when it is turned off
+  ansible.builtin.import_tasks: pfsense_syslog_heal_absent.yml
+  when: not (cmd_center_pfsense_syslog_heal_enabled | bool)
+
 - name: Memory write-back timer
   ansible.builtin.import_tasks: memory_sync.yml
 
