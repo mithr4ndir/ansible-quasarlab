@@ -27,7 +27,7 @@ The window flips that flag in one small PR.
 
 1. NAS (a): create `flash` as a single disk on nvme1. `tank` keeps its SLOG (nvme0) throughout the moves.
 2. PVE: register `truenas-flash` and move every disk (sections 4 and 5).
-3. NAS (c): remove `tank`'s log vdev only after the VMs have left (dry run: 0 bytes of mapping).
+3. NAS (c): remove `tank`'s log vdev only after the VMs **and** k8s have left (dry run: 0 bytes of mapping). The step measures this as sync activity: it refuses while `tank/proxmox_plugin` or `tank/k8s` take more than 12 ZIL commits in 120 s. The idle `unusedN` tank copies commit nothing, so they stay without blocking it.
 4. NAS (d): attach nvme0 to `flash`, which makes the mirror (resilver of about 300 GiB, minutes).
 
 **Rule:** every move keeps its tank copy (`qm disk move --delete 0`, kept as
