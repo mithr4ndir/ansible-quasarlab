@@ -255,15 +255,28 @@ def _port_forward_plan(rows: list[dict]) -> dict[str, tuple[bool, str]]:
         variables["opnsense_dnat_uuid"] = Templar(loader=DataLoader(), variables=variables).template(
             forward["vars"]["opnsense_dnat_uuid"]
         )
+        variables["opnsense_dnat_differs"] = forward["vars"]["opnsense_dnat_differs"]
         templar = Templar(loader=DataLoader(), variables=variables)
-        differs = templar.template(forward["vars"]["opnsense_dnat_differs"])
+        # The task's own when:, as Ansible evaluates it. Stripping the rendered
+        # string here once hid a leading space that made "| bool" False, so
+        # the role never created a port forward (found 2026-12-15).
+        differs = templar.template("{{ " + forward["when"] + " }}")
         url = templar.template(forward["oxlorg.opnsense.raw"]["url"])
-        plan[item["description"]] = (str(differs).strip() == "True", url)
+        plan[item["description"]] = (differs is True or differs == "True", url)
     return plan
 
 
-def test_port_forwards_add_update_or_skip():
+def _converged_rows() -> list[dict]:
+    # The fixture predates NAT reflection; a converged rule carries purenat.
     rows = json.loads(DNAT_FIXTURE.read_text())["rows"]
+    for r in rows:
+        if r.get("descr") in ("NPM HTTPS", "NPM HTTP"):
+            r["natreflection"] = "purenat"
+    return rows
+
+
+def test_port_forwards_add_update_or_skip():
+    rows = _converged_rows()
     plan = _port_forward_plan(rows)
     https = next(r["uuid"] for r in rows if r.get("descr") == "NPM HTTPS")
     http = next(r["uuid"] for r in rows if r.get("descr") == "NPM HTTP")
@@ -271,6 +284,19 @@ def test_port_forwards_add_update_or_skip():
     assert plan["NPM HTTP"] == (True, f"firewall/d_nat/set_rule/{http}")
     for name in ("Enshrouded", "Enshrouded Steam advertisement", "Palworld query", "Palworld game"):
         assert plan[name] == (True, "firewall/d_nat/add_rule")
+
+
+def test_port_forwards_turn_on_nat_reflection():
+    # pfSense reflects every forward (purenat). A rule left at the system
+    # default (reflection off on OPNsense) must be updated.
+    rows = _converged_rows()
+    for r in rows:
+        if r.get("descr") == "NPM HTTPS":
+            r["natreflection"] = ""
+    https = next(r["uuid"] for r in rows if r.get("descr") == "NPM HTTPS")
+    assert _port_forward_plan(rows)["NPM HTTPS"] == (True, f"firewall/d_nat/set_rule/{https}")
+    wanted = yaml.safe_load((ROLE / "tasks" / "port_forwards.yml").read_text())[2]["vars"]["opnsense_dnat_wanted"]
+    assert "purenat" in wanted["natreflection"]
 
 
 def test_port_forwards_ignore_automatic_rules():
@@ -426,3 +452,52 @@ def test_disabled_gateways_are_skipped(enabled, expected):
     task = next(t for _, t in role_tasks() if module_of(t) == "oxlorg.opnsense.gateway")
     item = dict(DEFAULTS["opnsense_gateways"][1], enabled=enabled)
     assert _truthy(_render(task["when"], {"item": item})) is expected
+
+
+# --- Parity audit 2026-12-15: OpenVPN, Monit, Unbound ----------------------
+
+def test_wrapper_loads_the_openvpn_keys_from_1password():
+    text = WRAPPER.read_text()
+    for env, field in (("OPNSENSE_OVPN_SERVER_KEY_B64", "server_key_b64"), ("OPNSENSE_OVPN_TLS_KEY_B64", "tls_key_b64")):
+        assert re.search(rf"^{env}\s+\S+\s+op://Infrastructure/OPNsense OpenVPN/{field}$", text, re.M), env
+        assert f"lookup('ansible.builtin.env', '{env}')" in (ROLE / "defaults" / "main.yml").read_text()
+
+
+def test_openvpn_role_files_are_public_certificates_only():
+    for name in ("openvpn-ca.pem", "openvpn-server.pem"):
+        text = (ROLE / "files" / name).read_text()
+        assert text.startswith("-----BEGIN CERTIFICATE-----") and text.count("BEGIN") == 1
+        assert "PRIVATE" not in text and "Static key" not in text
+
+
+def test_openvpn_key_tasks_are_no_log():
+    for name in ("Assert OpenVPN key material is present", "OpenVPN tls-crypt key"):
+        assert _task("openvpn.yml", name).get("no_log") is True
+    cert = next(t for n, t in role_tasks() if n == "openvpn.yml" and "prv_payload" in json.dumps(t))
+    assert cert.get("no_log") is True
+
+
+def test_openvpn_matches_the_pfsense_server():
+    s = DEFAULTS["opnsense_openvpn_server"]
+    assert (s["port"], s["tunnel_network"], s["ca"], s["certificate"]) == (1194, "192.168.2.0/24", "Nebulis-CA", "openvpn_real")
+    assert s["local_networks"] == ["192.168.2.0/24", "192.168.1.0/24"]
+    assert s["dns_servers"] == ["192.168.2.1"]
+    assert s["data_ciphers"] == ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"]
+    task = _task("openvpn.yml", "OpenVPN server {{ opnsense_openvpn_server.name }}")["oxlorg.opnsense.openvpn_server"]
+    assert task["auth_mode"] == ["Local Database"] and task["verify_client_cert"] == "require"
+    assert task["authentication"] == "SHA256" and task["protocol"] == "udp4"
+
+
+@pytest.mark.parametrize("status,starts", [("stopped", True), ("running", False), ("", True)])
+def test_monit_is_started_when_reconfigure_left_it_stopped(status, starts):
+    task = _task("monit.yml", "Start Monit")
+    variables = {"opnsense_reload": True, "opnsense_monit_status": {"response": {"status": status}}}
+    assert _truthy(_render(task["when"], variables)) is starts
+
+
+@pytest.mark.parametrize("ident,ver,sets", [("1", "1", False), ("0", "1", True), ("1", "0", True)])
+def test_unbound_identity_and_version_stay_hidden(ident, ver, sets):
+    task = _task("dns.yml", "Hide Unbound identity and version")
+    adv = {"hideidentity": ident, "hideversion": ver}
+    variables = {"opnsense_unbound_settings": {"response": {"unbound": {"advanced": adv}}}}
+    assert _truthy(_render(task["when"], variables)) is sets

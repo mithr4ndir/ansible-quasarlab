@@ -30,3 +30,34 @@
   loop: "{{ opnsense_unbound_host_overrides }}"
   loop_control:
     label: "{{ item.hostname }}.{{ item.domain }}"
+
+# pfSense hides the resolver's identity and version (id.server and
+# version.bind queries). No module covers Unbound's advanced settings.
+- name: Read Unbound advanced settings
+  oxlorg.opnsense.raw:
+    url: unbound/settings/get
+    action: get
+  register: opnsense_unbound_settings
+
+- name: Hide Unbound identity and version
+  oxlorg.opnsense.raw:
+    url: unbound/settings/set
+    action: post
+    data:
+      unbound:
+        advanced:
+          hideidentity: "1"
+          hideversion: "1"
+  when: >-
+    opnsense_unbound_settings.response.unbound.advanced.hideidentity | default('0') != '1'
+    or opnsense_unbound_settings.response.unbound.advanced.hideversion | default('0') != '1'
+  register: opnsense_unbound_hide
+  changed_when: true
+  failed_when: opnsense_unbound_hide.response.result | default('') != 'saved'
+
+- name: Apply Unbound advanced settings # noqa: no-handler
+  oxlorg.opnsense.raw:
+    url: unbound/service/reconfigure
+    action: post
+  when: opnsense_reload and opnsense_unbound_hide is changed
+  changed_when: true

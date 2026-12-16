@@ -98,6 +98,47 @@ def add_wireguard(root: ET.Element, defaults: Path, sec: Path) -> None:
         print("note: wg.pub is not the pfSense tunnel key; the role's first run replaces it (P3)")
 
 
+BCRYPT = re.compile(r"\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}")
+USERNAME = re.compile(r"[a-z][a-z0-9_.-]{0,31}")
+
+
+def add_pfsense_users(system: ET.Element, pfsense_config: Path, names: list[str]) -> None:
+    """Carry local users from a pfSense config.xml with their existing bcrypt
+    password hashes, so OpenVPN (server_tls_user: certificate plus local
+    password) keeps accepting the same people with the same passwords. The
+    API cannot do this: it stores a new password, not a hash.
+
+    Deliberately not carried: admin group membership (pfSense put both users
+    in "admins", page-all; here root is the only administrator), user
+    certificates (client side only), dashboard settings.
+    """
+    pf = ET.parse(pfsense_config).getroot()
+    existing = {u.findtext("name") for u in system.findall("user")}
+    for name in names:
+        if not USERNAME.fullmatch(name) or name in ("root", "admin"):
+            raise SystemExit(f"refusing to carry user {name!r}")
+        if name in existing:
+            raise SystemExit(f"user {name} already exists in the base config")
+        src = next((u for u in pf.findall("system/user") if u.findtext("name") == name), None)
+        if src is None:
+            raise SystemExit(f"user {name} not in {pfsense_config}")
+        pw = (src.findtext("bcrypt-hash") or "").strip()
+        if not BCRYPT.fullmatch(pw):
+            raise SystemExit(f"user {name}: no bcrypt hash in the pfSense config")
+        uid = (src.findtext("uid") or "").strip()
+        if not uid.isdigit() or int(uid) < 2000:
+            raise SystemExit(f"user {name}: unexpected uid {uid!r}")
+        u = ET.SubElement(system, "user", {"uuid": str(uuid.uuid4())})
+        for k, v in (("uid", uid), ("name", name), ("disabled", "1" if src.find("disabled") is not None else "0"),
+                     ("scope", "user"), ("expires", (src.findtext("expires") or "").strip()),
+                     ("authorizedkeys", ""), ("otp_seed", ""), ("shell", ""),
+                     # $2b$ and $2y$ are the same algorithm; PHP's password_verify reads both.
+                     ("password", pw), ("pwd_changed_at", ""), ("landing_page", ""), ("comment", ""),
+                     ("email", ""), ("apikeys", ""), ("priv", ""), ("language", ""),
+                     ("descr", (src.findtext("descr") or "").strip()), ("dashboard", "")):
+            ET.SubElement(u, k).text = v
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True)
@@ -112,6 +153,8 @@ def main() -> None:
     ap.add_argument("--opt-count", type=int, choices=[0, 1, 2], default=2)
     ap.add_argument("--wan-mac", help="clone this MAC on WAN (pfSense igb0)")
     ap.add_argument("--wireguard-defaults", help="role defaults file with opnsense_wireguard_*")
+    ap.add_argument("--pfsense-config", help="pfSense config.xml to carry --users from")
+    ap.add_argument("--users", default="", help="comma-separated local users to carry (OpenVPN)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
@@ -158,6 +201,12 @@ def main() -> None:
     # count(explode("|")) == 2, although add() writes key|hash|created|descr:
     # a four-field pre-seed boots fine and every API call answers 401.
     sub(user, "apikeys", f"{key}|{secret_hash}")
+
+    users = [u for u in a.users.split(",") if u]
+    if users and not a.pfsense_config:
+        raise SystemExit("--users needs --pfsense-config")
+    if users:
+        add_pfsense_users(system, Path(a.pfsense_config), users)
 
     ssh = sub(system, "ssh")
     sub(ssh, "group", "admins")

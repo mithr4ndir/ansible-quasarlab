@@ -36,12 +36,19 @@
       local-port: "{{ item.local_port }}"
       descr: "{{ item.description }}"
       pass: pass
+      # pfSense reflects every forward (natreflection purenat on each rule,
+      # 9 rdr rules on igb1 on 2026-12-15): LAN clients that resolve a public
+      # name to the WAN address still reach the LAN host.
+      natreflection: "{{ item.natreflection | default('purenat') }}"
     # Kept in one template each: an intermediate None or {} does not survive
     # Ansible 2.16's string templating as a value.
     opnsense_dnat_uuid: >-
       {{ (opnsense_dnat_by_descr[item.description] | default({})).uuid | default('') }}
+    # Whitespace control on the set tag matters: without it the value renders
+    # as " True", and "| bool" reads that as False, so no forward was ever
+    # created (staging VM, 2026-12-15: six rules skipped, none present).
     opnsense_dnat_differs: >-
-      {% set row = opnsense_dnat_by_descr[item.description] | default({}) %}
+      {%- set row = opnsense_dnat_by_descr[item.description] | default({}) -%}
       {{ row | length == 0
          or row['disabled'] != '0'
          or row['protocol'] != item.protocol
@@ -49,7 +56,8 @@
          or row['destination.port'] != item.destination_port
          or row['target'] != item.target
          or row['local-port'] != item.local_port
-         or row['pass'] != 'pass' }}
+         or row['pass'] != 'pass'
+         or row['natreflection'] | default('') != (item.natreflection | default('purenat')) }}
   oxlorg.opnsense.raw:
     url: >-
       {{ 'firewall/d_nat/add_rule' if opnsense_dnat_uuid | length == 0
