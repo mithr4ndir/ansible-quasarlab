@@ -23,7 +23,8 @@ truenas_plugin_nas_snapshot_lifetime_value: 1
 truenas_plugin_nas_snapshot_lifetime_unit: WEEK
 
 # iSCSI. The target name becomes <basename>:<name>, and the global basename is
-# iqn.2005-10.org.freenas.ctl, so this is pve_truenas_plugin_target_iqn.
+# iqn.2005-10.org.freenas.ctl, so this is the target_iqn of the truenas-plugin
+# entry in pve_truenas_plugin_storages.
 truenas_plugin_nas_target_name: proxmox-plugin
 # The existing portal, found by its listen address rather than by id.
 truenas_plugin_nas_portal_ip: 10.10.12.2

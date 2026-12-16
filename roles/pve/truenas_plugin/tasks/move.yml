@@ -1,7 +1,9 @@
 ---
-# Moves one batch of guests' disks from truenas-iscsi to the plugin storage,
-# online, with `qm disk move --delete 0`: the old zvol stays as unusedN until a
-# later gate deletes it, so a move is undone by moving the disk back.
+# Moves one batch of guests' disks from pve_truenas_plugin_move_source to
+# pve_truenas_plugin_move_target, both declared plugin storages, online, with
+# `qm disk move --delete 0`: the old volume stays as unusedN until it is
+# dropped, so a move is undone by moving the disk back. Used by the plugin
+# swap (gate 5) and by tank-split.
 # Included run_once by the swap playbook's `move` play. Never reboots, drains
 # or migrates a guest.
 
@@ -22,6 +24,8 @@
   ansible.builtin.assert:
     that:
       - pve_truenas_plugin_move_batch | length > 0
+      - pve_truenas_plugin_move_target in pve_truenas_plugin_storages | map(attribute='id') | list
+      - pve_truenas_plugin_move_source != pve_truenas_plugin_move_target
       - tnp_batch | length == pve_truenas_plugin_move_batch | length
       - tnp_batch | selectattr('template', 'defined') | selectattr('template', 'equalto', 1) | list | length == 0
       - tnp_batch | map(attribute='node') | difference(pve_truenas_plugin_storage_nodes) | length == 0
@@ -32,8 +36,10 @@
         | map('intersect', pve_truenas_plugin_move_batch | map('int') | list)
         | map('length') | max <= 1
     fail_msg: >-
-      Batch {{ pve_truenas_plugin_move_batch }} breaks a rule: every VMID must exist,
-      no templates (they are rebuilt, gate 6), every guest on a node in
+      Batch {{ pve_truenas_plugin_move_batch }} breaks a rule: the target
+      {{ pve_truenas_plugin_move_target }} must be a declared plugin storage other
+      than the source {{ pve_truenas_plugin_move_source }}, every VMID must exist,
+      no templates (moved by hand, runbook), every guest on a node in
       {{ pve_truenas_plugin_storage_nodes }}, a Kubernetes node only alone in its
       batch, and never {{ pve_truenas_plugin_never_together }} together.
     quiet: true

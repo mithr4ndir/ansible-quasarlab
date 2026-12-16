@@ -1,15 +1,194 @@
-# tank-split: an NVMe `flash` pool for the latency-sensitive data
+# tank-split: VM disks from tank to the flash NVMe mirror
 
-Decided by the user on 2026-12-16. Create a mirror pool `flash` on the two WD Black SN850X 4TB NVMes and move onto it:
-- the VM zvols (`tank/proxmox_plugin`);
-- the ISOs and Windows TPM state (`tank/isos`);
-- the Kubernetes PVCs (`tank/k8s`).
+Decision (user, 2026-12-16): a new pool `flash` (two WD SN850X 4 TB, mirrored)
+takes the VM disks. `tank` keeps media only. This file has two owners:
+- the Proxmox sections (1 to 7) are expert-proxmox's;
+- the NAS sections (pool, datasets, target, snapshots, replication, the SLOG
+  removal) are expert-truenas's, in section 8; the Kubernetes section (9) is k8s-core's.
 
-`tank` becomes the media pool. This page is planning only: nothing changes on the NAS until the user picks a window.
+**Status: planning.** Nothing changes until the user picks a window. Every PR
+merges inert behind `tank_split_enabled: false` (`group_vars/all/tank_split.yml`).
+The window flips that flag in one small PR.
 
-Sections: NAS (expert-truenas), Proxmox (expert-proxmox, to be added), Kubernetes (k8s-core).
+## 1. Names (agreed with expert-truenas, 2026-12-16)
 
-## Merging vs the window
+| what | value |
+|---|---|
+| pool | `flash`: single disk on nvme1 (SN850X 23524A803293) first, then mirrored with nvme0 |
+| zvol dataset | `flash/proxmox_plugin` (a sibling layout of `tank/proxmox_plugin`, never nested) |
+| ISO dataset | `flash/isos`, NFS export `/mnt/flash/isos` (replaces `/mnt/tank/isos`) |
+| iSCSI target | `proxmox-flash`, `iqn.2005-10.org.freenas.ctl:proxmox-flash` |
+| portal, initiator group | portal 4 (`10.10.12.2:3260`), initiator group 5: the same as `proxmox-plugin` |
+| API user and key | `proxmox_plugin`, the existing key. TrueNAS RBAC authorizes by method, not by dataset |
+| PVE storage | `truenas-flash`, type `truenasplugin`, nodes `pve2,pve`, content `images`, shared |
+| PVE ISO storage | id `NAS` unchanged; its NFS export path changes |
+
+## 2. Sequencing with the NAS (expert-truenas's rule)
+
+1. NAS (a): create `flash` as a single disk on nvme1. `tank` keeps its SLOG (nvme0) throughout the moves.
+2. PVE: register `truenas-flash` and move every disk (sections 4 and 5).
+3. NAS (c): remove `tank`'s log vdev only after the VMs have left (dry run: 0 bytes of mapping).
+4. NAS (d): attach nvme0 to `flash`, which makes the mirror (resilver of about 300 GiB, minutes).
+
+**Rule:** every move keeps its tank copy (`qm disk move --delete 0`, kept as
+`unusedN`) until (d) has finished resilvering **and** the first replication
+(`flash/proxmox_plugin` to `tank/replica/proxmox_plugin`) has completed. That
+way there are two copies throughout, and no window where a tank VM runs without
+the SLOG.
+
+## 3. What is on truenas-plugin today (read 2026-12-16)
+
+`tank/proxmox_plugin`: 47 zvols, **289 GiB used**. Data disks (virtual size):
+
+| node | guest | drives | state |
+|---|---|---|---|
+| pve | 100 npm | scsi0 54G, cloud-init | running |
+| pve | 101 windows-2022 | ide0 100G, efidisk0 | stopped |
+| pve | 104 timescaleDB | scsi0 54G, cloud-init | running |
+| pve | 107 musicbot | scsi0 32G, cloud-init | running |
+| pve | 108 ad | scsi0 100G, efidisk0 | stopped |
+| pve | 110 k8cluster1 | scsi0 150G, cloud-init (etcd scsi1 on SSD1 stays) | running |
+| pve | 112 nginx1 | scsi0 54G, cloud-init | running |
+| pve | 114 autopilot-win11 | scsi0 100G, efidisk0 | stopped |
+| pve | 119 postgresql | scsi0 54G, cloud-init | running |
+| pve | 121 llm1 | scsi0 64G, cloud-init (scsi1 250G on SSD2 stays) | running |
+| pve | 103 pbs1, 117 uptime-kuma | cloud-init only | running |
+| pve | templates 102, 9000, 9001, 9002 | base disks 10G, 54G, 32G, 32G, cloud-init | template |
+| pve2 | 106 palworld | scsi0 100G | stopped |
+| pve2 | 109 k8cluster2 | scsi0 150G, cloud-init (etcd scsi1 on ssd_1 stays) | running |
+| pve2 | 111 k8cluster3 | scsi0 150G, cloud-init (etcd scsi1 on ssd_2 stays) | running |
+| pve2 | 113 nginx2 | scsi0 54G, cloud-init | running |
+| pve2 | 115 jellyfin (HA) | scsi0 54G, cloud-init | running |
+| pve2 | 116 wazuh | scsi0 104G, cloud-init | running |
+| pve2 | 118 authentik | scsi0 54G, cloud-init | running |
+| pve2 | 105 command-center1, 120 pbs2 | cloud-init only | running |
+
+Not on it, and untouched: the local disks named above; `pbs-lab` (PBS,
+`192.168.1.61`, datastore on pbs1's local disks); the Windows TPM state disks
+on the `NAS` NFS storage (section 6).
+
+## 4. The window, PVE side (OPERATOR)
+
+Before:
+1. Every guest has a PBS backup newer than 24 hours.
+2. Silences per `truenas-plugin-swap.md` (the move play silences each guest itself).
+3. NAS (a) done: `flash` exists with `flash/proxmox_plugin`, target `proxmox-flash` and its extents mapping.
+4. Merge the flag PR (`tank_split_enabled: true`), then wait for, or run, the hourly
+   `ansible-proxmox`. It adds the `proxmox-flash` LVM reject and keeps the new
+   target's boot records automatic (#361).
+5. `scripts/run-truenas-plugin-swap.sh --tags storage --check --diff`, then without
+   `--check`. Expect `pvesm status` on both nodes: `truenas-flash truenasplugin active`.
+6. Canary, 5 minutes: full clone of template 9001 to `truenas-flash`
+   (`qm clone 9001 9103 --full --storage truenas-flash`), boot it, check the agent,
+   run `fio` for 2 minutes inside, check dmesg, then `qm destroy 9103`.
+
+Move: section 5, with
+`-e '{"pve_truenas_plugin_move_batch": [...], "pve_truenas_plugin_move_cloudinit": true}'`.
+The source (`truenas-plugin`), target (`truenas-flash`) and 600 MiB/s are the
+role defaults. Verify each batch with
+`TNP_SOURCE=truenas-plugin TNP_TARGET=truenas-flash tnp-batch.sh post`
+(running, agent, service probe, dmesg). Stop at the first failure or new alert.
+
+After the last batch: `grep -l 'truenas-plugin:' /etc/pve/nodes/*/qemu-server/*.conf`
+must list only configs whose sole matches are `unusedN` lines.
+
+Then Terraform: merge terraform-quasarlab #58 (`storage_pool` to `truenas-flash`).
+Its disks are in `ignore_changes`, so it needs no apply.
+
+## 5. Batches and estimated times
+
+Times are scaled from the plugin swap's measured gate 5 moves, which used the
+same cap, with both sides on tank. 54G took 2.4 to 2.6 min, and 150G took 5.7
+to 6.4 min. This time the write side is NVMe, so these estimates are on the
+safe side. Two streams run at once, one per node (`tnp-stream.sh`). Rules:
+- a Kubernetes node is always alone, and only one at a time cluster-wide;
+- nginx1 and nginx2 never run concurrently, with the VIP check between them;
+- cloud-init drives are replaced in place (`pve_truenas_plugin_move_cloudinit: true`).
+
+| batch | pve stream | est. | pve2 stream | est. |
+|---|---|---|---|---|
+| 1 | 101, 108, 114 (stopped Windows, offline copy) | 8 min | 106 (stopped), 118 authentik | 6 min |
+| 2 | 104, 107, 119, 103, 117 | 7 min | 115 jellyfin (HA), 116 wazuh | 7 min |
+| 3 | 100 npm, 121 llm1 | 6 min | 113 nginx2, 105, 120 (cloud-init only) | 3 min |
+| 4 | templates 102, 9000, 9001, 9002, by hand (below) | 6 min | VIP check, then nothing | |
+| 5 | 112 nginx1, then the VIP check | 3 min | | |
+| 6 | 110 k8cluster1 alone, Ready gate | 7 min | | |
+| 7 | | | 109 k8cluster2 alone, Ready gate | 7 min |
+| 8 | | | 111 k8cluster3 alone, Ready gate | 7 min |
+
+About 50 minutes of moving, so under an hour with the per-batch checks. Batches
+1 to 3 overlap across the streams (about 21 min wall), then 4 and 5 (9 min),
+then the three Kubernetes nodes back to back (about 21 min).
+
+Templates (the move play refuses templates). On pve, the gate 6 method:
+```
+qm disk move <id> scsi0 truenas-flash --delete 0
+qm set <id> --ide2 truenas-flash:cloudinit
+```
+PVE writes the copy as a base volume. Prove it with one full clone booted per
+template family (9001 and 9002), then destroy the clones.
+
+## 6. ISOs and the Windows TPM state: the NAS NFS storage
+
+PVE storage `NAS` is NFS `10.10.12.2:/mnt/tank/isos`, mounted at `/mnt/pve/NAS`,
+content `images,iso`. It holds 13 ISOs and the TPM state of the three Windows
+VMs (`NAS:101/vm-101-disk-0.raw`, the same for 108 and 114). Those three also
+reference ISOs as cdroms. It is not in Ansible or Terraform: it was created
+by hand.
+
+In the window, with 101, 108 and 114 stopped (they are today), after NAS
+section 8 has done the final incremental send of `tank/isos` to `flash/isos`
+and moved the share to `/mnt/flash/isos`. The export is a fixed parameter of an
+NFS storage, so this is a remove and re-add under the same id:
+```
+pvesm set NAS --disable 1
+umount /mnt/pve/NAS                    # on pve and on pve2
+pvesm remove NAS
+pvesm add nfs NAS --server 10.10.12.2 --export /mnt/flash/isos --path /mnt/pve/NAS --content images,iso
+pvesm status --storage NAS             # active on both nodes
+pvesm list NAS                         # 13 ISOs and the 3 tpmstate raws
+```
+Guest configs do not change: the volume ids keep the storage id `NAS`.
+
+Rollback: the same four steps with `--export /mnt/tank/isos`. tank keeps
+`tank/isos` until expert-truenas retires it.
+
+Backups: `pbs-lab` is untouched. PBS jobs and vzdump do not name a guest
+storage, and the next backups read the disks from `truenas-flash`. One backup
+plus a restore test of a moved guest closes the window.
+
+Follow-up, not in the window: bring `NAS` under Ansible
+(`community.proxmox.proxmox_storage` knows `nfs`). It is the only hand-made
+storage left.
+
+## 7. After the move: truenas-plugin stays, empty; the retire steps
+
+`truenas-plugin` stays defined (both nodes, active) with nothing on it
+except the `unusedN` tank copies, until the rule in section 2 releases them.
+Retiring it is the user's decision and a later change. When it comes, in order:
+1. Release the tank copies: on each guest's node, `qm set <id> --delete unusedN`.
+   The plugin frees the zvols on TrueNAS. Then check
+   `zfs list -r -t volume tank/proxmox_plugin` is empty.
+2. Prove nothing references it:
+   - `grep -l 'truenas-plugin:' /etc/pve/nodes/*/qemu-server/*.conf` is empty;
+   - `pvesm list truenas-plugin` is empty on both nodes.
+3. PR: drop the `truenas-plugin` entry from `pve_truenas_plugin_storages`, and
+   from `maintenance_evacuate_shared_storages`.
+4. `pvesm remove truenas-plugin`, by hand, or by a retire task added in that PR.
+   The role adds entries and never removes one.
+5. On each node, delete the `proxmox-plugin` iSCSI node record
+   (`iscsiadm -m node -T iqn.2005-10.org.freenas.ctl:proxmox-plugin -o delete`),
+   after logging out of the session.
+6. NAS (expert-truenas): delete the target `proxmox-plugin` and destroy
+   `tank/proxmox_plugin` with its snapshots and snapshot task.
+
+`wait-truenas-api` needs no change: it probes the API and the portal, not a target.
+
+## 8. NAS side (expert-truenas)
+
+Pool creation, datasets, the target, snapshot tasks, NFS exports, the replication to `tank/replica/proxmox_plugin`, the SLOG removal and the mirror attach are in `roles/truenas_tank_split`, run by `playbooks/tank-split.yml` one step at a time, behind the same flag. The NAS steps map onto section 2 as (a) = `pool` + `objects`, (c) = `remove_log`, (d) = `attach`.
+
+### Merging vs the window
 
 - **Merging the planning PRs changes nothing on a running system.**
   - `playbooks/tank-split.yml` is operator-run and on no timer.
@@ -23,7 +202,7 @@ ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e truenas_tan
 ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e truenas_tank_split_step=<step>
 ```
 
-## Names (agreed with expert-proxmox and k8s-core, 2026-12-16)
+### Names (agreed with expert-proxmox and k8s-core, 2026-12-16)
 
 | Object | Name |
 |---|---|
@@ -34,7 +213,7 @@ ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e truenas_tan
 | API user / key | the existing `proxmox_plugin` user and key. TrueNAS RBAC authorizes by method, not by dataset, so no second key is needed |
 | Second-medium copy | `tank/replica/proxmox_plugin`, replication task `flash-to-tank-replica` |
 
-## NAS facts (read-only, 2026-12-16)
+### NAS facts (read-only, 2026-12-16)
 
 | Fact | Value |
 |---|---|
@@ -49,7 +228,7 @@ ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e truenas_tan
 
 **Key consequence:** tank's SLOG must not go until **both** the VM zvols and `tank/k8s` have left `tank`. Without it, about 6 ZIL commits/s from k8s land on the SATA mirrors, including mirror-2 with its heavy 67 to 268 ms write tail (`reports/tank-mirror2-latency.md`). The `remove_log` step enforces this by measuring sync commits, not by checking which datasets exist.
 
-## Sequence (NAS side)
+### Sequence (NAS side)
 
 So that no window leaves the VMs on `tank` without a SLOG, and there are always two copies, `flash` starts as a **single disk** on the free NVMe and becomes a mirror at the end.
 
@@ -72,7 +251,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 - Do it with no incident in progress and load low. The 2026-09-20 wedge was an L2ARC removal issued into an already overloaded box; the step refuses at load1 >= 8 for that reason.
 - If the middleware job hangs, do not issue more `zpool` commands. Wait, and read `zpool status` once a minute.
 
-### Pool layout
+#### Pool layout
 
 - **Mirror of the two SN850X.** Each is 3.64 TiB, so about 3.6 TiB usable. Planned use is about 400G (VM data 309G, ISOs 59G, k8s 51G) plus growth. Quota on `flash/proxmox_plugin` 2.5 TiB: it bounds zvols; refquota would not.
 - ashift 12, the TrueNAS default, the same as tank.
@@ -82,7 +261,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 - No encryption, matching tank.
 - `sync=standard` everywhere. `sync=disabled` is rejected: the UPS battery is suspect and the data is SQLite and TSDB.
 
-### Datasets (the same properties as today)
+#### Datasets (the same properties as today)
 
 | Dataset | recordsize | acltype / aclmode | other |
 |---|---|---|---|
@@ -90,7 +269,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 | `flash/isos` | 16K | NFSV4 / PASSTHROUGH | NFS export as `/mnt/tank/isos` today: 3 networks, maproot root:wheel |
 | `flash/k8s` | 16K | POSIX / DISCARD | NFS export 192.168.1.0/24, maproot media:media |
 
-### Snapshot tasks and replication
+#### Snapshot tasks and replication
 
 - Snapshot tasks mirror tank's:
   - `flash/proxmox_plugin` hourly, recursive, kept 1 week, allow_empty false;
@@ -105,7 +284,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
   - Done in the window through the API, as a one-time LOCAL replication (`replication.run_onetime`), not as a shell `zfs send`.
   - It goes in the follow-up "moves" PR, behind the same flag. `objects` creates the empty `flash/k8s`, and the seed uses `allow_from_scratch` against it.
 
-### Rollback
+#### Rollback
 
 | After step | Rollback |
 |---|---|
@@ -114,7 +293,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 | `remove_log` | Re-add the log: `pool.update` tank with a log vdev on nvme0n1. Only possible before `attach` |
 | `attach` | `pool.detach` nvme0n1 from flash (flash back to one disk), then re-add it as tank's log |
 
-## Later: shrink tank after it is media-only (evaluation, no plan yet)
+### Later: shrink tank after it is media-only (evaluation, no plan yet)
 
 Goal: free the Inland SSDs by removing mirror-2 and mirror-3 with `zpool remove` (device evacuation).
 
@@ -139,11 +318,11 @@ Goal: free the Inland SSDs by removing mirror-2 and mirror-3 with `zpool remove`
 
 **Order:** tank media-only and stable for a week, then a scrub, then remove mirror-2 (the slow pair) and wait for completion and a scrub, then remove mirror-3, then replace bay 2.
 
-## On-site drive swap (Miami week, from 2026-12-21)
+### On-site drive swap (Miami week, from 2026-12-21)
 
 For the person standing at the NAS with a phone. Remote commands are run by the operator through expert-truenas, over SSH as `truenas_admin`, through the middleware API (`midclt`), with no GUI clicks. On-site steps are physical only.
 
-### Bay map (read 2026-12-16; bay N = kernel ataN = LED diskN, counting trays left to right)
+#### Bay map (read 2026-12-16; bay N = kernel ataN = LED diskN, counting trays left to right)
 
 | Bay | Device | Serial (on the label) | Firmware | vdev today | Action | Order |
 |---|---|---|---|---|---|---|
@@ -158,7 +337,7 @@ For the person standing at the NAS with a phone. Remote commands are run by the 
 
 The NVMes (flash, boot) are internal, not in the bays. **Before pulling any tray, read the serial printed on the drive label and compare it with this table.** sd letters can change after a reboot; serial and bay do not. On 2026-09-16 a helper pulled the wrong bay twice. Always confirm afterwards in the kernel log which port went down.
 
-### 1. Prerequisites, done REMOTELY before the trip, in this order
+#### 1. Prerequisites, done REMOTELY before the trip, in this order
 
 | # | Step | Who | Done when |
 |---|---|---|---|
@@ -188,7 +367,7 @@ Expected after steps 3 and 4: `tank` shows `mirror-0`, `mirror-1`, `indirect-2`,
 
 Why the wipe: the removed drives still hold old VM, ISO and k8s blocks. They are going back to a store, so they leave wiped.
 
-### 2. The fifth Inland (bay 2) and the drive to buy
+#### 2. The fifth Inland (bay 2) and the drive to buy
 
 Bay 2 (AK 00013, a bus-dropper from #193) is half of mirror-1 with the WD in bay 8. Buy **one 4TB 2.5 inch SATA TLC SSD with DRAM** before the visit; Micro Center Miami (the original store) is simplest. Proven choices for ZFS mirrors:
 
@@ -209,14 +388,14 @@ Do not buy another QLC or DRAM-less drive (Inland, WD Blue SA510, Crucial BX500)
 
 **If the new drive does not arrive:** do not pull bay 2. Pulling it leaves mirror-1 degraded on the bay 8 WD alone, so a single read error or a drop of that drive loses tank (media, the replica and the etcd backups on `tank/files`). Acceptable only for the hours between pull and resilver with a replacement in hand, never for days. Leave bay 2 in place (it has run since 2026-09-16) and RMA the other four now.
 
-### 3. Physical procedure (user on site, operator on the phone)
+#### 3. Physical procedure (user on site, operator on the phone)
 
 1. **Operator:** `sudo touch /run/bay-leds.hold`, then light the trays: bays 1, 3, 4 and 5 **blue** (pull), bay 2 **red** (not yet), bays 6, 7 and 8 **green** (never). The user reads the colors back, left to right, before touching anything.
 2. **User:** for each of bays 3, 4, 5 and 1, in that order: pull the tray, **read the label serial aloud**, and compare it with the table. **Operator:** after each pull, `journalctl -k --since -2min | grep -E "ata[0-9]: SATA link down"` must name that bay's port, and `zpool status tank` must stay ONLINE with no change.
 3. Insert the new drive in bay 1 and continue with section 2, steps 2 to 6.
 4. **Operator:** `sudo rm /run/bay-leds.hold`. Final check: `zpool status tank` shows mirror-0 and mirror-1 ONLINE, no errors, and the indirect vdevs.
 
-### 4. Rollback
+#### 4. Rollback
 
 | Situation | Rollback |
 |---|---|
@@ -225,11 +404,11 @@ Do not buy another QLC or DRAM-less drive (Inland, WD Blue SA510, Crucial BX500)
 | The new drive is faulty during resilver | `midclt call pool.detach 1 '{"label": "<guid of the new member>"}'`. mirror-1 keeps bay 2 plus bay 8, unchanged; bay 2 stays |
 | Bay 2 was pulled before the resilver finished | Re-insert it and run `pool.online` (as above), then let the resilver finish first |
 
-### 5. Plan B: prerequisites not finished before the trip
+#### 5. Plan B: prerequisites not finished before the trip
 
 Pull nothing that is still a pool member. Bring the new drive anyway. If a bay is free by then, do only section 2 (replace bay 2). RMA only drives that are already out of the pool. The rest wait for a later visit or a second purchase.
 
-### 6. What to carry to Micro Center
+#### 6. What to carry to Micro Center
 
 - All five Inland drives, labels readable, in anti-static bags.
 - The original receipt: Micro Center Miami, 2025-01-16, ref 185-PO-111768, Inland Platinum 4TB SKU 661249 x5.
@@ -238,12 +417,7 @@ Pull nothing that is still a pool member. Bring the new drive anyway. If a bay i
 - Serials: IB24AK0004S00013, IB24AK0004S00064, IB24AK0004S00004, IB24AJ0004S00183, IB24AJ0004S00059.
 - Ask for a refund or for non-Inland replacements. Like-for-like replacements of the same model would bring the same two failure modes back.
 
-
-## Proxmox (expert-proxmox)
-
-_To be added by expert-proxmox: the `truenas-flash` storage entry, the per-guest moves, ISOs and TPM state, and rollback._
-
-## Kubernetes (k8s-core)
+## 9. Kubernetes (k8s-core)
 
 Measured read-only on 2026-12-16, around 16:30Z. Nothing changed.
 

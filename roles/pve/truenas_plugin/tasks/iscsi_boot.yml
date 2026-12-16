@@ -36,9 +36,10 @@
   when: pve_truenas_plugin_iscsid_conf.stat.exists
 
 # Lines read "10.10.12.2:3260,1 iqn...:proxmox-cluster"; the result is a list
-# of [iqn, portal] for every target except the plugin's. No backslashes in the
+# of [iqn, portal] for every target except the declared plugin storages'
+# (all of them: a storage left out here would stop logging in at boot). No backslashes in the
 # regex: see the Jinja escaping landmine in AGENTS.md.
-- name: Select the node records that are not the plugin's target
+- name: Select the node records that are not a plugin storage's target
   ansible.builtin.set_fact:
     pve_truenas_plugin_foreign_nodes: >-
       {{ (pve_truenas_plugin_iscsi_nodes.stdout | default('')).splitlines()
@@ -47,7 +48,7 @@
          | map('first')
          | map('reverse')
          | map('list')
-         | rejectattr('0', 'equalto', pve_truenas_plugin_target_iqn)
+         | rejectattr('0', 'in', pve_truenas_plugin_storages | map(attribute='target_iqn') | list)
          | list }}
 
 - name: Stop the kernel logging into other targets at boot

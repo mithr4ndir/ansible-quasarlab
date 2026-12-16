@@ -123,7 +123,7 @@
 # Disk moves, one batch per run: -e '{"pve_truenas_plugin_move_batch": [106]}'.
 # Never part of a plain run: the batch defaults to empty, and the tag is
 # `never` plus `move`, so only `--tags move` reaches it.
-- name: Move one batch of guest disks to the plugin storage
+- name: Move one batch of guest disks between plugin storages
   hosts: proxmox
   become: true
   gather_facts: false
@@ -165,7 +165,7 @@
               startsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_move_clock.stdout | int, utc=true) }}"
               endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_move_clock.stdout | int + pve_truenas_plugin_move_silence_minutes * 60, utc=true) }}"
               createdBy: truenas-plugin-swap.yml
-              comment: "TrueNAS plugin swap: online disk move of {{ item }}"
+              comment: "Online disk move of {{ item }}, {{ pve_truenas_plugin_move_source }} to {{ pve_truenas_plugin_move_target }}"
             status_code: 200
             timeout: 15
           loop: >-
@@ -220,7 +220,7 @@
 
     - name: Name the old storage for the guard
       ansible.builtin.set_fact:
-        tnp_old_storage: "{{ tnp_role_defaults.pve_truenas_plugin_move_source }}"
+        tnp_old_storage: "{{ tnp_role_defaults.pve_truenas_plugin_retired_storage }}"
 
     - name: Guard and remove, once, from the first storage node
       when: inventory_hostname == pve_truenas_plugin_storage_nodes | first

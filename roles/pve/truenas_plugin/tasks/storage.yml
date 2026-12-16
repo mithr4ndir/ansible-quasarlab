@@ -1,214 +1,35 @@
 ---
-# The cluster-wide storage entry. Included once (run_once) by
-# playbooks/truenas-plugin-swap.yml after the plugin is installed on every node
-# in pve_truenas_plugin_storage_nodes. Modelled on roles/pve/pbs_storage: the
-# secret is spent by exactly one conditional task, and the end state is
-# asserted from a fresh read rather than trusted from a return code.
-#
-# command, not a module: community.proxmox.proxmox_storage knows the built-in
-# storage types only, not a third-party plugin's `truenasplugin` type or its
-# tn_* options. pvesm is the interface PVE documents for those.
+# The cluster-wide storage entries, one per item of pve_truenas_plugin_storages.
+# Included once (run_once) by playbooks/truenas-plugin-swap.yml after the
+# plugin is installed on every node in pve_truenas_plugin_storage_nodes.
 
-# no_log: the result holds every entry's options, the old entry's
-# freenas_password and, once it exists, the new entry's tn_api_key.
-- name: Read the configured storages
-  ansible.builtin.command: pvesh get /storage --output-format json
-  register: pve_truenas_plugin_storages
-  changed_when: false
-  check_mode: false
-  no_log: true
-
-- name: Note whether the storage entry exists
-  ansible.builtin.set_fact:
-    pve_truenas_plugin_storage_present: >-
-      {{ pve_truenas_plugin_storage_id in
-         ((pve_truenas_plugin_storages.stdout | from_json) | map(attribute='storage') | list) }}
-    # From the NAS role on the run that created the key, otherwise from the
-    # wrapper's cached_op_read. Kept in a fact only for the one task below.
-    pve_truenas_plugin_api_key: >-
-      {{ hostvars['localhost']['truenas_plugin_api_key_new']
-         | default(lookup('ansible.builtin.env', pve_truenas_plugin_api_key_env), true) }}
-  no_log: true
-
-# Asked of each node directly, so `--tags storage` on its own is safe: a node
-# listed in pve_truenas_plugin_storage_nodes without the plugin would get an
-# entry it cannot serve. command, not a module: this asks PVE's own loader.
-- name: Assert every storage node has the plugin loaded
-  ansible.builtin.command:
-    argv:
-      - perl
-      - -e
-      - 'use PVE::Storage; PVE::Storage::Plugin->lookup("truenasplugin"); print "ok\n"'
-  register: pve_truenas_plugin_node_loaded
-  changed_when: false
-  check_mode: false
-  delegate_to: "{{ item }}"
-  loop: "{{ pve_truenas_plugin_storage_nodes }}"
-  failed_when: >-
-    (pve_truenas_plugin_node_loaded.rc != 0 or pve_truenas_plugin_node_loaded.stdout != 'ok')
-    and not ansible_check_mode
-
-- name: Assert the plugin API key is available before adding the storage
+# Checked before any entry is touched. A dataset inside another storage's
+# dataset would let two storages see the same zvols, and PVE frees every
+# volume a VMID owns on every storage when the guest is destroyed.
+- name: Assert the declared storages are distinct and never nested
   ansible.builtin.assert:
     that:
-      - pve_truenas_plugin_api_key | length > 0
+      - pve_truenas_plugin_storages | length > 0
+      - pve_truenas_plugin_storages | map(attribute='id') | unique | length == pve_truenas_plugin_storages | length
+      - pve_truenas_plugin_storages | map(attribute='dataset') | unique | length == pve_truenas_plugin_storages | length
+      - pve_truenas_plugin_storages | map(attribute='target_iqn') | unique | length == pve_truenas_plugin_storages | length
     fail_msg: >-
-      {{ pve_truenas_plugin_api_key_env }} is empty. It holds the 1Password item
-      "truenas-proxmox-plugin API key" (Infrastructure). Run through
-      scripts/run-truenas-plugin-swap.sh, which loads it with cached_op_read.
+      pve_truenas_plugin_storages must have unique ids, datasets and targets, and
+      no dataset inside another: {{ pve_truenas_plugin_storages }}
     quiet: true
-  when:
-    - not pve_truenas_plugin_storage_present | bool
-    # A first check-mode run cannot have created the key yet.
-    - not ansible_check_mode
 
-- name: Add the TrueNAS plugin storage, restricted to the staging nodes
-  ansible.builtin.command:
-    argv:
-      - pvesm
-      - add
-      - truenasplugin
-      - "{{ pve_truenas_plugin_storage_id }}"
-      - --tn_api_host
-      - "{{ pve_truenas_plugin_api_host }}"
-      - --tn_api_key
-      - "{{ pve_truenas_plugin_api_key }}"
-      - --tn_api_username
-      - "{{ pve_truenas_plugin_api_username }}"
-      - --tn_api_insecure
-      - "{{ pve_truenas_plugin_api_insecure | ternary('1', '0') }}"
-      - --tn_dataset
-      - "{{ pve_truenas_plugin_dataset }}"
-      - --tn_zvol_blocksize
-      - "{{ pve_truenas_plugin_zvol_blocksize }}"
-      - --tn_sparse
-      - "{{ pve_truenas_plugin_sparse | ternary('1', '0') }}"
-      - --tn_target_iqn
-      - "{{ pve_truenas_plugin_target_iqn }}"
-      - --tn_discovery_portal
-      - "{{ pve_truenas_plugin_portal }}"
-      - --tn_use_multipath
-      - "{{ pve_truenas_plugin_use_multipath | ternary('1', '0') }}"
-      - --content
-      - images
-      - --shared
-      - "1"
-      - --nodes
-      - "{{ pve_truenas_plugin_storage_nodes | join(',') }}"
-  # SECURITY: 2.1.24 keeps tn_api_key in /etc/pve/storage.cfg (it has no
-  # sensitive-properties support on PVE 8), so the key is readable by root on
-  # every node, the same exposure the old entry's root password has today, but
-  # scoped to the least-privilege proxmox_plugin user. Never in the log.
-  no_log: true
-  when: not pve_truenas_plugin_storage_present | bool
-
-- name: Read the live storage entry
-  ansible.builtin.command: pvesh get /storage/{{ pve_truenas_plugin_storage_id }} --output-format json
-  register: pve_truenas_plugin_live_raw
-  changed_when: false
-  check_mode: false
-  # The raw result carries tn_api_key; dropping it in the next set_fact does
-  # not clean what the callbacks (ARA, -v) already received.
-  no_log: true
-  # In check mode on a first run the entry does not exist yet.
-  failed_when: >-
-    pve_truenas_plugin_live_raw.rc != 0
-    and not (ansible_check_mode and not pve_truenas_plugin_storage_present | bool)
-
-- name: Record the live storage entry, without the key
-  ansible.builtin.set_fact:
-    pve_truenas_plugin_live: >-
-      {{ (pve_truenas_plugin_live_raw.stdout | from_json) | dict2items
-         | rejectattr('key', 'equalto', 'tn_api_key') | items2dict }}
-  when: pve_truenas_plugin_live_raw.rc == 0
-  # The filter above drops the key; no_log as well, so a regression in the
-  # filter still never reaches the log.
-  no_log: true
-
-# The placement and connection fields are fixed parameters: PVE refuses to
-# change them in place, and changing them would orphan every volume. Fail
-# rather than reconcile.
-- name: Assert the fixed parameters match the intent
+- name: Assert no storage dataset sits inside another
   ansible.builtin.assert:
-    that:
-      - pve_truenas_plugin_live.type == 'truenasplugin'
-      - pve_truenas_plugin_live.tn_api_host == pve_truenas_plugin_api_host
-      - pve_truenas_plugin_live.tn_dataset == pve_truenas_plugin_dataset
-      - pve_truenas_plugin_live.tn_target_iqn == pve_truenas_plugin_target_iqn
-      - pve_truenas_plugin_live.tn_discovery_portal == pve_truenas_plugin_portal
-    fail_msg: >-
-      Storage {{ pve_truenas_plugin_storage_id }} has fixed parameters that differ
-      from the role: {{ pve_truenas_plugin_live }}. Fix by a deliberate remove and
-      re-add (runbook), never by editing storage.cfg.
+    that: not item.1.startswith(item.0 ~ '/')
+    fail_msg: "{{ item.1 }} is inside {{ item.0 }}: two storages would see the same zvols."
     quiet: true
-  when: pve_truenas_plugin_live is defined
+  loop: >-
+    {{ pve_truenas_plugin_storages | map(attribute='dataset')
+       | product(pve_truenas_plugin_storages | map(attribute='dataset')) | list }}
 
-- name: Decide whether the mutable parameters drifted
-  ansible.builtin.set_fact:
-    pve_truenas_plugin_needs_set: >-
-      {{ (pve_truenas_plugin_live.nodes | default('')).split(',') | sort
-           != pve_truenas_plugin_storage_nodes | sort
-         or pve_truenas_plugin_live.content | default('') != 'images'
-         or (pve_truenas_plugin_live.shared | default(0) | int) != 1
-         or pve_truenas_plugin_live.tn_api_username | default('') != pve_truenas_plugin_api_username
-         or (pve_truenas_plugin_live.tn_use_multipath | default(1) | int)
-              != (pve_truenas_plugin_use_multipath | ternary(1, 0))
-         or (pve_truenas_plugin_live.tn_sparse | default(0) | int)
-              != (pve_truenas_plugin_sparse | ternary(1, 0)) }}
-  when: pve_truenas_plugin_live is defined
-
-# This is how the storage widens from pve2 to both nodes: a PR changes
-# pve_truenas_plugin_storage_nodes and the next swap run applies it.
-- name: Reconcile nodes, content and the other mutable parameters
-  ansible.builtin.command:
-    argv:
-      - pvesm
-      - set
-      - "{{ pve_truenas_plugin_storage_id }}"
-      - --nodes
-      - "{{ pve_truenas_plugin_storage_nodes | join(',') }}"
-      - --content
-      - images
-      - --shared
-      - "1"
-      - --tn_api_username
-      - "{{ pve_truenas_plugin_api_username }}"
-      - --tn_use_multipath
-      - "{{ pve_truenas_plugin_use_multipath | ternary('1', '0') }}"
-      - --tn_sparse
-      - "{{ pve_truenas_plugin_sparse | ternary('1', '0') }}"
-  changed_when: true
-  when:
-    - pve_truenas_plugin_live is defined
-    - pve_truenas_plugin_needs_set | bool
-
-- name: Read the storage status from every storage node
-  ansible.builtin.command: pvesm status --storage {{ pve_truenas_plugin_storage_id }}
-  register: pve_truenas_plugin_status
-  changed_when: false
-  check_mode: false
-  delegate_to: "{{ item }}"
-  loop: "{{ pve_truenas_plugin_storage_nodes }}"
-  when: not ansible_check_mode or pve_truenas_plugin_storage_present | bool
-
-# `active` is the plugin reaching TrueNAS over the WebSocket with the key and
-# reading the dataset. A storage that is configured but inactive is the
-# failure this play exists to catch.
-- name: Assert the storage is active on every storage node
-  ansible.builtin.assert:
-    that:
-      - item.stdout is search(pve_truenas_plugin_storage_id ~ '\\s+truenasplugin\\s+active')
-    fail_msg: >-
-      {{ pve_truenas_plugin_storage_id }} is not active on {{ item.item }}:
-      {{ item.stdout }}{{ item.stderr | default('') }}. Check
-      `journalctl -u truenas-plugin-broker` there.
-    quiet: true
-  loop: "{{ pve_truenas_plugin_status.results | default([]) | selectattr('stdout', 'defined') | list }}"
+- name: Register or reconcile each storage entry
+  ansible.builtin.include_tasks: storage_entry.yml
+  loop: "{{ pve_truenas_plugin_storages }}"
   loop_control:
-    label: "{{ item.item }}"
-  # A check run skips the `pvesm set` above, so a node it would add (gate 4
-  # widening pve2 to pve2,pve) is still disabled there. Check mode asserts
-  # only the nodes the live entry already serves; a real run asserts them all.
-  when: >-
-    not ansible_check_mode
-    or item.item in (pve_truenas_plugin_live.nodes | default('')).split(',')
+    loop_var: tnp_storage
+    label: "{{ tnp_storage.id }}"
