@@ -10,6 +10,12 @@ decide what the host logs into at boot, and (by design, none) multipath maps.
 This also counts the guest disks each storage holds on this node, which is how
 the migration off the old storage shows up over time.
 
+Every LUN also gets an info series naming its kernel disk (sdX), so dashboards
+can join node_exporter's node_disk_* on (instance, device) and see the plugin
+LUNs alone: the hosts' local SATA SSDs are sdX too. The guest it belongs to
+comes from the LUN's own device identification (VPD page 0x83), where TrueNAS
+puts the start of the zvol name, e.g. "vm-116-disk-0-cc".
+
 It only reads: sysfs, /etc/iscsi/nodes and /etc/pve. It runs no iscsiadm,
 multipath, pvesm or pvesh, so it adds no load on the NAS API and cannot hang
 on a stuck session. Paths are overridable for the tests.
@@ -36,6 +42,10 @@ NODE = os.environ.get("PSM_NODE") or socket.gethostname().split(".")[0]
 EXPECTED_TARGETS = os.environ.get("PSM_EXPECTED_TARGETS", "").split()
 
 DISK_KEY = re.compile(r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused)(\d+)$")
+# TrueNAS T10 vendor id after the 8 byte vendor: "<hex serial>-<zvol name>",
+# the name cut short by the field length.
+T10_VOLUME = re.compile(r"^[0-9a-f]+-(.+)$")
+GUEST_VOLUME = re.compile(r"^(?:vm|base)-(\d+)-")
 
 
 def short(iqn: str) -> str:
@@ -60,6 +70,43 @@ def hex_count(path: Path) -> int:
         return int(text, 0)
     except ValueError:
         return 0
+
+
+def lun_volume(lun: Path) -> str:
+    """Start of the zvol name from the LUN's VPD 0x83 T10 vendor id, or ""."""
+    try:
+        page = (lun / "vpd_pg83").read_bytes()
+    except OSError:
+        return ""
+    pos, end = 4, min(len(page), 4 + int.from_bytes(page[2:4], "big"))
+    while pos + 4 <= end:
+        codeset, kind, length = page[pos] & 0x0F, page[pos + 1] & 0x0F, page[pos + 3]
+        data = page[pos + 4:pos + 4 + length]
+        pos += 4 + length
+        # Designator type 1 (T10 vendor id), ASCII code set (2).
+        if kind == 1 and codeset == 2 and len(data) > 8:
+            text = data[8:].decode("ascii", "replace").strip("\x00").strip()
+            match = T10_VOLUME.match(text)
+            return match.group(1) if match else ""
+    return ""
+
+
+def lun_devices() -> list[tuple[str, str, str, str, str]]:
+    """(target, lun, sdX, vmid or "", volume prefix) for every attached LUN."""
+    out = []
+    for sess in sorted((SYS / "class" / "iscsi_session").glob("session*")):
+        target = read(sess / "targetname")
+        if not target:
+            continue
+        for lun in (sess / "device").glob("target*/*:*:*:*"):
+            blocks = sorted(b.name for b in (lun / "block").glob("*"))
+            if not blocks:
+                continue  # not (yet) a block device
+            volume = lun_volume(lun)
+            guest = GUEST_VOLUME.match(volume)
+            out.append((target, lun.name.rsplit(":", 1)[-1], blocks[0],
+                        guest.group(1) if guest else "", volume))
+    return sorted(out, key=lambda r: (r[0], int(r[1]) if r[1].isdigit() else 0, r[2]))
 
 
 def iscsi_sessions() -> tuple[Counter, Counter, Counter, Counter]:
@@ -171,6 +218,14 @@ def render() -> str:
         lines.append(f"pve_iscsi_luns{{{lbl}}} {luns[target]}")
         lines.append(f"pve_iscsi_scsi_io_errors{{{lbl}}} {errors[target]}")
         lines.append(f"pve_iscsi_scsi_io_timeouts{{{lbl}}} {timeouts[target]}")
+    lines += [
+        "# HELP pve_iscsi_lun_device_info Kernel disk behind each LUN, for joining node_disk_* on (instance, device). vmid and volume come from the LUN's VPD 0x83 id; volume is the start of the zvol name only.",
+        "# TYPE pve_iscsi_lun_device_info gauge",
+    ]
+    for target, lun, device, vmid, volume in lun_devices():
+        lines.append(
+            f'pve_iscsi_lun_device_info{{target="{esc(short(target))}",lun="{esc(lun)}",'
+            f'device="{esc(device)}",vmid="{esc(vmid)}",volume="{esc(volume)}"}} 1')
     lines += [
         "# HELP pve_iscsi_node_startup_automatic 1 when open-iscsi logs into this recorded target at boot.",
         "# TYPE pve_iscsi_node_startup_automatic gauge",

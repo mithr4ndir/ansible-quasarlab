@@ -51,6 +51,22 @@ template: 1
 VM_NO_DISK = "ide2: none,media=cdrom\nscsi0: /dev/disk/by-id/ata-X,size=1T\n"
 
 
+def vpd_pg83(t10_id: str, naa: bytes = bytes.fromhex("6589cfc00000054f45fc4bb41c9ea207")) -> bytes:
+    """VPD page 0x83 as TrueNAS serves it: a T10 vendor id, then an NAA id."""
+    t10 = b"TrueNAS " + t10_id.encode()
+    body = bytes([0x02, 0x01, 0x00, len(t10)]) + t10 + bytes([0x01, 0x03, 0x00, len(naa)]) + naa
+    return bytes([0x00, 0x83]) + len(body).to_bytes(2, "big") + body
+
+
+# (ioerr_cnt, iotmo_cnt, sdX, T10 vendor id after "TrueNAS "), one per LUN,
+# ids copied from pve on 2026-12-16 (32197df has its leading zero dropped).
+LUNS = [
+    ("0x2", "0x0", "sdd", "95bc7663-pve-weight-proxm"),
+    ("0x29", "0x1", "sde", "30a6e816-vm-116-disk-0-cc"),
+    ("0x2", "0x0", "sdz", "32197df-base-9000-disk-0"),
+]
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -63,10 +79,14 @@ def fake_host(root: Path, *, session_state: str = "LOGGED_IN", sessions: bool = 
         sess = sys_ / "class" / "iscsi_session" / "session1"
         write(sess / "targetname", PLUGIN + "\n")
         write(sess / "state", session_state + "\n")
-        for lun, (err, tmo) in enumerate([("0x2", "0x0"), ("0x29", "0x1"), ("0x2", "0x0")]):
+        for lun, (err, tmo, sd, t10) in enumerate(LUNS):
             dev = sess / "device" / "target7:0:0" / f"7:0:0:{lun}"
             write(dev / "ioerr_cnt", err + "\n")
             write(dev / "iotmo_cnt", tmo + "\n")
+            (dev / "block" / sd).mkdir(parents=True)
+            (dev / "vpd_pg83").write_bytes(vpd_pg83(t10))
+        # A LUN still attaching: no block device and no VPD yet, so no info line.
+        (sess / "device" / "target7:0:0" / "7:0:0:3").mkdir()
     (sys_ / "block").mkdir(parents=True, exist_ok=True)
     for i in range(mpath):
         write(sys_ / "block" / f"dm-{i}" / "dm" / "uuid", f"mpath-36589cfc00000{i}\n")
@@ -105,10 +125,32 @@ def run(env: dict) -> dict[str, float]:
 def test_session_luns_and_counters(tmp_path):
     s = run(fake_host(tmp_path))
     assert s[f'pve_iscsi_sessions{{target="proxmox-plugin",iqn="{PLUGIN}",state="LOGGED_IN"}}'] == 1
-    assert s['pve_iscsi_luns{target="proxmox-plugin"}'] == 3
+    assert s['pve_iscsi_luns{target="proxmox-plugin"}'] == 4
     assert s['pve_iscsi_scsi_io_errors{target="proxmox-plugin"}'] == 2 + 0x29 + 2
     assert s['pve_iscsi_scsi_io_timeouts{target="proxmox-plugin"}'] == 1
     assert s["pve_multipath_maps"] == 0
+
+
+def test_lun_device_info_names_the_kernel_disk_and_guest(tmp_path):
+    s = run(fake_host(tmp_path))
+    got = {k: v for k, v in s.items() if k.startswith("pve_iscsi_lun_device_info")}
+    assert got == {
+        'pve_iscsi_lun_device_info{target="proxmox-plugin",lun="0",device="sdd",vmid="",volume="pve-weight-proxm"}': 1,
+        'pve_iscsi_lun_device_info{target="proxmox-plugin",lun="1",device="sde",vmid="116",volume="vm-116-disk-0-cc"}': 1,
+        'pve_iscsi_lun_device_info{target="proxmox-plugin",lun="2",device="sdz",vmid="9000",volume="base-9000-disk-0"}': 1,
+    }
+
+
+def test_lun_device_info_survives_a_missing_or_odd_vpd_page(tmp_path):
+    env = fake_host(tmp_path)
+    luns = Path(env["PSM_SYS"]) / "class" / "iscsi_session" / "session1" / "device" / "target7:0:0"
+    (luns / "7:0:0:0" / "vpd_pg83").unlink()
+    (luns / "7:0:0:1" / "vpd_pg83").write_bytes(b"\x00\x83\x00\xff\x02\x01")  # truncated
+    (luns / "7:0:0:2" / "vpd_pg83").write_bytes(vpd_pg83("no serial prefix"))
+    s = run(env)
+    for lun, sd in (("0", "sdd"), ("1", "sde"), ("2", "sdz")):
+        key = f'pve_iscsi_lun_device_info{{target="proxmox-plugin",lun="{lun}",device="{sd}",vmid="",volume=""}}'
+        assert s[key] == 1
 
 
 def test_lost_session_is_zero_not_absent(tmp_path):
