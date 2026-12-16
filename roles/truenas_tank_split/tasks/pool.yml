@@ -1,0 +1,77 @@
+---
+# Step pool: create flash as a SINGLE disk on the first NVMe. The second NVMe
+# is tank's SLOG until the VMs and k8s have left tank (step remove_log), then
+# it is attached (step attach). Until then tank keeps every source copy.
+
+- name: Assert the first NVMe is the expected, unused disk
+  ansible.builtin.assert:
+    that:
+      - ts_unused | selectattr('name', 'equalto', truenas_tank_split_first_disk.name)
+        | selectattr('serial', 'equalto', truenas_tank_split_first_disk.serial) | list | length == 1
+    fail_msg: >-
+      {{ truenas_tank_split_first_disk.name }} with serial {{ truenas_tank_split_first_disk.serial }} is not in the
+      middleware's unused list. Do not create the pool on another disk.
+    quiet: true
+  when: not ts_flash
+
+- name: Create the flash pool on the first NVMe
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - pool.create
+      - "{{ {'name': truenas_tank_split_pool, 'encryption': false,
+             'topology': {'data': [{'type': 'STRIPE', 'disks': [truenas_tank_split_first_disk.name]}]}} | to_json }}"
+  become: true
+  when:
+    - not ts_flash
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Read the flash pool
+  ansible.builtin.command:
+    argv: [midclt, call, pool.query, "{{ [['name', '=', truenas_tank_split_pool]] | to_json }}"]
+  become: true
+  register: ts_flash_after
+  changed_when: false
+  check_mode: false
+
+- name: Turn autotrim on for flash
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.update
+      - "{{ (ts_flash_after.stdout | from_json | first).id | string }}"
+      - "{{ {'autotrim': 'ON'} | to_json }}"
+  become: true
+  when:
+    - ts_flash_after.stdout | from_json | length > 0
+    - (ts_flash_after.stdout | from_json | first).autotrim.parsed | default('off') != 'on'
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Read the flash root dataset
+  ansible.builtin.command:
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', truenas_tank_split_pool]] | to_json }}"]
+  become: true
+  register: ts_root
+  changed_when: false
+  check_mode: false
+
+- name: Set compression and atime on the flash root dataset
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.update
+      - "{{ truenas_tank_split_pool }}"
+      - "{{ truenas_tank_split_root_properties | to_json }}"
+  become: true
+  when:
+    - ts_root.stdout | from_json | length > 0
+    - (truenas_tank_split_root_properties.compression != ((ts_root.stdout | from_json | first).compression.value | default('')))
+      or (truenas_tank_split_root_properties.atime != ((ts_root.stdout | from_json | first).atime.value | default('')))
+    - not ansible_check_mode
+  changed_when: true

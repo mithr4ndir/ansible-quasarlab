@@ -1,0 +1,38 @@
+---
+# Step attach: the freed SN850X joins flash's single disk, making the mirror.
+# NVMe to NVMe resilver of what flash holds (~400G), minutes.
+
+- name: Record flash's data vdevs
+  ansible.builtin.set_fact:
+    ts_flash_data: "{{ ts_flash.topology.data | default([]) }}"
+
+- name: Refuse unless flash is one disk, tank's log is gone and the disk is free
+  ansible.builtin.assert:
+    that:
+      - ts_flash | length > 0
+      - ts_log_vdev | length == 0
+      - ts_flash_data | length == 1
+      - ts_unused | selectattr('name', 'equalto', truenas_tank_split_second_disk.name)
+        | selectattr('serial', 'equalto', truenas_tank_split_second_disk.serial) | list | length == 1
+    fail_msg: >-
+      Not attaching: flash={{ 'present' if ts_flash else 'absent' }},
+      tank log {{ 'still present' if ts_log_vdev else 'gone' }}, flash data vdevs={{ ts_flash_data | length }},
+      {{ truenas_tank_split_second_disk.name }} ({{ truenas_tank_split_second_disk.serial }}) unused:
+      {{ ts_unused | selectattr('name', 'equalto', truenas_tank_split_second_disk.name) | list | length == 1 }}.
+    quiet: true
+  when: ts_flash_data | selectattr('type', 'equalto', 'MIRROR') | list | length == 0
+
+- name: Attach the second NVMe to flash
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - pool.attach
+      - "{{ ts_flash.id | string }}"
+      - "{{ {'target_vdev': ts_flash_data[0].guid, 'new_disk': truenas_tank_split_second_disk.name} | to_json }}"
+  become: true
+  when:
+    - ts_flash_data | selectattr('type', 'equalto', 'MIRROR') | list | length == 0
+    - not ansible_check_mode
+  changed_when: true

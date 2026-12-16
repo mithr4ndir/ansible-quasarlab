@@ -1,0 +1,111 @@
+---
+# tank-split, NAS side: a fast mirror pool `flash` on the two WD Black SN850X
+# NVMes for the latency-sensitive data, with tank left as the media pool.
+# Runbook and evidence: docs/upgrades/tank-split.md.
+#
+# Nothing here runs on a timer. playbooks/tank-split.yml is operator-run, and
+# it ends at once unless tank_split_enabled (group_vars/all/tank_split.yml) is true
+# AND the operator names a step. The default step, plan, only reads.
+#
+# Steps, one per operator run, in this order (the doc gives the gates between them):
+#   plan        read and report, no writes (the default)
+#   pool        create `flash` as a single disk on the first NVMe, autotrim on
+#   objects     datasets, iSCSI target, snapshot tasks, replication to tank/replica
+#   remove_log  remove tank's SLOG; refused while tank still serves VM zvols or k8s
+#   attach      attach the second NVMe (the freed SLOG) to flash, making the mirror
+truenas_tank_split_step: plan
+truenas_tank_split_steps: [plan, pool, objects, remove_log, attach]
+
+truenas_tank_split_pool: flash
+truenas_tank_split_source_pool: tank
+
+# Disks by name AND serial: a name alone can drift across boots (the Inland
+# sd letters did). Read 2026-12-16. nvme1n1 carries a stale label of tank's
+# old L2ARC (pool_guid = tank, state L2CACHE) and the middleware lists it as
+# unused; pool.create wipes it.
+truenas_tank_split_first_disk: {name: nvme1n1, serial: 23524A803293}
+# Today tank's log vdev (partition below). Attached only after the remove_log step.
+truenas_tank_split_second_disk: {name: nvme0n1, serial: 24160W805392}
+truenas_tank_split_log_partuuid: a1bfbe13-bfc0-4e7c-92e4-c28c963225e6
+
+# Properties on the new pool's root dataset, inherited by everything below.
+# ashift is not settable through pool.create; TrueNAS creates every vdev at
+# ashift 12, the same as tank (zdb -C tank, 2026-12-16).
+truenas_tank_split_root_properties:
+  compression: LZ4
+  atime: "OFF"
+
+# Datasets, each with the properties its tank counterpart has today
+# (zfs get, 2026-12-16), so a move changes the medium and nothing else.
+# The zvols under proxmox_plugin are created by the Proxmox plugin, not here.
+truenas_tank_split_datasets:
+  - name: flash/proxmox_plugin
+    # quota, not refquota: refquota does not bound child zvols.
+    # 2.5 TiB of the ~3.6 TiB mirror: 1.7 TiB is provisioned today.
+    options: {quota: 2748779069440}
+  - name: flash/isos
+    options: {recordsize: 16K, acltype: NFSV4, aclmode: PASSTHROUGH}
+  - name: flash/k8s
+    options: {recordsize: 16K, acltype: POSIX, aclmode: DISCARD}
+
+# iSCSI. Same portal and initiator group as proxmox-plugin (one group, two
+# nodes); a second target so flash LUNs never share a LUN-id space with tank's.
+truenas_tank_split_target_name: proxmox-flash
+truenas_tank_split_portal_ip: 10.10.12.2
+truenas_tank_split_auth_networks: [10.10.12.0/24]
+# The group roles/truenas_plugin_nas created, found by its comment.
+truenas_tank_split_initiator_comment: "Proxmox nodes, truenas-proxmox-plugin"
+
+# NFS exports for the filesystem datasets, the same networks and maproot as
+# the tank shares they replace (sharing.nfs.query, 2026-12-16: id 3
+# /mnt/tank/isos, id 6 /mnt/tank/k8s). The tank shares are not touched here;
+# each consumer repoints in the window and the old share goes in a later PR.
+truenas_tank_split_nfs_shares:
+  - path: /mnt/flash/isos
+    networks: [10.10.12.0/24, 192.168.2.0/24, 192.168.1.0/24]
+    maproot_user: root
+    maproot_group: wheel
+  - path: /mnt/flash/k8s
+    networks: [192.168.1.0/24]
+    maproot_user: media
+    maproot_group: media
+
+# Periodic snapshots, the same schedule and retention as the tank tasks they
+# replace (pool.snapshottask.query, 2026-12-16: task 3 tank/proxmox_plugin
+# hourly 1 WEEK, task 2 tank/k8s daily 1 MONTH).
+truenas_tank_split_snapshot_tasks:
+  - dataset: flash/proxmox_plugin
+    lifetime_value: 1
+    lifetime_unit: WEEK
+    allow_empty: false
+    schedule: {minute: "0", hour: "*", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59"}
+  - dataset: flash/k8s
+    lifetime_value: 1
+    lifetime_unit: MONTH
+    allow_empty: true
+    schedule: {minute: "0", hour: "0", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59"}
+
+# Second-medium copy: nightly local replication of the VM zvols onto tank.
+# The NAS clock is America/Los_Angeles, so 03:30 local is 11:30Z (PST),
+# clear of the 10:10Z vzdump job.
+truenas_tank_split_replica_parent: tank/replica
+truenas_tank_split_replication:
+  name: flash-to-tank-replica
+  source: flash/proxmox_plugin
+  target: tank/replica/proxmox_plugin
+  schedule: {minute: "30", hour: "3", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59"}
+  lifetime_value: 2
+  lifetime_unit: WEEK
+
+# remove_log refuses while these datasets still take sync writes, measured as
+# ZIL commits over a sample (kernel objset kstats), not by whether the
+# datasets exist: the moved disks' tank copies and the read-only tank/k8s stay
+# until after `attach`. Baseline 2026-12-16 (2.6 days): tank/k8s 1.56M commits
+# (about 7/s) and 40.7 GB through the SLOG, VM zvols about 1.5M (about 7/s);
+# media about 0. Idle copies commit nothing.
+truenas_tank_split_sync_consumers: [tank/proxmox_plugin, tank/k8s]
+truenas_tank_split_sync_sample_s: 120
+# About 0.1/s: tolerates a stray fsync, refuses anything live (about 14/s today).
+truenas_tank_split_max_sync_commits: 12
+# and refuses on a busy box (the 2026-09-20 wedge began on an overloaded NAS)
+truenas_tank_split_max_load1: 8
