@@ -1,0 +1,71 @@
+---
+# Keeps every guest's CPU model at pve_guest_cpu_type. Runs once per cluster,
+# from the first Proxmox host; each `qm set` runs on the guest's own node.
+#
+# command, not a module: community.proxmox.proxmox_kvm can set the cpu, but
+# through the API with a token from the vault, and qm on the node needs none.
+# Read-only tasks set check_mode: false; the one write is skipped in check mode.
+
+- name: Read the cluster's guests
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: pve_guest_cpu_resources
+  changed_when: false
+  check_mode: false
+  run_once: true
+
+# /config returns pending values where they exist, so a change already
+# written and waiting for a reboot counts as done.
+- name: Read each guest's configured CPU
+  ansible.builtin.command: >-
+    pvesh get /nodes/{{ item.node }}/qemu/{{ item.vmid }}/config --output-format json
+  register: pve_guest_cpu_configs
+  changed_when: false
+  check_mode: false
+  run_once: true
+  loop: >-
+    {{ (pve_guest_cpu_resources.stdout | from_json)
+       | selectattr('type', 'equalto', 'qemu') | list }}
+  loop_control:
+    label: "{{ item.vmid }} {{ item.name | default('') }}"
+
+# The cpu option is "<type>" or "cputype=<type>", optionally followed by
+# ",flags=..." and the like. Only bare types are rewritten: a guest with extra
+# cpu options would lose them, so it is reported and left alone.
+- name: Work out which guests need the CPU model
+  ansible.builtin.set_fact:
+    pve_guest_cpu_todo: >-
+      {%- set out = [] -%}
+      {%- for r in pve_guest_cpu_configs.results -%}
+      {%-   set cpu = (r.stdout | from_json).cpu | default('kvm64') -%}
+      {%-   set parts = cpu.split(',') -%}
+      {%-   set kind = parts[0] | regex_replace('^cputype=', '') -%}
+      {%-   if (r.item.vmid | string) not in (pve_guest_cpu_exceptions | map('string') | list)
+               and kind != pve_guest_cpu_type -%}
+      {%-     set _ = out.append({'vmid': r.item.vmid, 'node': r.item.node,
+                                  'name': r.item.name | default(''), 'cpu': cpu,
+                                  'bare': parts | length == 1}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+  run_once: true
+
+- name: Refuse to rewrite a CPU line that carries more than the model
+  ansible.builtin.assert:
+    that: pve_guest_cpu_todo | rejectattr('bare') | list | length == 0
+    fail_msg: >-
+      These guests set cpu options beyond the model, which `qm set --cpu` would
+      drop: {{ pve_guest_cpu_todo | rejectattr('bare') | list }}. Add them to
+      pve_guest_cpu_exceptions with a reason, or fold the options into the code.
+    quiet: true
+  run_once: true
+
+- name: Set the CPU model (pending until each guest's next qm reboot)
+  ansible.builtin.command:
+    argv: [qm, set, "{{ item.vmid }}", --cpu, "{{ pve_guest_cpu_type }}"]
+  delegate_to: "{{ item.node }}"
+  run_once: true
+  changed_when: true
+  loop: "{{ pve_guest_cpu_todo }}"
+  loop_control:
+    label: "{{ item.vmid }} {{ item.name }}: {{ item.cpu }} -> {{ pve_guest_cpu_type }}"
+  when: pve_guest_cpu_enforce | bool
