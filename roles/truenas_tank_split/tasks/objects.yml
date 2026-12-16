@@ -3,11 +3,16 @@
 # nightly replication to tank. Every object is created only when absent;
 # an existing one that differs fails the run instead of being rewritten.
 
+# In check mode before the pool step has run, flash cannot exist yet. That is
+# expected, not a failure: every read below still runs, every create is
+# skipped, and the report at the end lists what a real run would create
+# (the same check-mode false negative as #317, #320 and #331).
 - name: Assert flash exists before anything is created on it
   ansible.builtin.assert:
     that: ts_flash | length > 0
     fail_msg: "Pool {{ truenas_tank_split_pool }} does not exist. Run the pool step first."
     quiet: true
+  when: not ansible_check_mode
 
 - name: Read the flash datasets
   ansible.builtin.command:
@@ -201,3 +206,22 @@
     label: "{{ item.path }}"
   when: not ansible_check_mode
   changed_when: true
+
+# --- Check mode: what a real run would create ----------------------------------
+- name: Report what --check would create
+  ansible.builtin.debug:
+    msg:
+      - "flash pool: {{ 'present' if ts_flash else 'absent (the pool step creates it first)' }}"
+      - "datasets to create: {{ truenas_tank_split_datasets | map(attribute='name')
+          | reject('in', ts_datasets.stdout | from_json | map(attribute='id') | list) | list }}"
+      - "target {{ truenas_tank_split_target_name }}: {{ 'exists' if ts_target.stdout | from_json | length > 0
+          else 'to create on portal ' ~ ts_portal_id ~ ', initiator group ' ~ ts_initiator_id }}"
+      - "snapshot tasks to create: {{ truenas_tank_split_snapshot_tasks | map(attribute='dataset')
+          | reject('in', ts_snaptasks.stdout | from_json | map(attribute='dataset') | list) | list }}"
+      - "replica parent {{ truenas_tank_split_replica_parent }}: {{ 'exists' if ts_replica_parent.stdout
+          | from_json | length > 0 else 'to create' }}"
+      - "replication {{ truenas_tank_split_replication.name }}: {{ 'exists' if ts_repl.results[0].stdout
+          | from_json | length > 0 else 'to create after its snapshot task' }}"
+      - "NFS exports to create: {{ truenas_tank_split_nfs_shares | map(attribute='path')
+          | reject('in', ts_shares.stdout | from_json | map(attribute='path') | list) | list }}"
+  when: ansible_check_mode

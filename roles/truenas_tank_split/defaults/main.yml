@@ -11,10 +11,11 @@
 #   plan        read and report, no writes (the default)
 #   pool        create `flash` as a single disk on the first NVMe, autotrim on
 #   objects     datasets, iSCSI target, snapshot tasks, replication to tank/replica
+#   seed_k8s    one-time copy of tank/k8s (snapshots, properties) onto the empty flash/k8s
 #   remove_log  remove tank's SLOG; refused while tank still serves VM zvols or k8s
 #   attach      attach the second NVMe (the freed SLOG) to flash, making the mirror
 truenas_tank_split_step: plan
-truenas_tank_split_steps: [plan, pool, objects, remove_log, attach]
+truenas_tank_split_steps: [plan, pool, objects, seed_k8s, remove_log, attach]
 
 truenas_tank_split_pool: flash
 truenas_tank_split_source_pool: tank
@@ -109,3 +110,12 @@ truenas_tank_split_sync_sample_s: 120
 truenas_tank_split_max_sync_commits: 12
 # and refuses on a busy box (the 2026-09-20 wedge began on an overloaded NAS)
 truenas_tank_split_max_load1: 8
+
+# seed_k8s: the one-time copy for k8s-core. tank/k8s holds 32 daily
+# auto-%Y-%m-%d_%H-%M snapshots (2026-12-16); all come across.
+truenas_tank_split_seed:
+  source: tank/k8s
+  target: flash/k8s
+  naming_schema: auto-%Y-%m-%d_%H-%M
+# Refuse to seed onto a flash/k8s holding more than this (it replaces the target).
+truenas_tank_split_seed_max_used: 1073741824

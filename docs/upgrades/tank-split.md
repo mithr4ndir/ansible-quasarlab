@@ -237,6 +237,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 | `plan` | Read and report: pools, unused disks, tank log vdev, load | none |
 | `pool` | `pool.create flash` STRIPE on nvme1n1 (serial asserted, must be in the middleware's unused list); autotrim ON; root lz4, atime off | flag PR merged; `--check` clean |
 | `objects` | datasets with tank's properties; target `proxmox-flash` on the existing portal and initiator group; snapshot tasks (proxmox_plugin hourly, 1 week; k8s daily, 1 month: same as tank tasks 3 and 2); NFS exports `/mnt/flash/isos` and `/mnt/flash/k8s` (same networks and maproot as today); `tank/replica` and the nightly replication | pool step done |
+| `seed_k8s` | One-time LOCAL replication `tank/k8s` to `flash/k8s` (all 32 daily snapshots, properties, ACLs): the API form of `zfs send -R`. Then tell k8s-core "flash/k8s READY" | objects done. **Refused** unless `flash/k8s` is empty (no snapshots, under 1 GiB), because the seed replaces the target |
 | moves | Proxmox: `qm disk move` per guest to `truenas-flash`; ISOs: send/recv with 101/108/114 stopped; k8s: per app (below) | objects done; each team's own gates |
 | `remove_log` | `pool.remove` of tank's log vdev | **Refused** while `tank/proxmox_plugin` or `tank/k8s` still takes sync writes: more than 12 ZIL commits in a 120 s sample (kernel objset kstats; today about 14/s). Also refused at load1 >= 8 or during a scrub or resilver. The gate measures activity, not presence: the moved disks' tank copies (the plugin's unusedN zvols, still with extents) and the read-only `tank/k8s` stay until after `attach`, and they commit nothing |
 | `attach` | `pool.attach` nvme0n1 to flash's disk, making the mirror (NVMe resilver, about 400G, minutes) | **Refused** unless the log is gone, flash has exactly one data vdev, and nvme0n1 (serial asserted) is unused |
@@ -280,9 +281,9 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
   - Target retention CUSTOM, 2 weeks. readonly SET. hold_pending_snapshots true. allow_from_scratch false.
   - About 300G on tank: cheap, and on a different medium from flash.
   - It does not replace PBS: it is the fast local restore point, and PBS stays the backup.
-- **Seeding k8s** (k8s-core asks for `zfs send -R` of `tank/k8s@seed`):
-  - Done in the window through the API, as a one-time LOCAL replication (`replication.run_onetime`), not as a shell `zfs send`.
-  - It goes in the follow-up "moves" PR, behind the same flag. `objects` creates the empty `flash/k8s`, and the seed uses `allow_from_scratch` against it.
+- **Seeding k8s** is the `seed_k8s` step: a one-time LOCAL replication (`replication.run_onetime`), not a shell `zfs send`.
+  - `objects` creates the empty `flash/k8s` and its export. The seed replaces that empty dataset (`allow_from_scratch`), keeping tank's properties but not its mountpoint.
+  - The data is as of tank's latest daily snapshot (00:00 NAS time). Each app's final state comes from k8s-core's per-app `rsync -aH --delete` with the writer stopped, run by k8s-core as `truenas_admin`: NAS-local, tank to flash only, never deleting on tank.
 
 #### Rollback
 

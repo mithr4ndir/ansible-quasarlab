@@ -350,3 +350,81 @@ def test_attach_is_a_no_op_once_flash_is_a_mirror():
     t = task("attach.yml", "Attach the second NVMe to flash")
     assert evaluate(t["when"], attach_vars(ts_flash=FLASH_MIRROR)) is False
     assert evaluate(t["when"], attach_vars()) is True
+
+
+# --- objects --check before the pool exists (seen on the live NAS, 2026-12-16) -
+
+def test_objects_check_mode_does_not_fail_before_flash_exists():
+    t = task("objects.yml", "Assert flash exists before anything is created on it")
+    # the reproduction: check mode, flash absent. Before the fix the assert ran and failed.
+    assert evaluate(t["when"], base_vars(ansible_check_mode=True)) is False
+    # a real run still refuses without flash
+    assert evaluate(t["when"], base_vars(ansible_check_mode=False)) is True
+    assert evaluate(t["ansible.builtin.assert"]["that"], base_vars(ansible_check_mode=False)) is False
+
+
+def test_objects_check_report_lists_what_a_real_run_creates():
+    t = task("objects.yml", "Report what --check would create")
+    assert evaluate(t["when"], base_vars(ansible_check_mode=True)) is True
+    assert evaluate(t["when"], base_vars(ansible_check_mode=False)) is False
+    v = base_vars(
+        ansible_check_mode=True,
+        ts_datasets={"stdout": "[]"},
+        ts_target={"stdout": "[]"}, ts_portal_id=4, ts_initiator_id=5,
+        ts_snaptasks={"stdout": "[]"}, ts_replica_parent={"stdout": "[]"},
+        ts_repl={"results": [{"stdout": "[]"}, {"stdout": "[]"}]},
+        ts_shares={"stdout": '[{"path": "/mnt/tank/isos"}, {"path": "/mnt/tank/k8s"}]'},
+    )
+    lines = [templar(v).template(m) for m in t["ansible.builtin.debug"]["msg"]]
+    assert lines[0] == "flash pool: absent (the pool step creates it first)"
+    assert "flash/proxmox_plugin" in lines[1] and "flash/k8s" in lines[1]
+    assert lines[2] == "target proxmox-flash: to create on portal 4, initiator group 5"
+    assert "/mnt/flash/isos" in lines[6] and "/mnt/flash/k8s" in lines[6]
+    for line in lines:
+        print(line)
+
+
+# --- seed_k8s: one-time copy, only onto an empty flash/k8s -------------------
+
+def seed_ok(**over) -> bool:
+    v = base_vars(ts_seed_dataset={"id": "flash/k8s", "used": {"parsed": 98304}}, ts_seed_snapshots=0)
+    v.update(over)
+    return evaluate(task("seed_k8s.yml", "Refuse unless flash/k8s exists and is still empty")
+                    ["ansible.builtin.assert"]["that"], v)
+
+
+def test_seed_runs_on_the_empty_dataset_objects_created():
+    assert seed_ok() is True
+
+
+@pytest.mark.parametrize("over", [
+    {"ts_seed_dataset": {}},                                                 # objects not run
+    {"ts_seed_snapshots": 32},                                               # already seeded
+    {"ts_seed_dataset": {"id": "flash/k8s", "used": {"parsed": 14 * 2**30}}},  # in use
+])
+def test_seed_refuses_to_replace_anything(over):
+    assert seed_ok(**over) is False
+
+
+def test_seed_threshold_has_a_case_either_side():
+    lim = D["truenas_tank_split_seed_max_used"]
+    assert seed_ok(ts_seed_dataset={"id": "flash/k8s", "used": {"parsed": lim - 1}}) is True
+    assert seed_ok(ts_seed_dataset={"id": "flash/k8s", "used": {"parsed": lim}}) is False
+
+
+def test_seed_payload_is_a_local_full_copy_with_tanks_snapshots():
+    t = task("seed_k8s.yml", "Seed flash/k8s from tank/k8s")
+    argv = t["ansible.builtin.command"]["argv"]
+    assert argv[2:4] == ["--job", "replication.run_onetime"]
+    p = __import__("json").loads(templar(base_vars()).template(argv[4]))
+    assert (p["source_datasets"], p["target_dataset"]) == (["tank/k8s"], "flash/k8s")
+    assert p["transport"] == "LOCAL" and p["properties"] is True and p["exclude_mountpoint_property"] is True
+    assert p["also_include_naming_schema"] == ["auto-%Y-%m-%d_%H-%M"]
+    assert p["readonly"] == "IGNORE" and p["retention_policy"] == "NONE"
+    assert "not ansible_check_mode" in t["when"]
+
+
+def test_seed_is_a_known_step_between_objects_and_remove_log():
+    steps = D["truenas_tank_split_steps"]
+    assert steps.index("objects") < steps.index("seed_k8s") < steps.index("remove_log")
+    assert (TASKS / "seed_k8s.yml").exists()
