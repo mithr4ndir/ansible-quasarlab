@@ -17,6 +17,11 @@ vm_baseline_sysctl:
   net.core.somaxconn: 1024
   net.ipv4.tcp_tw_reuse: 1
 
+# Per-host sysctl, merged over vm_baseline_sysctl (host wins). Set it in
+# host_vars so one host can tune itself without restating the fleet map.
+# npm uses it for BBR: see docs/decisions/2026-12-16-npm-tcp-bbr.md.
+vm_baseline_sysctl_host: {}
+
 # Thread ceiling.
 #
 # Every VM in this lab runs with Proxmox memory hotplug (hotplug=...,memory in
