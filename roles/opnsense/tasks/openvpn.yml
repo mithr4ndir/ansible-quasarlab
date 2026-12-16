@@ -1,0 +1,106 @@
+---
+# OpenVPN remote access, carried over from pfSense ovpns1 (2026-12-15 parity
+# audit). Same CA, server certificate and tls-crypt key, so the existing client
+# profiles (ladino's phone, last connected 2026-11-10) keep working unchanged.
+#
+# Public parts (CA and server certificate) are files in this role. The server
+# private key and the tls-crypt key come from 1Password item
+# "OPNsense OpenVPN" through scripts/run-opnsense.sh (cached_op_read), base64
+# encoded so each is one line. The CA private key is NOT imported: the router
+# only verifies client certificates, it never issues them.
+#
+# The local users the server authenticates against (ladino, damian) are not
+# managed here: the API stores a new password, not pfSense's existing hash, so
+# they are carried in the pre-seeded image (scripts/opnsense-preseed/mkconfig.py
+# --pfsense-config). This file runs before firewall.yml, whose rules need the
+# openvpn interface group that only exists once an instance does.
+
+- name: Assert OpenVPN key material is present
+  ansible.builtin.assert:
+    that:
+      - opnsense_openvpn_server_key_b64 | length > 0
+      - opnsense_openvpn_tls_key_b64 | length > 0
+    fail_msg: >-
+      OPNSENSE_OVPN_SERVER_KEY_B64 or OPNSENSE_OVPN_TLS_KEY_B64 is empty. Run
+      through scripts/run-opnsense.sh (1Password item "OPNsense OpenVPN").
+    quiet: true
+  no_log: true
+
+- name: Read the certificate authorities
+  oxlorg.opnsense.raw:
+    url: trust/ca/search
+    action: get
+  register: opnsense_trust_ca
+
+- name: Import the OpenVPN CA, certificate only, {{ opnsense_openvpn_server.ca }}
+  oxlorg.opnsense.raw:
+    url: trust/ca/add
+    action: post
+    data:
+      ca:
+        action: existing
+        descr: "{{ opnsense_openvpn_server.ca }}"
+        crt_payload: "{{ lookup('ansible.builtin.file', 'openvpn-ca.pem') }}"
+  when: >-
+    opnsense_trust_ca.response.rows | selectattr('descr', 'equalto', opnsense_openvpn_server.ca)
+    | list | length == 0
+  register: opnsense_trust_ca_add
+  changed_when: true
+  failed_when: opnsense_trust_ca_add.response.result | default('') != 'saved'
+
+- name: Read the certificates
+  oxlorg.opnsense.raw:
+    url: trust/cert/search
+    action: get
+  register: opnsense_trust_cert
+
+- name: Import the OpenVPN server certificate {{ opnsense_openvpn_server.certificate }}
+  oxlorg.opnsense.raw:
+    url: trust/cert/add
+    action: post
+    data:
+      cert:
+        action: import
+        descr: "{{ opnsense_openvpn_server.certificate }}"
+        crt_payload: "{{ lookup('ansible.builtin.file', 'openvpn-server.pem') }}"
+        prv_payload: "{{ opnsense_openvpn_server_key_b64 | b64decode }}"
+  when: >-
+    opnsense_trust_cert.response.rows | selectattr('descr', 'equalto', opnsense_openvpn_server.certificate)
+    | list | length == 0
+  register: opnsense_trust_cert_add
+  changed_when: true
+  failed_when: opnsense_trust_cert_add.response.result | default('') != 'saved'
+  no_log: true
+
+- name: OpenVPN tls-crypt key
+  oxlorg.opnsense.openvpn_static_key:
+    name: "{{ opnsense_openvpn_server.tls_key_name }}"
+    mode: crypt
+    key: "{{ opnsense_openvpn_tls_key_b64 | b64decode | trim }}"
+    reload: false
+  no_log: true
+
+- name: OpenVPN server {{ opnsense_openvpn_server.name }}
+  oxlorg.opnsense.openvpn_server:
+    name: "{{ opnsense_openvpn_server.name }}"
+    protocol: udp4
+    port: "{{ opnsense_openvpn_server.port }}"
+    mode: tun
+    topology: subnet
+    server_ip4: "{{ opnsense_openvpn_server.tunnel_network }}"
+    ca: "{{ opnsense_openvpn_server.ca }}"
+    certificate: "{{ opnsense_openvpn_server.certificate }}"
+    key: "{{ opnsense_openvpn_server.tls_key_name }}"
+    verify_client_cert: require
+    cert_depth: 1
+    authentication: SHA256
+    data_ciphers: "{{ opnsense_openvpn_server.data_ciphers }}"
+    auth_mode: [Local Database]
+    network_local: "{{ opnsense_openvpn_server.local_networks }}"
+    dns_servers: "{{ opnsense_openvpn_server.dns_servers }}"
+    mtu: "{{ opnsense_openvpn_server.tun_mtu }}"
+    mss_fix: true
+    keepalive_interval: "10"
+    keepalive_timeout: "60"
+    log_level: 1
+    reload: "{{ opnsense_reload }}"

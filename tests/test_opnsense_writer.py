@@ -274,13 +274,16 @@ RUNBOOK = (REPO / "docs" / "upgrades" / "opnsense-spare-cutover.md").read_text()
 ROLE_TASKS = REPO / "roles" / "opnsense" / "tasks"
 
 
-def test_runbook_creates_openvpn_before_the_first_role_run():
+def test_role_creates_openvpn_before_the_firewall_rules():
     # firewall.yml asserts every rule interface exists; openvpn exists only
-    # once an OpenVPN instance does, and the image has none.
+    # once an OpenVPN instance does, and the image has none. The role creates
+    # it (openvpn.yml) before the rules, so a fresh box converges in one run.
     assert "openvpn" in (ROLE_TASKS / "firewall.yml").read_text()
+    main = (ROLE_TASKS / "main.yml").read_text()
+    openvpn, firewall = order(main, "import_tasks: openvpn.yml", "import_tasks: firewall.yml")
+    assert openvpn < firewall
     phase_a = RUNBOOK[RUNBOOK.index("## 4. Phase A"):RUNBOOK.index("## 5. Phase B")]
-    openvpn, first_run = order(phase_a, "OpenVPN (migration runbook B8)", "scripts/run-opnsense.sh")
-    assert openvpn < first_run
+    assert "in the GUI" not in phase_a
 
 
 def test_phase_b_reruns_every_task_that_uses_the_lan_address():

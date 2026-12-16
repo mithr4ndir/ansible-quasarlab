@@ -8,8 +8,9 @@
 # docs/upgrades/opnsense-migration.md lists every such decision.
 #
 # Not managed here, done once at the console during bootstrap (see the
-# runbook): interface assignment, WAN MAC, LAN address, admin users, the API
-# key this role uses, the web GUI certificate, OpenVPN certificates.
+# runbook, or pre-seeded in the image by scripts/opnsense-preseed): interface
+# assignment, WAN MAC, LAN address, users, the API key this role uses, the web
+# GUI certificate. docs/upgrades/opnsense-parity.md maps every pfSense object.
 
 # API endpoint. The name must be in the web GUI certificate's SAN, because
 # certificate validation stays on (ssl_ca_file below).
@@ -23,6 +24,8 @@ opnsense_ssl_ca_file: /var/lib/ansible-quasarlab/opnsense/web-ca.pem
 opnsense_api_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_KEY') }}"
 opnsense_api_secret: "{{ lookup('ansible.builtin.env', 'OPNSENSE_API_SECRET') }}"
 opnsense_wireguard_private_key: "{{ lookup('ansible.builtin.env', 'OPNSENSE_WG_PRIVATE_KEY') }}"
+opnsense_openvpn_server_key_b64: "{{ lookup('ansible.builtin.env', 'OPNSENSE_OVPN_SERVER_KEY_B64') }}"
+opnsense_openvpn_tls_key_b64: "{{ lookup('ansible.builtin.env', 'OPNSENSE_OVPN_TLS_KEY_B64') }}"
 
 # Apply changes at the end of each section. False only for a dry build.
 opnsense_reload: true
@@ -45,10 +48,12 @@ opnsense_lan_network: 192.168.1.0/24
 opnsense_lan_address: 192.168.1.1
 
 # --- Gateways -----------------------------------------------------------
-# pfSense has gateway group "Internets": WAN_DHCP tier 1, XFINITY tier 2,
-# trigger downlosslatency. On 2026-12-13 XFINITY was down with 100 % loss and
-# the owner reports the Comcast service as cancelled, so the second WAN is off
-# by default. Set true to rebuild the failover pair (group via the GUI, the
+# pfSense's default gateway is group "Internets", whose only member is XFINITY
+# (tier 2, trigger downlosslatency); WAN_DHCP is not in it. XFINITY has 100 %
+# loss to its monitor (2026-12-13 and 2026-12-15, though igb2 still holds a
+# Comcast lease), so the group is down and pfSense falls back to WAN_DHCP:
+# every LAN rule's route-to resolves to igb0 23.121.20.1. The owner reports
+# the Comcast service as cancelled, so the second WAN is off by default. Set true to rebuild the failover pair (group via the GUI, the
 # API has no gateway group endpoint in 26.7).
 opnsense_xfinity_enabled: false
 opnsense_gateways:
@@ -143,6 +148,13 @@ opnsense_filter_rules:
     source_net: 192.168.2.0/24
     destination_port: "53"
     log: true
+  # pfSense logs VPN traffic into the LAN (three logged rules: to the LAN,
+  # RDP and ssh); one logged rule keeps that, the next one passes the rest.
+  - description: OpenVPN to LAN
+    interface: [openvpn]
+    source_net: 192.168.2.0/24
+    destination_net: 192.168.1.0/24
+    log: true
   - description: OpenVPN remote access
     interface: [openvpn]
     source_net: 192.168.2.0/24
@@ -202,6 +214,32 @@ opnsense_wireguard_peers:
     allowed_ips: [192.168.3.2/32]
     public_key: bOazFfb2xjEun0TuHXVqK7GWL2U2i1JEpqPMOKNF+j8=
     keepalive: 25
+
+# --- OpenVPN -------------------------------------------------------------
+# pfSense ovpns1, server_tls_user: certificate plus local user password.
+# Same CA, server certificate and tls-crypt key, so the existing client
+# profiles connect unchanged. Differences, each forced by OPNsense 26.7:
+# - binds to every address (pfSense bound the "Internets" group address);
+#   only the WAN pass rule admits 1194 from outside;
+# - mssfix is the automatic one derived from tun-mtu 1400 (pfSense: 1360);
+# - no AES-256-CBC fallback cipher: the module only accepts a fallback from
+#   the negotiated list; it served pre-2.4 clients that cannot negotiate GCM;
+# - fast-io, explicit-exit-notify and the 3600 s inactivity push are not
+#   settable through the collection module; the server works without them.
+# Server certificate openvpn_real expires 2027-12-10.
+opnsense_openvpn_enabled: true
+opnsense_openvpn_server:
+  name: OpenVPN remote access
+  port: 1194
+  tunnel_network: 192.168.2.0/24
+  ca: Nebulis-CA
+  certificate: openvpn_real
+  tls_key_name: ovpns1 tls-crypt
+  data_ciphers: [AES-256-GCM, AES-128-GCM, CHACHA20-POLY1305]
+  local_networks: [192.168.2.0/24, 192.168.1.0/24]
+  # pfSense pushed "dhcp-option DNS 192.168.2.1" as a custom option.
+  dns_servers: [192.168.2.1]
+  tun_mtu: "1400"
 
 # --- Remote syslog -------------------------------------------------------
 # TCP to the vector-aggregator TCP listener (same address and port as the

@@ -106,9 +106,9 @@ image on pve is deleted after use.
 
 | File | sha256 | What |
 |---|---|---|
-| `cfg-fw4b.xml` | `f46a324fc8788d7cbaa073cbdf47bc3744e715a5f045939d3e81c81771184c5a` | config.xml for the real box |
-| `preseed-fw4b.raw` (16 GiB) | `d053c076d8d0db11e62391666baf18b84c8a3a68a2466e8854f6e360f9967b89` | the never-booted OPNsense 26.7 disk with that config |
-| `writer-fw4b.img` (3.1 GiB) | `2f3919f3ad01fc30d6b71190c06c6b1cba14a8054ccf512ca5848f22f8803ff2` | the writer stick |
+| `cfg-fw4b.xml` | `3b1ca8b045140cd7ccc0abf1950cdb33d9849b426f9ca54bc96f104599eda549` | config.xml for the real box |
+| `preseed-fw4b.raw` (16 GiB) | `36b57ca15622f1c8a6053c8a44462e26a060d1ef76a965408d43eaa5dcd1eb51` | the never-booted OPNsense 26.7 disk with that config |
+| `writer-fw4b.img` (3.1 GiB) | `db4abc6ecccabf5ce71a98fc305a0ab671337a81cae0b94e872c8a7c22e3130f` | the writer stick (2026-12-15, parity audit) |
 
 What the pre-seeded image holds, built by `scripts/opnsense-preseed/mkconfig.py`:
 
@@ -116,7 +116,8 @@ What the pre-seeded image holds, built by `scripts/opnsense-preseed/mkconfig.py`
 mkconfig.py --base default-config.xml --secrets real/secrets --nic igb \
   --wan-index 0 --lan-index 1 --opt-count 2 --lan-ip 192.168.1.254 \
   --hostname core --console video --wan-mac 00:e0:97:1d:49:56 \
-  --wireguard-defaults roles/opnsense/defaults/main.yml --out real/cfg-fw4b.xml
+  --wireguard-defaults roles/opnsense/defaults/main.yml \
+  --pfsense-config pf/config-20261215.xml --users ladino,damian --out real/cfg-fw4b.xml
 ```
 
 - **Interfaces.** igb0 WAN, DHCP, MAC cloned to 00:e0:97:1d:49:56,
@@ -127,14 +128,15 @@ mkconfig.py --base default-config.xml --secrets real/secrets --nic igb \
 - **Root access.** Root ssh with keys only, on LAN, using cmd-center1's key.
   The root password is random, in `real/secrets/root.pw`, for the console
   only.
-- **API key** (`real/secrets/api.key`, `api.secret`). These become P2.
+- **API key** (`real/secrets/api.key`, `api.secret`), in 1Password "OPNsense API" (P2).
+- **Users ladino and damian** with their pfSense password hashes, for
+  OpenVPN; not administrators. Root's password is in 1Password "OPNsense root".
 - **Web GUI certificate** signed by the staging CA (`real/secrets/ca.pem`).
   Its SANs cover core.home.arpa, 192.168.1.1 and 192.168.1.254.
 - **WireGuard.** Instance WG-REMOTE, 192.168.3.1/24, port 51820, MTU 1420,
-  peer Laptop, all from the role defaults. **The key is a throwaway.** The
-  role's first run replaces it with the real pfSense key (P3), and the role
-  then compares it on every run. Nothing is allowed through WAN until the role
-  adds the firewall rules.
+  peer Laptop, all from the role defaults. **The key is the real pfSense tun_wg0 key**
+  (1Password "OPNsense WireGuard", P3); the role compares it on every run.
+  Nothing is allowed through WAN until the role adds the firewall rules.
 - **Console.** Video first, serial second.
 
 The writer, built by `scripts/opnsense-preseed/mkwriter.py`, is the official
@@ -239,8 +241,8 @@ Afterwards: `shred -u /var/tmp/writer-fw4b.img` on pve.
 | A6 | Helper sheet steps 8 and 9: LAN to the switch, WAN to the switch, power on. This is the staging topology from opnsense-migration.md section 4: WAN gets a LAN lease from pfSense and gives the box internet for updates. | |
 | A7 | `curl --cacert real/secrets/ca.pem https://192.168.1.254/api/core/firmware/status` with the image's API key. Also check that no DHCP server appeared: `nmap --script broadcast-dhcp-discover` or tcpdump port 67. | 200; only pfSense answers DHCP |
 | A8 | Update the firmware to 26.7.11 or later (System, Firmware, or `core/firmware/update`). The role refuses older. | product_version >= 26.7.11 |
-| A9 | P2: 1Password "OPNsense API" from `real/secrets/api.key` and `api.secret`. P3: "OPNsense WireGuard" from the pfSense config backup. Then `scripts/op-secret-refresh.sh opnsense_api_key opnsense_api_secret opnsense_wg_private_key`. P4: `scripts/run-cmd-center.sh --tags packages` (python3-httpx). | |
-| A10 | OpenVPN (migration runbook B8) in the GUI at https://192.168.1.254, **before the first role run**: the role's filter rules use the `openvpn` interface, which exists only once an OpenVPN instance does, and `firewall.yml` asserts every rule interface exists before it writes any rule. The image has no OpenVPN instance on purpose (its certificates and keys come from the pfSense backup, not from a generated image). | instance present; `firewall/filter/get_interface_list` lists `openvpn` |
+| A9 | P2 and P3 exist (created 2026-12-15): 1Password "OPNsense API", "OPNsense WireGuard", plus "OPNsense OpenVPN" and "OPNsense root". P4: `scripts/run-cmd-center.sh --tags packages` (python3-httpx). | `op item get` metadata only |
+| A10 | (No manual step any more.) The role creates the OpenVPN server itself, before the firewall rules that need its interface group (docs/upgrades/opnsense-parity.md). | |
 | A11 | `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.254 -e opnsense_lan_address=192.168.1.254 -e opnsense_ssl_ca_file=$HOME/stage-opn/real/secrets/ca.pem --skip-tags opnsense_dhcp`, twice | second run `changed=0` |
 | A12 | WireGuard key is the real one: `wireguard/server/search_server` shows pubkey `yMFpw30TMf9d99Fj/3KYm2hIEZ9WAyyYnkM+ia4WKVk=` | equal |
 | A13 | Encrypted config backup to `~/backups/opnsense/`, passphrase in 1Password, sha256 in the ledger | |
@@ -249,7 +251,7 @@ Afterwards: `shred -u /var/tmp/writer-fw4b.img` on pve.
 
 Before calling the helper:
 
-- Phase A is complete: A10 done, changed=0 twice in A11, A12 and A13 done.
+- Phase A is complete: changed=0 twice in A11, A12 and A13 done, and the parity checks in opnsense-parity.md hold on the box.
 - Staging VM 254 is still off.
 - The laptop is on mobile data with WireGuard configured.
 - Alertmanager silences are created by the operator (W1 in the migration

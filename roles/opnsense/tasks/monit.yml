@@ -1,0 +1,60 @@
+---
+# Process watchdog for the log shipper. pfSense got the Service Watchdog
+# package on 2026-12-14 to restart syslogd if it dies, because a dead syslogd
+# silently stops the router's logs reaching Loki (LogSourceSilent only says so
+# afterwards). OPNsense ships syslog-ng and Monit; Monit restarts a process
+# service that is not running when it has a start program. Monit mail alerts
+# stay unconfigured: alerting goes through Prometheus and Alertmanager.
+
+- name: Monit watches syslog-ng
+  oxlorg.opnsense.monit_service:
+    name: syslog_ng
+    description: Restart syslog-ng if it dies (pfSense Service Watchdog equivalent)
+    type: process
+    pidfile: /var/run/syslog-ng.pid
+    start: /usr/local/sbin/configctl syslog start
+    stop: /usr/local/sbin/configctl syslog stop
+    reload: false
+  register: opnsense_monit_syslog
+
+- name: Read Monit general settings
+  oxlorg.opnsense.raw:
+    url: monit/settings/get
+    action: get
+  register: opnsense_monit_settings
+
+- name: Enable Monit
+  oxlorg.opnsense.raw:
+    url: monit/settings/set
+    action: post
+    data:
+      monit:
+        general:
+          enabled: "1"
+  when: opnsense_monit_settings.response.monit.general.enabled | default('0') != '1'
+  register: opnsense_monit_enable
+  changed_when: true
+  failed_when: opnsense_monit_enable.response.result | default('') != 'saved'
+
+- name: Apply Monit # noqa: no-handler
+  oxlorg.opnsense.raw:
+    url: monit/service/reconfigure
+    action: post
+  when: opnsense_reload and (opnsense_monit_syslog is changed or opnsense_monit_enable is changed)
+  changed_when: true
+
+# reconfigure writes monitrc but does not start a stopped Monit (26.7, test
+# VM 2026-12-15: enabled, config valid, daemon not running, syslog-ng stayed
+# dead). Started here once; rc.conf.d then starts it on every boot.
+- name: Read the Monit service state
+  oxlorg.opnsense.raw:
+    url: monit/service/status
+    action: get
+  register: opnsense_monit_status
+
+- name: Start Monit
+  oxlorg.opnsense.raw:
+    url: monit/service/start
+    action: post
+  when: opnsense_reload and opnsense_monit_status.response.status | default('') != 'running'
+  changed_when: true

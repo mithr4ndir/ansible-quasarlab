@@ -241,3 +241,53 @@ def test_no_wireguard_option_leaves_the_base_alone(tmp_path, secrets):
     base_wg = ET.tostring(ET.parse(BASE).getroot().find("OPNsense/wireguard"))
     build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254")
     assert ET.tostring(load(tmp_path).find("OPNsense/wireguard")) == base_wg
+
+
+# --- Local users carried from pfSense (OpenVPN local auth) -----------------
+# Synthetic hashes: a fixed bcrypt-shaped string, not anyone's password.
+FAKE_HASH = "$2y$10$" + "A" * 53
+
+
+def pf_config(tmp_path: Path, users: list[tuple[str, str, str]]) -> Path:
+    p = tmp_path / "pf.xml"
+    body = "".join(
+        f"<user><scope>user</scope><name>{n}</name><descr>{n} desc</descr><uid>{uid}</uid>"
+        f"<groupname>admins</groupname><bcrypt-hash>{h}</bcrypt-hash></user>"
+        for n, uid, h in users)
+    p.write_text(f"<pfsense><system><user><name>admin</name><uid>0</uid></user>{body}</system></pfsense>")
+    return p
+
+
+def test_pfsense_users_keep_their_hash_but_not_admin(tmp_path, secrets):
+    pf = pf_config(tmp_path, [("ladino", "2000", FAKE_HASH), ("damian", "2001", FAKE_HASH)])
+    build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+          "--pfsense-config", str(pf), "--users", "ladino,damian")
+    system = load(tmp_path).find("system")
+    users = {u.findtext("name"): u for u in system.findall("user")}
+    assert set(users) == {"root", "ladino", "damian"}
+    for name, uid in (("ladino", "2000"), ("damian", "2001")):
+        u = users[name]
+        assert u.findtext("password") == FAKE_HASH and u.findtext("uid") == uid
+        assert u.findtext("scope") == "user" and u.findtext("disabled") == "0"
+        assert u.findtext("apikeys") == "" and u.findtext("authorizedkeys") == ""
+    admins = next(g for g in system.findall("group") if g.findtext("name") == "admins")
+    assert [m.text for m in admins.findall("member")] == ["0"]
+
+
+@pytest.mark.parametrize("users,hash_,err", [
+    ("root", FAKE_HASH, "refusing"),
+    ("admin", FAKE_HASH, "refusing"),
+    ("Bad Name", FAKE_HASH, "refusing"),
+    ("ghost", FAKE_HASH, "not in"),
+    ("ladino", "$6$sha512crypt", "no bcrypt hash"),
+])
+def test_pfsense_user_carry_refuses_bad_input(tmp_path, secrets, users, hash_, err):
+    pf = pf_config(tmp_path, [("ladino", "2000", hash_)])
+    r = build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+              "--pfsense-config", str(pf), "--users", users, check=False)
+    assert r.returncode != 0 and err in r.stderr
+
+
+def test_users_need_the_pfsense_config(tmp_path, secrets):
+    r = build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254", "--users", "ladino", check=False)
+    assert r.returncode != 0 and "--pfsense-config" in r.stderr

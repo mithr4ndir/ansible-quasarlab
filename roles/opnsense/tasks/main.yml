@@ -73,6 +73,13 @@
       ansible.builtin.import_tasks: wireguard.yml
       tags: [opnsense_wireguard]
 
+    # Before firewall.yml: its rules need the openvpn interface group, which
+    # exists only once an OpenVPN instance does.
+    - name: OpenVPN
+      ansible.builtin.import_tasks: openvpn.yml
+      when: opnsense_openvpn_enabled
+      tags: [opnsense_openvpn]
+
     - name: Firewall rules and port forwards
       ansible.builtin.import_tasks: firewall.yml
       tags: [opnsense_firewall]
@@ -80,6 +87,10 @@
     - name: Remote syslog
       ansible.builtin.import_tasks: syslog.yml
       tags: [opnsense_syslog]
+
+    - name: Monit process watchdog
+      ansible.builtin.import_tasks: monit.yml
+      tags: [opnsense_monit]
 
     - name: Prometheus node_exporter
       ansible.builtin.import_tasks: monitoring.yml
