@@ -323,6 +323,66 @@
     masked: true
   when: "'fancontrol.service' in fancontrol_unit.stdout"
 
+# Root on each node must reach every other node over ssh without a prompt, by
+# name, management IP and storage/migration IP. On 2026-12-16 `ssh -o
+# BatchMode=yes 192.168.1.11 true` from pve failed with "Host key verification
+# failed" because nothing knew pve2 under that name at all.
+#
+# Why root's own file and not the cluster one: /etc/ssh/ssh_known_hosts links to
+# /etc/pve/priv/known_hosts, the cluster-shared file PVE manages, and PVE 9 uses
+# its own /etc/pve/nodes/<node>/ssh_known_hosts with HostKeyAlias for migration.
+# Both belong to PVE and are left alone. A plain `ssh <ip>` typed by an operator
+# as root reads /root/.ssh/known_hosts (ssh -G: userknownhostsfile), so that is
+# the file managed here. Entries are only added, never removed.
+#
+# Each key is read from the node itself, not from facts, so a --limit pve run
+# still knows pve2's key. A node that is unreachable or has no ed25519 key is
+# skipped, and its entries are left as they are.
+- name: Keep the other cluster nodes in root's known_hosts
+  tags: [pve_known_hosts]
+  block:
+    - name: Read each cluster node's ed25519 host key
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      delegate_to: "{{ pve_known_hosts_node }}"
+      loop: "{{ groups[pve_cluster_known_hosts_group] | default([]) }}"
+      loop_control:
+        loop_var: pve_known_hosts_node
+      run_once: true
+      ignore_unreachable: true
+      failed_when: false
+      register: pve_known_hosts_keys
+
+    - name: Add the other nodes to root's known_hosts
+      ansible.builtin.known_hosts:
+        path: "{{ pve_cluster_known_hosts_path }}"
+        name: "{{ item.name }}"
+        key: "{{ item.name }} {{ item.key }}"
+        state: present
+      loop: "{{ pve_known_hosts_entries }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.node }})"
+      vars:
+        # One entry per peer name: its inventory name, the address part of
+        # pve_mgmt_address and of each pve_vmbr1_addresses entry. This node
+        # itself is never listed.
+        pve_known_hosts_entries: >-
+          {%- set out = [] -%}
+          {%- for r in pve_known_hosts_keys.results | default([]) -%}
+          {%- if r.pve_known_hosts_node != inventory_hostname and r.content is defined
+                and not (r.failed | default(false)) and not (r.unreachable | default(false)) -%}
+          {%- set fields = (r.content | b64decode).split() -%}
+          {%- if fields | length >= 2 and fields[0] == 'ssh-ed25519' -%}
+          {%- set peer = hostvars[r.pve_known_hosts_node] | default({}) -%}
+          {%- set addrs = [peer.pve_mgmt_address | default('')] + (peer.pve_vmbr1_addresses | default([])) -%}
+          {%- for name in [r.pve_known_hosts_node] + (addrs | select | map('split', '/') | map('first') | list) -%}
+          {%- set _ = out.append({'node': r.pve_known_hosts_node, 'name': name, 'key': fields[0] ~ ' ' ~ fields[1]}) -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+
 # Privileges of the inventory token's role. See pve_inventory_role_* in
 # defaults. Cluster-wide, so once per run. pveum, not community.proxmox: its
 # modules need an API token of their own, a 1Password read per run, while this
