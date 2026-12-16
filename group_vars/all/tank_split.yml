@@ -2,9 +2,9 @@
 # tank-split (docs/upgrades/tank-split.md): the VM disks move from tank to a
 # new NVMe mirror pool, flash; tank keeps media only.
 #
-# Off until the window. While false, merging any tank-split PR changes nothing
+# On since the tank-split window (operator GO). While false, merging any tank-split PR changes nothing
 # on a running system: no storage entry, dataset, target, replication or move,
 # and the hourly converge runs stay changed=0. The window flips this to true in
 # one small PR. Read by roles/pve/truenas_plugin (through group_vars/proxmox)
 # and by the NAS side (roles/truenas_plugin_nas, owned by expert-truenas).
-tank_split_enabled: false
+tank_split_enabled: true
