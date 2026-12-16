@@ -11,3 +11,12 @@ vector_npm_log_dir: /opt/npm/data/logs
 vector_crowdsec_metrics_endpoints:
   - http://127.0.0.1:6060/metrics
   - http://127.0.0.1:60601/metrics
+
+# BBR for the reverse proxy. Jellyfin streams to remote clients over one TCP
+# connection per chunk across ~86 ms of RTT; with cubic a single stream topped
+# out at 85 to 121 Mbps and 4K chunks (peaks ~59 Mbps) arrived slower than real
+# time, which showed up as 1 to 2 s pauses. fq gives BBR proper pacing.
+# See docs/decisions/2026-12-16-npm-tcp-bbr.md.
+vm_baseline_sysctl_host:
+  net.core.default_qdisc: fq
+  net.ipv4.tcp_congestion_control: bbr
