@@ -36,7 +36,7 @@ The window flips that flag in one small PR.
 way there are two copies throughout, and no window where a tank VM runs without
 the SLOG.
 
-## 3. What is on truenas-plugin today (read 2026-12-16)
+## 3. What is on truenas-plugin today (read 2026-12-16, re-read after both PVE 9 windows)
 
 `tank/proxmox_plugin`: 47 zvols, **289 GiB used**. Data disks (virtual size):
 
@@ -61,7 +61,8 @@ the SLOG.
 | pve2 | 115 jellyfin (HA) | scsi0 54G, cloud-init | running |
 | pve2 | 116 wazuh | scsi0 104G, cloud-init | running |
 | pve2 | 118 authentik | scsi0 54G, cloud-init | running |
-| pve2 | 105 command-center1, 120 pbs2 | cloud-init only | running |
+| pve2 | 105 command-center1 | scsi0 250G (parked here 2026-12-16 for the PVE 9 window; home is local `nvme_1tb`), cloud-init | running |
+| pve2 | 120 pbs2 | cloud-init only | running |
 
 Not on it, and untouched: the local disks named above; `pbs-lab` (PBS,
 `192.168.1.61`, datastore on pbs1's local disks); the Windows TPM state disks
@@ -97,28 +98,46 @@ Its disks are in `ignore_changes`, so it needs no apply.
 
 ## 5. Batches and estimated times
 
-Times are scaled from the plugin swap's measured gate 5 moves, which used the
-same cap, with both sides on tank. 54G took 2.4 to 2.6 min, and 150G took 5.7
-to 6.4 min. This time the write side is NVMe, so these estimates are on the
-safe side. Two streams run at once, one per node (`tnp-stream.sh`). Rules:
-- a Kubernetes node is always alone, and only one at a time cluster-wide;
-- nginx1 and nginx2 never run concurrently, with the VIP check between them;
-- cloud-init drives are replaced in place (`pve_truenas_plugin_move_cloudinit: true`).
+Updated 2026-12-16 after both nodes went to PVE 9 (same hosts as section 3).
+Every move is a same-host ONLINE `qm disk move` between plugin storages: no
+guest shutdown, no cross-node migration. Rules:
+- two streams at once, one per node (`tnp-stream.sh`), each capped at
+  300 MiB/s (`-e pve_truenas_plugin_move_bwlimit_kib=307200`), so the NAS
+  sees at most about 600 MiB/s: half of its 10G link, leaving room for the
+  running guests, and well inside the single flash NVMe (no SLOG involved);
+- a Kubernetes node moves alone, one at a time cluster-wide, at k8s-core's
+  "kN GO" (etcd 3/3); its etcd disk is local and stays, only scsi0 moves, no
+  drain; Ready, etcd 3/3 and the VIP before the next node;
+- nginx1 and nginx2 never move at the same time, VIP check between them;
+- cloud-init drives are replaced in place (`pve_truenas_plugin_move_cloudinit: true`);
+- 105 command-center1 runs the orchestration: its 250G disk goes back to local
+  `nvme_1tb` on pve2 by hand (`qm disk move 105 scsi0 nvme_1tb --delete 0
+  --bwlimit 307200`), not to flash, so flash carries 250G less and the
+  orchestrator does not depend on the NAS. That is a read from tank only.
+
+Times at 300 MiB/s, full virtual size (the gate 5 moves copied full size):
+54G 3.1 min, 100G 5.7, 150G 8.5, 250G 14.
 
 | batch | pve stream | est. | pve2 stream | est. |
 |---|---|---|---|---|
-| 1 | 101, 108, 114 (stopped Windows, offline copy) | 8 min | 106 (stopped), 118 authentik | 6 min |
-| 2 | 104, 107, 119, 103, 117 | 7 min | 115 jellyfin (HA), 116 wazuh | 7 min |
-| 3 | 100 npm, 121 llm1 | 6 min | 113 nginx2, 105, 120 (cloud-init only) | 3 min |
-| 4 | templates 102, 9000, 9001, 9002, by hand (below) | 6 min | VIP check, then nothing | |
+| 1 | 101, 108, 114 (stopped Windows, offline copy) | 17 min | 105 scsi0 to local nvme_1tb (by hand) | 14 min |
+| 2 | 104, 107, 119, 103, 117 | 8 min | 106 (stopped), 118 authentik | 9 min |
+| 3 | 100 npm, 121 llm1 | 7 min | 115 jellyfin (HA), 116 wazuh | 9 min |
+| 4 | templates 102, 9000, 9001, 9002, by hand (below) | 8 min | 113 nginx2, 120 (cloud-init only), VIP check | 4 min |
 | 5 | 112 nginx1, then the VIP check | 3 min | | |
-| 6 | 110 k8cluster1 alone, Ready gate | 7 min | | |
-| 7 | | | 109 k8cluster2 alone, Ready gate | 7 min |
-| 8 | | | 111 k8cluster3 alone, Ready gate | 7 min |
+| 6 | 110 k8cluster1 alone, gates | 9 min | | |
+| 7 | | | 109 k8cluster2 alone, gates | 9 min |
+| 8 | | | 111 k8cluster3 alone, gates | 9 min |
 
-About 50 minutes of moving, so under an hour with the per-batch checks. Batches
-1 to 3 overlap across the streams (about 21 min wall), then 4 and 5 (9 min),
-then the three Kubernetes nodes back to back (about 21 min).
+Batches 1 to 5 overlap across the streams: about 43 min wall (pve is the long
+stream). Then the three Kubernetes nodes back to back with gates: about 35 min.
+With the section 4 setup and canary (about 15 min) the PVE side is about
+1 h 35 min. The k8s PVC moves (section 9) are NAS-local and may overlap.
+
+Rollback per guest: every move keeps the tank copy as `unusedN` (section 2
+rule), so a bad guest goes back with `qm disk move <id> <disk> truenas-plugin`
+(online) or, stopped, by pointing the disk at the unused volume. Stop the
+window at the first failed `tnp-batch.sh post` or new alert.
 
 Templates (the move play refuses templates). On pve, the gate 6 method:
 ```
