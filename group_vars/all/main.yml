@@ -15,7 +15,7 @@ nginx_lb_key:  "/etc/nginx/certs/tls.key"
 # an unpinned state: that is how command-center1 silently sat at 1.33.3 against
 # a 1.33.11 cluster, and how it sat at 1.33.11 against a 1.35.12 cluster after
 # the 2026-12 node upgrades (two minors of skew; kubectl supports one).
-kube_version: "1.36.8-1.1"
+kube_version: "1.37.4-1.1"
 
 # Alertmanager base URL, the single source for everything that posts to it or
 # probes it: the Wazuh integration (wazuh_alertmanager_url), PVE notifications
