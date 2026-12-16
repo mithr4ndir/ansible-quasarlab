@@ -1,0 +1,7 @@
+---
+# How often the collector re-reads /etc/pve. Guest configs change rarely, so
+# 5 minutes is enough and keeps the alert window (20 minutes) meaningful.
+monitoring_pve_guest_config_interval: 5min
+# node_exporter's textfile directory, the same default every other textfile
+# writer here uses.
+monitoring_pve_guest_config_textfile_dir: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}"

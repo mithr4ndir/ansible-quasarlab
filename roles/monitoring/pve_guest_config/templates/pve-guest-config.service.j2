@@ -1,0 +1,16 @@
+[Unit]
+Description=Write PVE guest configuration metrics for the node_exporter textfile collector
+
+[Service]
+Type=oneshot
+Environment=TEXTFILE_DIR={{ monitoring_pve_guest_config_textfile_dir }}
+ExecStart=/usr/bin/python3 /usr/local/bin/pve-guest-config.py
+# A timer-driven oneshot that hangs stays `activating`, and systemd never
+# fires the timer again while it does (AGENTS.md landmines).
+TimeoutStartSec=60
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ monitoring_pve_guest_config_textfile_dir }}
