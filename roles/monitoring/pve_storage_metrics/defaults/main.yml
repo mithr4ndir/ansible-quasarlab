@@ -2,8 +2,9 @@
 # Targets that must always have a pve_iscsi_sessions line, so that a lost
 # session reads as 0 rather than as a missing series. The plugin's target,
 # from roles/pve/truenas_plugin.
-monitoring_pve_storage_expected_targets:
-  - "{{ pve_truenas_plugin_target_iqn | default('iqn.2005-10.org.freenas.ctl:proxmox-plugin') }}"
+monitoring_pve_storage_expected_targets: >-
+  {{ pve_truenas_plugin_storages | default([{'target_iqn': 'iqn.2005-10.org.freenas.ctl:proxmox-plugin'}])
+     | map(attribute='target_iqn') | list }}
 monitoring_pve_storage_interval: 60s
 # node_exporter's textfile directory, the same default every other textfile
 # writer here uses.

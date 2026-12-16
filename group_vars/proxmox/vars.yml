@@ -54,3 +54,20 @@ sshd_root_break_glass_keys: true
 pve_truenas_plugin_storage_nodes:
   - pve2
   - pve
+
+# The TrueNAS plugin storages (roles/pve/truenas_plugin). truenas-plugin is the
+# role default's one entry, repeated here; truenas-flash joins only once
+# tank_split_enabled (group_vars/all/tank_split.yml) is true. Names agreed with
+# expert-truenas, 2026-12-16: pool flash, target proxmox-flash, same portal,
+# initiator group, API user and key.
+pve_truenas_plugin_storage_tank:
+  id: truenas-plugin
+  dataset: tank/proxmox_plugin
+  target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-plugin
+pve_truenas_plugin_storage_flash:
+  id: truenas-flash
+  dataset: flash/proxmox_plugin
+  target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-flash
+pve_truenas_plugin_storages: >-
+  {{ [pve_truenas_plugin_storage_tank]
+     + ([pve_truenas_plugin_storage_flash] if tank_split_enabled | default(false) | bool else []) }}

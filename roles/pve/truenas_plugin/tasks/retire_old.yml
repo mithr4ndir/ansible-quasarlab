@@ -156,8 +156,8 @@
   ansible.builtin.assert:
     that:
       - not pve_truenas_plugin_old_module.stat.exists
-      - pve_truenas_plugin_status_after.stdout is not search(pve_truenas_plugin_move_source ~ '\\s')
-      - pve_truenas_plugin_status_after.stdout is search(pve_truenas_plugin_storage_id ~ '\\s+truenasplugin\\s+active')
+      - pve_truenas_plugin_status_after.stdout is not search(pve_truenas_plugin_retired_storage ~ '\\s')
+      - pve_truenas_plugin_status_after.stdout is search((pve_truenas_plugin_storages | first).id ~ '\\s+truenasplugin\\s+active')
     fail_msg: >-
       After retiring the old plugin on {{ inventory_hostname }}: FreeNAS.pm
       present {{ pve_truenas_plugin_old_module.stat.exists }}, storage status

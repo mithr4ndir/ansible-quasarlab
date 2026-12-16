@@ -84,7 +84,9 @@ maintenance_evacuate_cross_vendor_live: false
 # truenas-plugin serves both nodes since the plugin swap gate 4 (2026-12-15).
 # truenas-iscsi was retired at gate 8 the same day and is not listed: a disk
 # still naming it would otherwise be planned as shared and left behind.
-maintenance_evacuate_shared_storages: [truenas-plugin, NAS]
+# truenas-flash (tank-split, docs/upgrades/tank-split.md) is the same kind of
+# storage on the NAS flash pool; listing it before it exists changes nothing.
+maintenance_evacuate_shared_storages: [truenas-plugin, truenas-flash, NAS]
 # qm migrate --bwlimit, KiB/s, for every move. The migration network
 # (10.10.12.0/24, 10G) also carries iSCSI for every VM disk, and
 # datacenter.cfg sets no migration bwlimit (checked 2026-12-14). 512000 KiB/s
