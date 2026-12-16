@@ -126,7 +126,7 @@ allow all. OpenVPN: DNS (logged), several overlapping allows, then allow
 | D2 | DHCP server | Dnsmasq, same pool | Dnsmasq pings before offering, like ISC on pfSense. Kea does not by default, and the pool contains about 20 static cloud-init addresses, so with an empty lease table Kea could hand one out. Better still, later: move the pool to a range with no static hosts. |
 | D3 | UPnP / NAT-PMP | not installed | open port mapping for any LAN device. Install os-upnp only if a game or console needs it. |
 | D4 | Forward to 192.168.1.167 | dropped | dead host. |
-| D5 | labctl | not ported | it calls the pfSense API; it needs an OPNsense backend (Kea or Dnsmasq host API) before it can assign addresses again. |
+| D5 | pfSense API consumers | split | In this repo: the version reader has an OPNsense path behind `node_exporter_software_versions_router_api`, and the syslogd heal is removed when turned off (spare runbook, after a kept cut-over). labctl itself is not in any repository on command-center1 or GitHub (Windows workstation only): it calls the pfSense API and needs an OPNsense backend (Kea or Dnsmasq host API) or retirement. |
 | D6 | User damian | not created | create in the GUI if still needed; OpenVPN cert "Damians Cert" is imported either way. |
 | D7 | Redundant rules | dropped | LAN DNS-to-self, ssh, LAN to OpenVPN net and LAN to LAN 5045 are covered by the LAN allow; OpenVPN overlapping allows collapse to DNS plus allow-all from 192.168.2.0/24. |
 | D8 | WireGuard MTU | 1420 | the laptop already uses 1420. |

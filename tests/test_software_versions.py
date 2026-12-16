@@ -856,3 +856,116 @@ def test_script_uses_only_the_standard_library():
     # where nothing can be pip-installed. Python 3.11 is the oldest (PVE, PBS).
     imports = set(re.findall(r"^(?:from|import) (\w+)", SCRIPT.read_text(), re.M))
     assert imports <= {"__future__", "argparse", "json", "os", "platform", "re", "shutil", "subprocess", "sys", "tempfile", "time", "typing"}
+
+
+# --- OPNsense, behind node_exporter_software_versions_router_api (D5) -------
+
+@pytest.mark.parametrize("body,expected", [
+    (None, "26.7.11p1"),
+    ('{"product":{"product_version":"26.1"}}', "26.1"),
+    ('{"product":{}}', None),
+    ('{"product":{"product_version":"26.7; rm -rf /"}}', None),
+    ('{"product":"26.7"}', None),
+    ("not json", None),
+    ("[]", None),
+])
+def test_opnsense_responses(body, expected):
+    text = fx("opnsense-firmware-status.json") if body is None else body
+    assert sv.parse_opnsense_version(text) == expected
+
+
+def test_main_opnsense_success_and_failure(tmp_path):
+    out = tmp_path / "opn.prom"
+    assert sv.main(["--opnsense-json", str(FIX / "opnsense-firmware-status.json"), "--output", str(out)]) == 0
+    text = out.read_text()
+    _assert_valid_exposition(text)
+    assert 'software="opnsense",version="26.7.11p1",host="core.home.arpa"' in text
+    assert 'lab_software_remote_check_success{host="core.home.arpa"} 1' in text
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"status":"unauthorized"}')
+    assert sv.main(["--opnsense-json", str(bad), "--output", str(out)]) == 1
+    assert 'lab_software_remote_check_success{host="core.home.arpa"} 0' in out.read_text()
+    assert "lab_software_version{" not in out.read_text()
+
+
+def test_main_refuses_both_router_inputs(tmp_path):
+    with pytest.raises(SystemExit):
+        sv.main(["--pfsense-json", "-", "--opnsense-json", "-", "--output", str(tmp_path / "x")])
+
+
+def _opnsense_wrapper_env(tmp_path, have_cache=True, curl_rc=0):
+    env = _wrapper_env(tmp_path, True, fx("opnsense-firmware-status.json"), curl_rc=curl_rc)
+    lib = Path(env["LAB_SW_OP_CACHE_LIB"])
+    lib.write_text(
+        'cached_op_read() { [[ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]] || return 9; case "$1" in '
+        'opnsense_api_key) printf "%s" "KEYOPN123";; '
+        'opnsense_api_secret) ' + ('printf "%s" "SECRETOPN456";; ' if have_cache else "return 1;; ")
+        + '*) return 1;; esac; }\n'
+    )
+    curl = tmp_path / "bin" / "curl"
+    curl.write_text(
+        "#!/bin/bash\n"
+        f'printf "%s\\n" "$@" > "{tmp_path}/curl-args"\n'
+        'prev=""; for a in "$@"; do [[ "$prev" == --config ]] && cat "$a" > "' + str(tmp_path) + '/curl-config"; prev="$a"; done\n'
+        f"cat <<'EOF'\n{fx('opnsense-firmware-status.json')}\nEOF\n"
+        f"exit {curl_rc}\n"
+    )
+    env.update({"LAB_SW_ROUTER_API": "opnsense", "LAB_SW_PFSENSE_API_NAME": "core.home.arpa"})
+    return env
+
+
+def test_wrapper_opnsense_keeps_key_and_secret_off_the_command_line(tmp_path):
+    env = _opnsense_wrapper_env(tmp_path)
+    result = subprocess.run(["bash", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "curl-args").read_text().splitlines()
+    joined = "\n".join(args) + result.stdout + result.stderr
+    assert "KEYOPN123" not in joined and "SECRETOPN456" not in joined
+    assert (tmp_path / "curl-config").read_text() == 'user = "KEYOPN123:SECRETOPN456"\n'
+    assert "https://core.home.arpa/api/core/firmware/status" in args
+    assert "core.home.arpa:443:192.168.1.1" in args and "/etc/ca.pem" in args
+    assert not {"-k", "--insecure"} & set(args)
+    assert not Path(args[args.index("--config") + 1]).exists()
+    assert 'software="opnsense",version="26.7.11p1"' in (tmp_path / "pf.prom").read_text()
+
+
+def test_wrapper_opnsense_without_secret_makes_no_request(tmp_path):
+    env = _opnsense_wrapper_env(tmp_path, have_cache=False)
+    result = subprocess.run(["bash", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 1
+    assert not (tmp_path / "curl-args").exists()
+    assert 'lab_software_remote_check_success{host="core.home.arpa"} 0' in (tmp_path / "pf.prom").read_text()
+
+
+def test_wrapper_rejects_an_unknown_router(tmp_path):
+    env = _wrapper_env(tmp_path, True, "unused")
+    env["LAB_SW_ROUTER_API"] = "ipfire"
+    result = subprocess.run(["bash", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 2 and not (tmp_path / "curl-args").exists()
+
+
+@pytest.mark.parametrize("router,ca,name", [
+    ("pfsense", "/etc/lab-software-versions/pfsense-webconfigurator.pem", "pfSense-6472a30d900a2"),
+    ("opnsense", "/etc/lab-software-versions/opnsense-web-ca.pem", "core.home.arpa"),
+])
+def test_unit_follows_the_router_flag(router, ca, name):
+    unit = _render("lab-software-versions-pfsense.service.j2", node_exporter_software_versions_router_api=router)
+    assert f"Environment=LAB_SW_ROUTER_API={router}\n" in unit
+    assert f"Environment=LAB_SW_PFSENSE_CA={ca}\n" in unit
+    assert f"Environment=LAB_SW_PFSENSE_API_NAME={name}\n" in unit
+    assert "{%" not in unit
+
+
+def test_router_flag_defaults_to_pfsense_until_the_cutover():
+    assert _defaults()["node_exporter_software_versions_router_api"] == "pfsense"
+
+
+def test_opnsense_ca_is_public_and_signs_core_home_arpa():
+    pem = ROLE / "files" / "opnsense-web-ca.pem"
+    text = pem.read_text()
+    assert text.startswith("-----BEGIN CERTIFICATE-----") and text.count("BEGIN") == 1 and "PRIVATE" not in text
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not available")
+    out = subprocess.run(["openssl", "x509", "-in", str(pem), "-noout", "-ext", "basicConstraints"],
+                         capture_output=True, text=True, check=True).stdout
+    assert "CA:TRUE" in out

@@ -1,0 +1,30 @@
+---
+# Retire pfsense-syslog-heal when cmd_center_pfsense_syslog_heal_enabled is
+# false. Turned off at the OPNsense cut-over (docs/upgrades/
+# opnsense-spare-cutover.md, phase B): without this the timer would keep
+# running against a pfSense API that no longer exists. Every task is a no-op
+# on a host that never had it.
+
+- name: Check whether the pfsense-syslog-heal timer is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/pfsense-syslog-heal.timer
+  register: cmd_center_pfsense_syslog_heal_absent_timer
+
+- name: Stop and disable the pfsense-syslog-heal timer
+  ansible.builtin.systemd:
+    name: pfsense-syslog-heal.timer
+    state: stopped
+    enabled: false
+  when: cmd_center_pfsense_syslog_heal_absent_timer.stat.exists
+
+- name: Remove pfsense-syslog-heal files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/pfsense-syslog-heal.timer
+    - /etc/systemd/system/pfsense-syslog-heal.service
+    - /usr/local/bin/pfsense-syslog-heal
+    - /etc/pfsense-syslog-heal
+    - /var/lib/pfsense-syslog-heal
+  notify: Reload systemd

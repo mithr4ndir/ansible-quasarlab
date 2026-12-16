@@ -115,7 +115,7 @@ PR), **open** (a gap that is not IaC and needs an owner decision).
 | NTP | ntpd defaults, 2.pfsense.pool.ntp.org | ntpd defaults, opnsense pool | mapped |
 | Users | admin (root), ladino, damian; ladino and damian in admins | root, ladino, damian, with their **pfSense bcrypt hashes** (image) | fixed. The users were missing, and OpenVPN authenticates against them. Admin rights not carried (mapped): root is the only administrator, with its password in 1Password "OPNsense root". |
 | Groups | admins, all | admins (root) | mapped |
-| API keys | REST API package key ("for assigning IPs for labctl") | OPNsense API key for Ansible, 1Password "OPNsense API" | mapped. labctl still calls the pfSense REST API: **open (D5).** |
+| API keys | REST API package key ("for assigning IPs for labctl") | OPNsense API key for Ansible, 1Password "OPNsense API" | mapped. labctl still calls the pfSense REST API: **open (D5)**; the in-repo consumers (version reader, syslogd heal) are switchable by flag. |
 | SSH | on, all interfaces (WAN blocked by rules), passwords allowed | on, LAN only, root by key only | mapped, stricter |
 | Web GUI | HTTPS, alternate hostnames suchmuchwow.fun and s | HTTPS with a core.home.arpa certificate | dropped. The alternate names are an old DNS-rebinding allowlist entry. |
 | Console | video, serial 115200 | video first, serial second | match |

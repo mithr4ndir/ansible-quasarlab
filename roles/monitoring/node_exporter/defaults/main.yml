@@ -74,3 +74,13 @@ node_exporter_software_versions_pfsense_api_address: 192.168.1.1
 # (lab_software_remote_check_success 0) rather than skipping verification.
 node_exporter_software_versions_pfsense_api_name: pfSense-6472a30d900a2
 node_exporter_software_versions_pfsense_ca: /etc/lab-software-versions/pfsense-webconfigurator.pem
+
+# Which router the reader talks to. pfsense until the OPNsense cut-over, then
+# opnsense (docs/upgrades/opnsense-spare-cutover.md, phase B). For opnsense it
+# calls core.home.arpa (in the web certificate's SAN) at the same address,
+# pinned to files/opnsense-web-ca.pem (the CA that signed the pre-seeded web
+# certificate, valid to 2029-03-18), with the cache slugs opnsense_api_key and
+# opnsense_api_secret that scripts/run-opnsense.sh also uses.
+node_exporter_software_versions_router_api: pfsense
+node_exporter_software_versions_opnsense_api_name: core.home.arpa
+node_exporter_software_versions_opnsense_ca: /etc/lab-software-versions/opnsense-web-ca.pem

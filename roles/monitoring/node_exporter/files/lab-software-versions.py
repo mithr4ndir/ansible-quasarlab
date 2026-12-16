@@ -376,6 +376,21 @@ def parse_pfsense_version(text: str) -> str | None:
     return version
 
 
+def parse_opnsense_version(text: str) -> str | None:
+    """OPNsense GET /api/core/firmware/status: {"product": {"product_version":
+    "26.7.11_1", ...}, ...}. The version string already carries the patch
+    level the way OPNsense names it."""
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    product = payload.get("product") if isinstance(payload, dict) else None
+    version = product.get("product_version") if isinstance(product, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9][0-9A-Za-z._-]{0,31}", version):
+        return None
+    return version
+
+
 # ---------------------------------------------------------------------------
 # Output.
 # ---------------------------------------------------------------------------
@@ -598,14 +613,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="textfile to write; '-' for stdout")
     parser.add_argument("--node-exporter", default=DEFAULT_NODE_EXPORTER, help="node_exporter binary to ask for its version")
     parser.add_argument("--pfsense-json", help="read a pfSense /api/v2/system/version response from this file ('-' for stdin) instead of probing the local host")
-    parser.add_argument("--remote-host", default="core.home.arpa", help="host label for --pfsense-json")
+    parser.add_argument("--opnsense-json", help="read an OPNsense /api/core/firmware/status response from this file ('-' for stdin)")
+    parser.add_argument("--remote-host", default="core.home.arpa", help="host label for --pfsense-json and --opnsense-json")
     args = parser.parse_args(argv)
 
     now = time.time()
-    if args.pfsense_json is not None:
-        text = sys.stdin.read() if args.pfsense_json == "-" else (read_file(args.pfsense_json) or "")
-        version = parse_pfsense_version(text)
-        series = [Series("pfsense", version)] if version else []
+    if args.pfsense_json is not None and args.opnsense_json is not None:
+        parser.error("--pfsense-json and --opnsense-json are exclusive")
+    remote = args.pfsense_json if args.pfsense_json is not None else args.opnsense_json
+    if remote is not None:
+        text = sys.stdin.read() if remote == "-" else (read_file(remote) or "")
+        name = "pfsense" if args.pfsense_json is not None else "opnsense"
+        version = (parse_pfsense_version if name == "pfsense" else parse_opnsense_version)(text)
+        series = [Series(name, version)] if version else []
         content = render(series, now, host=args.remote_host, success=1 if version else 0)
         status = 0 if version else 1
     else:

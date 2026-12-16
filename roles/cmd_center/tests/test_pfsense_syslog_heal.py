@@ -440,3 +440,30 @@ def test_stat_reads_the_timer_path_before_the_enable_and_runs_under_check():
             assert "check_mode" not in t, t["name"]
     for t in (stat, _task(NOTE), _task(ENABLE)):
         assert "pfsense_syslog_heal" in t["tags"]
+
+
+# --- Retirement at the OPNsense cut-over -------------------------------------
+
+def _main_tasks():
+    return yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())
+
+
+def test_heal_is_removed_when_turned_off():
+    tasks = {t.get("ansible.builtin.import_tasks"): t for t in _main_tasks()}
+    assert tasks["pfsense_syslog_heal.yml"]["when"] == "cmd_center_pfsense_syslog_heal_enabled | bool"
+    assert tasks["pfsense_syslog_heal_absent.yml"]["when"] == "not (cmd_center_pfsense_syslog_heal_enabled | bool)"
+
+
+def test_removal_covers_everything_the_install_writes():
+    install = (ROLE / "tasks" / "pfsense_syslog_heal.yml").read_text()
+    absent = yaml.safe_load((ROLE / "tasks" / "pfsense_syslog_heal_absent.yml").read_text())
+    removed = next(t for t in absent if t.get("ansible.builtin.file", {}).get("state") == "absent")["loop"]
+    written = set(re.findall(r"^\s+(?:dest|path): (/[^\s{]+)", install, re.M))
+    written |= {f"/etc/systemd/system/{u}" for u in ("pfsense-syslog-heal.service", "pfsense-syslog-heal.timer")}
+    unit = (ROLE / "templates" / "pfsense-syslog-heal.service.j2").read_text()
+    written.add("/var/lib/" + re.search(r"^StateDirectory=(\S+)$", unit, re.M).group(1))
+    # A file inside a removed directory is covered by that directory.
+    uncovered = {w for w in written if not any(w == r or w.startswith(r + "/") for r in removed)}
+    assert not uncovered, uncovered
+    stop = next(t for t in absent if t.get("ansible.builtin.systemd", {}).get("state") == "stopped")
+    assert stop["ansible.builtin.systemd"]["enabled"] is False

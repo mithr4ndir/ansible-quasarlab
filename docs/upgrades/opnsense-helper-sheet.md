@@ -130,3 +130,7 @@ El internet se corta unos 10 minutos. Chris llama antes.
    meterlo en el enchufe **WAN** del router VIEJO.
 3. Aprieta una vez el botón de encendido del router VIEJO.
 4. El internet vuelve en unos 3 minutos. Avísale a Chris.
+
+---
+
+For Chris only, not a step: this sheet goes with writer image `writer-fw4b.img`, sha256 `db4abc6ecccabf5ce71a98fc305a0ab671337a81cae0b94e872c8a7c22e3130f` (opnsense-spare-cutover.md, section 3). Check the stick was written from that file before phase A.

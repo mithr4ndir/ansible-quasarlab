@@ -295,6 +295,18 @@ After a kept cut-over:
 - Full converge at the production address, twice:
   `scripts/run-opnsense.sh --diff -e opnsense_api_host=192.168.1.1 -e opnsense_ssl_ca_file=$HOME/stage-opn/real/secrets/ca.pem`.
   Second run `changed=0`.
+- Point command-center1's router API readers at OPNsense, by PR to
+  `host_vars/command-center1/vars.yml` (merged after the cut-over is kept,
+  never before: both work only against the box that holds .1):
+  `node_exporter_software_versions_router_api: opnsense` (the version reader
+  calls `core.home.arpa` with the "OPNsense API" cache slugs that the converge
+  above has just filled, pinned to `opnsense-web-ca.pem`), and
+  `cmd_center_pfsense_syslog_heal_enabled: false` (the role then stops and
+  removes the heal timer; Monit and syslog-ng over TCP replace it). Check:
+  `lab_software_version{software="opnsense"}` appears within 30 minutes and
+  `lab_software_remote_check_success{host="core.home.arpa"}` is 1.
+- labctl (D5) is not in any repository here; it lives only on the Windows
+  workstation. It breaks at the cut-over until it is ported or retired.
 - Leave the old FW4B off and cabled-free on the shelf for 7 days: it is the
   rollback.
 - Destroy staging VMs 250 and 254 per the decommissioning checklist (the
@@ -319,6 +331,7 @@ Test VM setup:
 | Legacy BIOS (SeaBIOS), write | **166 s**, boot method BIOS, `result=OK` |
 | Reused stick, 2026-12-15 (rebuilt image `2f3919f3...`, 128 GiB qcow2 target) | Run 1: self power-off at 128 s, `GATE PASS`. Run 2, same stick: power pulled (VM killed) 8 s after the wipe. Gate: `GATE FAIL: run started but never finished`, new run id, exit 1. The old reader passed this case. Run 3, same stick, powered on again: 127 s, `GATE PASS`. With `--not-before` set after run 3 started: `GATE FAIL ... before --not-before`. |
 | Legacy BIOS, first boot of the target | login prompt at 75 s |
+| Parity rebuild, 2026-12-15 (image `db4abc6e...`, pfSense users and real WireGuard key) | UEFI: self power-off at 132 s, `GATE PASS`, "OPNsense" first in BootOrder; first boot to API 200 with TLS in 41 s, users ladino and damian present and not admins, wg0 up with the pfSense public key, no DHCP service. Legacy BIOS: 126 s and 125 s (two runs, same stick), `GATE PASS`; login prompt at 74 s. |
 | `cutover.sh` give up | OLD answering ARP: "gave up ... nothing changed" after the give-up time, state removed |
 | `cutover.sh` confirmed, `arm 192.168.1.1 192.168.1.1` | .1 silent 60 s: LAN .254 to .1, reboot, reachable at .1 **97 s** after arming. `cutover.sh ok`: kept, hook and state removed. |
 | `cutover.sh` unconfirmed | 2 min window passed: address restored, hook removed, box powered itself off (231 s after arming). The next boot came up at the original address, not armed. |
