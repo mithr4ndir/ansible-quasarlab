@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the PVE guest configuration metrics collector
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec={{ monitoring_pve_guest_config_interval }}
+AccuracySec=30s
+Unit=pve-guest-config.service
+
+[Install]
+WantedBy=timers.target

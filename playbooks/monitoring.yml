@@ -20,6 +20,11 @@
     # guest disks per storage, which the pve exporter does not report.
     - role: monitoring/pve_storage_metrics
       when: "'proxmox' in group_names"
+    # PVE hosts only: what each guest is configured as (CPU type, cores,
+    # memory, machine, BIOS, boot order, bridge, disks, pending changes), for
+    # Platform / Proxmox guest configuration. The pve exporter has none of it.
+    - role: monitoring/pve_guest_config
+      when: "'proxmox' in group_names"
 
 - name: Sync Prometheus targets from inventory
   hosts: localhost
