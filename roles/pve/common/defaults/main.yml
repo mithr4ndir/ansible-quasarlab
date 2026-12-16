@@ -82,3 +82,36 @@ pve_inventory_role_base_privs: [Datastore.Audit, Sys.Audit, VM.Audit]
 pve_inventory_role_agent_priv:
   8: VM.Monitor
   9: VM.GuestAgent.Audit
+
+# The libvirt daemon side, unused on both nodes (Proxmox runs QEMU itself). It
+# was installed by hand on pve long ago; on PVE 9 its systemd units fail at
+# every boot because libvirt-daemon-system-systemd was kept back at 9.0 while
+# the rest went to 11.3. The client side stays: libvirt0 and libvirt-clients
+# are what guestfs-tools (virt-customize, used for templates), libguestfs0t64,
+# virt-viewer and libsys-virt-perl depend on. libvirt-daemon-common is part
+# of the daemon side (only the daemons and drivers need it).
+pve_libvirt_daemon_packages:
+  - libvirt-daemon
+  - libvirt-daemon-common
+  - libvirt-daemon-config-network
+  - libvirt-daemon-config-nwfilter
+  - libvirt-daemon-driver-interface
+  - libvirt-daemon-driver-lxc
+  - libvirt-daemon-driver-network
+  - libvirt-daemon-driver-nodedev
+  - libvirt-daemon-driver-nwfilter
+  - libvirt-daemon-driver-qemu
+  - libvirt-daemon-driver-secret
+  - libvirt-daemon-driver-storage
+  - libvirt-daemon-driver-storage-disk
+  - libvirt-daemon-driver-storage-iscsi
+  - libvirt-daemon-driver-storage-logical
+  - libvirt-daemon-driver-storage-mpath
+  - libvirt-daemon-driver-storage-scsi
+  - libvirt-daemon-driver-vbox
+  - libvirt-daemon-driver-xen
+  - libvirt-daemon-lock
+  - libvirt-daemon-log
+  - libvirt-daemon-plugin-lockd
+  - libvirt-daemon-system
+  - libvirt-daemon-system-systemd

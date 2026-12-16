@@ -307,3 +307,44 @@ def test_a_missing_microsoft_key_stops_the_play() -> None:
     names = [t["name"] for t in MICROSOFT_BLOCK["block"]]
     assert names.index("Stop when the Microsoft signing key is missing") < names.index(
         "Write the Microsoft repo for this release")
+
+
+# --- libvirt: daemon side removed, client side kept --------------------------
+
+DEFAULTS = yaml.safe_load((PVE / "common" / "defaults" / "main.yml").read_text())
+
+# Installed on pve on 2026-12-16 (dpkg -l), the set the operator asked to remove.
+PVE_DAEMON_PACKAGES_SEEN = {
+    "libvirt-daemon", "libvirt-daemon-common", "libvirt-daemon-config-network",
+    "libvirt-daemon-config-nwfilter", "libvirt-daemon-driver-interface",
+    "libvirt-daemon-driver-lxc", "libvirt-daemon-driver-network",
+    "libvirt-daemon-driver-nodedev", "libvirt-daemon-driver-nwfilter",
+    "libvirt-daemon-driver-secret", "libvirt-daemon-driver-storage",
+    "libvirt-daemon-driver-storage-disk", "libvirt-daemon-driver-storage-iscsi",
+    "libvirt-daemon-driver-storage-logical", "libvirt-daemon-driver-storage-mpath",
+    "libvirt-daemon-driver-storage-scsi", "libvirt-daemon-driver-vbox",
+    "libvirt-daemon-driver-xen", "libvirt-daemon-lock", "libvirt-daemon-log",
+    "libvirt-daemon-plugin-lockd", "libvirt-daemon-system-systemd",
+}
+# What guestfs-tools, libguestfs0t64, virt-viewer and libsys-virt-perl need.
+CLIENT_SIDE = {"libvirt0", "libvirt-clients", "libvirt-common", "libvirt-l10n",
+               "python3-libvirt", "libvirt-glib-1.0-0", "libvirt-glib-1.0-data"}
+
+
+def test_libvirt_daemon_packages_are_removed_on_every_node() -> None:
+    t = task(COMMON, "Remove the unused libvirt daemon side")
+    args = t["ansible.builtin.apt"]
+    assert args["state"] == "absent"
+    assert args.get("autoremove") is False
+    assert args["name"] == "{{ pve_libvirt_daemon_packages }}"
+    assert "when" not in t  # both nodes; a no-op where nothing is installed
+
+
+def test_every_daemon_package_seen_on_pve_is_in_the_list() -> None:
+    assert PVE_DAEMON_PACKAGES_SEEN <= set(DEFAULTS["pve_libvirt_daemon_packages"])
+
+
+def test_the_client_side_is_never_removed() -> None:
+    listed = set(DEFAULTS["pve_libvirt_daemon_packages"])
+    assert not listed & CLIENT_SIDE
+    assert all(p.startswith("libvirt-daemon") for p in listed)

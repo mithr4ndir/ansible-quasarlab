@@ -124,6 +124,16 @@
     - pve_install_microcode
     - ansible_facts['processor'] is search('GenuineIntel|AuthenticAMD')
 
+# Not installed on pve2 at all, so this is a no-op there. Removal stops and
+# deletes the units; nothing else depends on the daemon packages (checked with
+# apt-get -s remove on pve on 2026-12-16: exactly these packages go).
+- name: Remove the unused libvirt daemon side
+  ansible.builtin.apt:
+    name: "{{ pve_libvirt_daemon_packages }}"
+    state: absent
+    autoremove: false
+  tags: [pve_libvirt]
+
 # Tear down the unused Ceph monitor and manager and purge the server packages.
 # Operator only: tag never, plus pve_ceph_purge_enabled. pveceph purge refuses
 # by itself when a pool, a local OSD or MDS, or another monitor exists; the
