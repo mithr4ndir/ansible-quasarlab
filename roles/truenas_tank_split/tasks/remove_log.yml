@@ -1,0 +1,55 @@
+---
+# Step remove_log: take the SN850X out of tank's log vdev so it can join flash.
+# A log removal moves no data (`zpool remove -n` estimates 0 bytes of mapping,
+# 2026-12-16), but tank loses its SLOG, so every sync write on tank then lands
+# on the SATA mirrors. Refused while tank still serves the sync-heavy consumers,
+# on a busy box, or during a scrub or resilver.
+
+- name: Read the iSCSI extents and NFS shares
+  ansible.builtin.command:
+    argv: [midclt, call, "{{ item }}"]
+  become: true
+  loop: [iscsi.extent.query, sharing.nfs.query]
+  register: ts_consumers
+  changed_when: false
+  check_mode: false
+
+- name: Record what still uses tank for sync writes
+  ansible.builtin.set_fact:
+    ts_tank_extents: >-
+      {{ ts_consumers.results[0].stdout | from_json | map(attribute='path')
+         | select('match', '^zvol/(' ~ (tank_split_sync_consumers | map('regex_escape') | join('|')) ~ ')/') | list }}
+    ts_tank_shares: >-
+      {{ ts_consumers.results[1].stdout | from_json | selectattr('enabled')
+         | map(attribute='path')
+         | select('in', tank_split_sync_consumers | map('regex_replace', '^', '/mnt/') | list) | list }}
+
+- name: Refuse while tank still serves VM disks or k8s, or the box is busy
+  ansible.builtin.assert:
+    that:
+      - ts_flash | length > 0
+      - ts_tank_extents | length == 0
+      - ts_tank_shares | length == 0
+      - ts_load1 | float < tank_split_max_load1
+      - ts_source.scan.state | default('FINISHED') != 'SCANNING'
+    fail_msg: >-
+      Not removing tank's log yet. extents on tank: {{ ts_tank_extents | length }},
+      NFS shares on tank: {{ ts_tank_shares }}, load1={{ ts_load1 }} (max {{ tank_split_max_load1 }}),
+      scan={{ ts_source.scan.state | default('none') }}. See docs/upgrades/tank-split.md.
+    quiet: true
+  when: ts_log_vdev | length > 0
+
+- name: Remove the log vdev from tank
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - pool.remove
+      - "{{ ts_source.id | string }}"
+      - "{{ {'label': ts_log_vdev.guid} | to_json }}"
+  become: true
+  when:
+    - ts_log_vdev | length > 0
+    - not ansible_check_mode
+  changed_when: true
