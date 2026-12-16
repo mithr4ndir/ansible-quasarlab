@@ -25,6 +25,10 @@ LOG_PREFIX="[build-cloud-template]"
 # truenas-plugin since the plugin swap (2026-12-15): the old freenas-proxmox
 # storage cannot create LUNs on TrueNAS 25.10.
 STORAGE="${STORAGE:-truenas-plugin}"
+# The CPU model every guest runs (roles/pve/guest_cpu): clones inherit it,
+# and x86-64-v3 is what lets a guest live-migrate between pve (Intel) and
+# pve2 (AMD).
+CPU="${CPU:-x86-64-v3}"
 CIUSER="${CIUSER:-ladino}"
 DISK_SIZE="${DISK_SIZE:-32G}"
 MEMORY="${MEMORY:-2048}"
@@ -125,7 +129,7 @@ qm create "$VMID" \
     --name "$NAME" \
     --memory "$MEMORY" \
     --cores "$CORES" \
-    --cpu host \
+    --cpu "$CPU" \
     --numa 1 \
     --net0 "virtio,bridge=${BRIDGE}" \
     --ostype l26 \

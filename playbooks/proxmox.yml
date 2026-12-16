@@ -12,6 +12,8 @@
     - pve/truenas_plugin
     - pve/networking
     - pve/notifications
+    # Every guest's CPU model, x86-64-v3 (pending until a qm reboot).
+    - pve/guest_cpu
 
 - name: Configure GPU passthrough on pve2
   hosts: pve2
