@@ -5,13 +5,92 @@
     state: present
     update_cache: true
 
+# The exporter lives in a pipx venv built on the system python3. A venv only
+# works with the python minor it was built with: on 2026-12-16 pve2 went
+# Debian 12 -> 13 (python 3.11 -> 3.13), the venv's python3 symlink now
+# resolved to 3.13, its packages sat in lib/python3.11, and the service died
+# with "No module named 'pve_exporter'". The old task used `creates:` on the
+# bin symlink, so it never noticed. So: compare the venv's python minor with
+# the system's and rebuild on a mismatch.
+#
+# Why not community.general.pipx (8.3.0 here): every state first runs
+# `pipx list --json` with check_rc, and pipx exits 1 from that when any venv
+# in PIPX_HOME has a missing interpreter, which is one of the states a python
+# upgrade leaves behind (pipx's own advice for it is `pipx reinstall`). Its
+# reinstall state is also unconditional, so it would need this same version
+# gate anyway. Plain pipx commands work in every state.
+
+# Not ansible_facts.python: that is the interpreter Ansible runs, which can
+# differ from the /usr/bin/python3 that pipx builds venvs with. No module
+# reports an arbitrary interpreter's version, hence a command. It only reads,
+# so it never reports a change and also runs in check mode, where the
+# comparison below still needs its answer.
+- name: Read the system python3 minor version
+  ansible.builtin.command:
+    cmd: /usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'
+  register: pve_exporter_system_python
+  changed_when: false
+  check_mode: false
+
+- name: Check for the exporter venv
+  ansible.builtin.stat:
+    path: /opt/pipx/venvs/prometheus-pve-exporter
+  register: pve_exporter_venv_dir
+
+# The venv's own pyvenv.cfg, not a marker file of ours: venv writes its
+# `version = X.Y.Z` line itself when it builds the venv, so it is right for
+# venvs built before this task existed (a marker would be missing on the
+# healthy pve and force a needless rebuild there) and it cannot drift from
+# what is actually in the venv.
+- name: Read the python version the exporter venv was built with
+  ansible.builtin.slurp:
+    src: /opt/pipx/venvs/prometheus-pve-exporter/pyvenv.cfg
+  register: pve_exporter_venv_cfg
+  when: pve_exporter_venv_dir.stat.exists
+  failed_when: false
+
+- name: Work out the python minor the exporter venv was built with
+  ansible.builtin.set_fact:
+    # An unreadable pyvenv.cfg or one with no version line gives '', which
+    # never matches below, so a damaged venv is rebuilt rather than trusted.
+    pve_exporter_venv_python: >-
+      {{ ((pve_exporter_venv_cfg.content | default('') | b64decode)
+          | regex_search('(?m)^version(?:_info)?\s*=\s*(\d+\.\d+)', '\1')
+          | default([''], true)) | first }}
+
+- name: Decide whether the exporter venv needs building
+  ansible.builtin.set_fact:
+    pve_exporter_pipx_action: >-
+      {{ 'install' if not pve_exporter_venv_dir.stat.exists
+         else 'reinstall' if pve_exporter_venv_python != pve_exporter_system_python.stdout | trim
+         else 'none' }}
+
+# Commands because of the community.general.pipx problem above. Each runs only
+# when the decision says so, so when it runs it has changed something. In
+# check mode the command module skips them, without failing.
+# --force overwrites a stale /usr/local/bin/pve_exporter left by a venv that
+# was deleted by hand.
 - name: Install prometheus-pve-exporter via pipx
   ansible.builtin.command:
-    cmd: pipx install prometheus-pve-exporter
-    creates: /usr/local/bin/pve_exporter
+    cmd: pipx install --force --python /usr/bin/python3 prometheus-pve-exporter
   environment:
     PIPX_HOME: /opt/pipx
     PIPX_BIN_DIR: /usr/local/bin
+  when: pve_exporter_pipx_action == 'install'
+  changed_when: true
+  notify: Restart pve_exporter
+
+# pipx reinstall keeps the package spec from the venv's metadata and rebuilds
+# the venv on the named interpreter.
+- name: Rebuild the prometheus-pve-exporter venv on the system python3
+  ansible.builtin.command:
+    cmd: pipx reinstall --python /usr/bin/python3 prometheus-pve-exporter
+  environment:
+    PIPX_HOME: /opt/pipx
+    PIPX_BIN_DIR: /usr/local/bin
+  when: pve_exporter_pipx_action == 'reinstall'
+  changed_when: true
+  notify: Restart pve_exporter
 
 - name: Create config directory
   ansible.builtin.file:
