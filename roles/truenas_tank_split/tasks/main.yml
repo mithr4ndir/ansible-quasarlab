@@ -6,8 +6,8 @@
 
 - name: Refuse an unknown step
   ansible.builtin.assert:
-    that: tank_split_step in tank_split_steps
-    fail_msg: "tank_split_step must be one of {{ tank_split_steps | join(', ') }}, got {{ tank_split_step }}."
+    that: truenas_tank_split_step in truenas_tank_split_steps
+    fail_msg: "truenas_tank_split_step must be one of {{ truenas_tank_split_steps | join(', ') }}, got {{ truenas_tank_split_step }}."
     quiet: true
 
 # ---------------------------------------------------------------------------
@@ -37,8 +37,8 @@
 - name: Record the current state
   ansible.builtin.set_fact:
     ts_pools: "{{ ts_pools_raw.stdout | from_json }}"
-    ts_flash: "{{ ts_pools_raw.stdout | from_json | selectattr('name', 'equalto', tank_split_pool) | first | default({}) }}"
-    ts_source: "{{ ts_pools_raw.stdout | from_json | selectattr('name', 'equalto', tank_split_source_pool) | first | default({}) }}"
+    ts_flash: "{{ ts_pools_raw.stdout | from_json | selectattr('name', 'equalto', truenas_tank_split_pool) | first | default({}) }}"
+    ts_source: "{{ ts_pools_raw.stdout | from_json | selectattr('name', 'equalto', truenas_tank_split_source_pool) | first | default({}) }}"
     ts_unused: "{{ (ts_disks_raw.stdout | from_json).unused | default([]) }}"
     ts_load1: "{{ (ts_loadavg.content | b64decode).split()[0] | float }}"
 
@@ -46,17 +46,17 @@
   ansible.builtin.set_fact:
     ts_log_vdev: >-
       {{ ts_source.topology.log | default([])
-         | selectattr('path', 'search', tank_split_log_partuuid) | first | default({}) }}
+         | selectattr('path', 'search', truenas_tank_split_log_partuuid) | first | default({}) }}
 
 - name: Report the plan state
   ansible.builtin.debug:
     msg:
-      - "step={{ tank_split_step }} flash={{ 'present' if ts_flash else 'absent' }}
+      - "step={{ truenas_tank_split_step }} flash={{ 'present' if ts_flash else 'absent' }}
         flash_vdevs={{ ts_flash.topology.data | default([]) | map(attribute='type') | list }}"
-      - "tank log vdev {{ tank_split_log_partuuid }}: {{ 'present' if ts_log_vdev else 'absent' }}"
+      - "tank log vdev {{ truenas_tank_split_log_partuuid }}: {{ 'present' if ts_log_vdev else 'absent' }}"
       - "unused disks: {{ ts_unused | map(attribute='name') | list }}"
       - "load1={{ ts_load1 }}"
 
 - name: Run the requested step
-  ansible.builtin.include_tasks: "{{ tank_split_step }}.yml"
-  when: tank_split_step != 'plan'
+  ansible.builtin.include_tasks: "{{ truenas_tank_split_step }}.yml"
+  when: truenas_tank_split_step != 'plan'

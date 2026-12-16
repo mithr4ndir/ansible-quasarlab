@@ -19,8 +19,8 @@ Sections: NAS (expert-truenas), Proxmox (expert-proxmox, to be added), Kubernete
 - **The window starts with one small PR** that sets `tank_split_enabled: true`. Then the operator runs one step at a time:
 
 ```
-ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e tank_split_step=<step> --check   # first
-ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e tank_split_step=<step>
+ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e truenas_tank_split_step=<step> --check   # first
+ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e truenas_tank_split_step=<step>
 ```
 
 ## Names (agreed with expert-proxmox and k8s-core, 2026-12-16)
@@ -47,7 +47,7 @@ ansible-playbook -i inventory.static.ini playbooks/tank-split.yml -e tank_split_
 | Also on `tank` | `tank/qdevice-disk` (4G zvol, the TrueNAS VM `qdevice`, the cluster's tie-breaker) and `tank/files` (etcd snapshots from the k8s nodes): both stay |
 | Sync writes through the SLOG, 2.6 days | `tank/k8s` 1.56M ZIL commits, 40.7 GB. VM zvols about 1.5M commits (vm-116 alone 0.98M). Media about 0. qdevice 7.4K |
 
-**Key consequence:** tank's SLOG must not go until **both** the VM zvols and `tank/k8s` have left `tank`. Without it, about 6 ZIL commits/s from k8s land on the SATA mirrors, including mirror-2 with its 67 ms to 4 s write tail (`reports/tank-mirror2-latency.md`). The `remove_log` step enforces this.
+**Key consequence:** tank's SLOG must not go until **both** the VM zvols and `tank/k8s` have left `tank`. Without it, about 6 ZIL commits/s from k8s land on the SATA mirrors, including mirror-2 with its heavy 67 to 268 ms write tail (`reports/tank-mirror2-latency.md`). The `remove_log` step enforces this by measuring sync commits, not by checking which datasets exist.
 
 ## Sequence (NAS side)
 
@@ -59,7 +59,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 | `pool` | `pool.create flash` STRIPE on nvme1n1 (serial asserted, must be in the middleware's unused list); autotrim ON; root lz4, atime off | flag PR merged; `--check` clean |
 | `objects` | datasets with tank's properties; target `proxmox-flash` on the existing portal and initiator group; snapshot tasks (proxmox_plugin hourly, 1 week; k8s daily, 1 month: same as tank tasks 3 and 2); NFS exports `/mnt/flash/isos` and `/mnt/flash/k8s` (same networks and maproot as today); `tank/replica` and the nightly replication | pool step done |
 | moves | Proxmox: `qm disk move` per guest to `truenas-flash`; ISOs: send/recv with 101/108/114 stopped; k8s: per app (below) | objects done; each team's own gates |
-| `remove_log` | `pool.remove` of tank's log vdev | **Refused** while any iSCSI extent points under `tank/proxmox_plugin` or `tank/k8s`, an enabled NFS share exports `/mnt/tank/k8s` or `/mnt/tank/proxmox_plugin`, load1 >= 8, or a scrub or resilver runs |
+| `remove_log` | `pool.remove` of tank's log vdev | **Refused** while `tank/proxmox_plugin` or `tank/k8s` still takes sync writes: more than 12 ZIL commits in a 120 s sample (kernel objset kstats; today about 14/s). Also refused at load1 >= 8 or during a scrub or resilver. The gate measures activity, not presence: the moved disks' tank copies (the plugin's unusedN zvols, still with extents) and the read-only `tank/k8s` stay until after `attach`, and they commit nothing |
 | `attach` | `pool.attach` nvme0n1 to flash's disk, making the mirror (NVMe resilver, about 400G, minutes) | **Refused** unless the log is gone, flash has exactly one data vdev, and nvme0n1 (serial asserted) is unused |
 
 **Copies during the moves:**

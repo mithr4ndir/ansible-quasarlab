@@ -132,16 +132,16 @@ def test_no_other_playbook_runs_the_role():
 
 
 def test_default_step_only_reads():
-    assert D["tank_split_step"] == "plan"
+    assert D["truenas_tank_split_step"] == "plan"
     run = task("main.yml", "Run the requested step")
     assert evaluate(run["when"], base_vars()) is False
-    assert evaluate(run["when"], base_vars(tank_split_step="pool")) is True
+    assert evaluate(run["when"], base_vars(truenas_tank_split_step="pool")) is True
 
 
 def test_unknown_step_is_refused():
     t = task("main.yml", "Refuse an unknown step")
-    assert evaluate(t["ansible.builtin.assert"]["that"], base_vars(tank_split_step="attach")) is True
-    assert evaluate(t["ansible.builtin.assert"]["that"], base_vars(tank_split_step="destroy")) is False
+    assert evaluate(t["ansible.builtin.assert"]["that"], base_vars(truenas_tank_split_step="attach")) is True
+    assert evaluate(t["ansible.builtin.assert"]["that"], base_vars(truenas_tank_split_step="destroy")) is False
 
 
 def test_every_middleware_write_is_skipped_in_check_mode_and_reads_run():
@@ -170,26 +170,26 @@ def test_nothing_destroys_or_deletes():
 # --- names agreed with expert-proxmox and k8s-core ----------------------------
 
 def test_agreed_names():
-    assert D["tank_split_pool"] == "flash"
-    assert D["tank_split_target_name"] == "proxmox-flash"
-    assert [d["name"] for d in D["tank_split_datasets"]] == ["flash/proxmox_plugin", "flash/isos", "flash/k8s"]
-    assert D["tank_split_initiator_comment"] == PLUGIN_NAS["truenas_plugin_nas_initiator_comment"]
-    assert D["tank_split_portal_ip"] == PLUGIN_NAS["truenas_plugin_nas_portal_ip"]
+    assert D["truenas_tank_split_pool"] == "flash"
+    assert D["truenas_tank_split_target_name"] == "proxmox-flash"
+    assert [d["name"] for d in D["truenas_tank_split_datasets"]] == ["flash/proxmox_plugin", "flash/isos", "flash/k8s"]
+    assert D["truenas_tank_split_initiator_comment"] == PLUGIN_NAS["truenas_plugin_nas_initiator_comment"]
+    assert D["truenas_tank_split_portal_ip"] == PLUGIN_NAS["truenas_plugin_nas_portal_ip"]
 
 
 def test_datasets_keep_todays_tank_properties():
-    by = {d["name"]: d["options"] for d in D["tank_split_datasets"]}
+    by = {d["name"]: d["options"] for d in D["truenas_tank_split_datasets"]}
     # zfs get on tank/isos and tank/k8s, 2026-12-16
     assert by["flash/isos"] == {"recordsize": "16K", "acltype": "NFSV4", "aclmode": "PASSTHROUGH"}
     assert by["flash/k8s"] == {"recordsize": "16K", "acltype": "POSIX", "aclmode": "DISCARD"}
     assert "quota" in by["flash/proxmox_plugin"] and "refquota" not in by["flash/proxmox_plugin"]
-    assert D["tank_split_root_properties"] == {"compression": "LZ4", "atime": "OFF"}
+    assert D["truenas_tank_split_root_properties"] == {"compression": "LZ4", "atime": "OFF"}
 
 
 def test_snapshot_tasks_match_tanks_and_exports_match_todays():
-    snaps = {s["dataset"]: (s["lifetime_value"], s["lifetime_unit"], s["schedule"]["hour"]) for s in D["tank_split_snapshot_tasks"]}
+    snaps = {s["dataset"]: (s["lifetime_value"], s["lifetime_unit"], s["schedule"]["hour"]) for s in D["truenas_tank_split_snapshot_tasks"]}
     assert snaps == {"flash/proxmox_plugin": (1, "WEEK", "*"), "flash/k8s": (1, "MONTH", "0")}
-    shares = {s["path"]: s for s in D["tank_split_nfs_shares"]}
+    shares = {s["path"]: s for s in D["truenas_tank_split_nfs_shares"]}
     assert shares["/mnt/flash/k8s"]["networks"] == ["192.168.1.0/24"]
     assert (shares["/mnt/flash/k8s"]["maproot_user"], shares["/mnt/flash/k8s"]["maproot_group"]) == ("media", "media")
     assert (shares["/mnt/flash/isos"]["maproot_user"], shares["/mnt/flash/isos"]["maproot_group"]) == ("root", "wheel")
@@ -222,49 +222,93 @@ def test_pool_is_a_single_stripe_on_the_first_disk():
     assert "--job" in t["ansible.builtin.command"]["argv"]
 
 
-# --- remove_log: the refusal, replayed on today's state -----------------------
+# --- remove_log: gated on measured sync activity, not on presence ----------
+# Two kstat samples 120 s apart. Rates from 2026-12-16: tank/k8s about 7
+# commits/s, the VM zvols about 7/s in total, media about 0.
 
-def remove_log_state(extents, shares, **over) -> dict:
+def kstat(rows: dict) -> list[str]:
+    return [f"{k} {v}" for k, v in rows.items()]
+
+
+BEFORE = {"tank": 0, "tank/media": 8, "tank/k8s": 1564541,
+          "tank/proxmox_plugin/vm-116-disk-0": 975841, "tank/proxmox_plugin/vm-107-disk-0": 64624,
+          "tank/qdevice-disk": 7419, "tank/k8s-old": 50}
+
+
+def remove_log_state(after: dict, **over) -> dict:
     v = base_vars(ts_flash=FLASH_ONE_DISK, **over)
-    v["ts_consumers"] = {"results": [{"stdout": __import__("json").dumps(extents)},
-                                     {"stdout": __import__("json").dumps(shares)}]}
-    facts = task("remove_log.yml", "Record what still uses tank for sync writes")["ansible.builtin.set_fact"]
-    t = templar(v)
-    for k, expr in facts.items():
-        v[k] = t.template(expr)
+    v["ts_zil_before"] = {"stdout_lines": kstat(BEFORE)}
+    v["ts_zil_after"] = {"stdout_lines": kstat(after)}
+    facts = task("remove_log.yml", "Sum the sync commits on the consumers during the sample")["ansible.builtin.set_fact"]
+    v["ts_sync_commits"] = templar(v).template(facts["ts_sync_commits"])
     return v
 
 
 def refuse_ok(v) -> bool:
-    return evaluate(task("remove_log.yml", "Refuse while tank still serves VM disks or k8s, or the box is busy")
+    return evaluate(task("remove_log.yml", "Refuse while tank still takes sync writes, or the box is busy")
                     ["ansible.builtin.assert"]["that"], v)
 
 
-def test_remove_log_is_refused_on_todays_nas():
-    v = remove_log_state(EXTENTS_TODAY, SHARES_TODAY)
-    assert len(v["ts_tank_extents"]) == 2 and v["ts_tank_shares"] == ["/mnt/tank/k8s"]
+def bump(**deltas) -> dict:
+    after = dict(BEFORE)
+    for k, d in deltas.items():
+        after[k.replace("__", "/").replace("_DASH_", "-")] += d
+    return after
+
+
+def test_remove_log_is_refused_at_todays_rates():
+    v = remove_log_state(bump(tank__k8s=840, tank__proxmox_plugin__vm_DASH_116_DASH_disk_DASH_0=700))
+    assert int(v["ts_sync_commits"]) == 1540
     assert refuse_ok(v) is False
 
 
-def test_remove_log_is_refused_while_only_k8s_remains():
-    v = remove_log_state([{"path": "zvol/flash/proxmox_plugin/vm-116-disk-0"}], SHARES_TODAY)
-    assert v["ts_tank_extents"] == []
+def test_idle_tank_copies_do_not_block_but_live_k8s_does():
+    # VMs moved: their tank copies (unusedN zvols with extents) commit nothing.
+    v = remove_log_state(bump(tank__k8s=840))
+    assert int(v["ts_sync_commits"]) == 840
     assert refuse_ok(v) is False
 
 
-def test_remove_log_passes_once_vms_and_k8s_have_left():
-    shares = [s for s in SHARES_TODAY if s["path"] != "/mnt/tank/k8s"] + [{"path": "/mnt/flash/k8s", "enabled": True}]
-    v = remove_log_state([{"path": "zvol/flash/proxmox_plugin/vm-116-disk-0"}], shares)
+def test_remove_log_passes_when_the_consumers_are_idle():
+    # media and the qdevice VM keep writing; they are not consumers.
+    v = remove_log_state(bump(tank__media=3, tank__qdevice_DASH_disk=40))
+    assert int(v["ts_sync_commits"]) == 0
     assert refuse_ok(v) is True
+
+
+@pytest.mark.parametrize("commits,ok", [(5, True), (12, True), (13, False)])
+def test_the_threshold_has_a_case_either_side(commits, ok):
+    v = remove_log_state(bump(tank__k8s=commits))
+    assert refuse_ok(v) is ok
+
+
+def test_prefix_match_stops_at_the_dataset_boundary():
+    # tank/k8s-old is not tank/k8s
+    v = remove_log_state(bump(tank__k8s_DASH_old=500))
+    assert int(v["ts_sync_commits"]) == 0
+
+
+def test_a_dataset_that_appears_between_samples_counts_nothing():
+    after = dict(BEFORE)
+    after["tank/proxmox_plugin/vm-999-disk-0"] = 123456
+    assert int(remove_log_state(after)["ts_sync_commits"]) == 0
 
 
 @pytest.mark.parametrize("over", [{"ts_load1": 12.0}, {"ts_source": {**TANK, "scan": {"state": "SCANNING"}}},
                                   {"ts_flash": {}}])
 def test_remove_log_is_refused_on_a_busy_or_unready_box(over):
-    shares = [{"path": "/mnt/flash/k8s", "enabled": True}]
-    v = remove_log_state([], shares)
+    v = remove_log_state(dict(BEFORE))
     v.update(over)
     assert refuse_ok(v) is False
+
+
+def test_the_sample_reads_run_in_check_mode_and_change_nothing():
+    for name in ("Count ZIL commits per tank dataset (first sample)", "Count ZIL commits per tank dataset (second sample)"):
+        t = task("remove_log.yml", name)
+        assert t["check_mode"] is False and t["changed_when"] is False
+        assert "zil_commit_count" in t["ansible.builtin.shell"]["cmd"]
+    w = task("remove_log.yml", "Wait one sample interval")
+    assert w["delegate_to"] == "localhost" and D["truenas_tank_split_sync_sample_s"] >= 60
 
 
 def test_remove_log_targets_the_log_vdev_guid():

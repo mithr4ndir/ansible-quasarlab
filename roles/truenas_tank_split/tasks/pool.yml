@@ -6,10 +6,10 @@
 - name: Assert the first NVMe is the expected, unused disk
   ansible.builtin.assert:
     that:
-      - ts_unused | selectattr('name', 'equalto', tank_split_first_disk.name)
-        | selectattr('serial', 'equalto', tank_split_first_disk.serial) | list | length == 1
+      - ts_unused | selectattr('name', 'equalto', truenas_tank_split_first_disk.name)
+        | selectattr('serial', 'equalto', truenas_tank_split_first_disk.serial) | list | length == 1
     fail_msg: >-
-      {{ tank_split_first_disk.name }} with serial {{ tank_split_first_disk.serial }} is not in the
+      {{ truenas_tank_split_first_disk.name }} with serial {{ truenas_tank_split_first_disk.serial }} is not in the
       middleware's unused list. Do not create the pool on another disk.
     quiet: true
   when: not ts_flash
@@ -21,8 +21,8 @@
       - call
       - --job
       - pool.create
-      - "{{ {'name': tank_split_pool, 'encryption': false,
-             'topology': {'data': [{'type': 'STRIPE', 'disks': [tank_split_first_disk.name]}]}} | to_json }}"
+      - "{{ {'name': truenas_tank_split_pool, 'encryption': false,
+             'topology': {'data': [{'type': 'STRIPE', 'disks': [truenas_tank_split_first_disk.name]}]}} | to_json }}"
   become: true
   when:
     - not ts_flash
@@ -31,7 +31,7 @@
 
 - name: Read the flash pool
   ansible.builtin.command:
-    argv: [midclt, call, pool.query, "{{ [['name', '=', tank_split_pool]] | to_json }}"]
+    argv: [midclt, call, pool.query, "{{ [['name', '=', truenas_tank_split_pool]] | to_json }}"]
   become: true
   register: ts_flash_after
   changed_when: false
@@ -54,7 +54,7 @@
 
 - name: Read the flash root dataset
   ansible.builtin.command:
-    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', tank_split_pool]] | to_json }}"]
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', truenas_tank_split_pool]] | to_json }}"]
   become: true
   register: ts_root
   changed_when: false
@@ -66,12 +66,12 @@
       - midclt
       - call
       - pool.dataset.update
-      - "{{ tank_split_pool }}"
-      - "{{ tank_split_root_properties | to_json }}"
+      - "{{ truenas_tank_split_pool }}"
+      - "{{ truenas_tank_split_root_properties | to_json }}"
   become: true
   when:
     - ts_root.stdout | from_json | length > 0
-    - (tank_split_root_properties.compression != ((ts_root.stdout | from_json | first).compression.value | default('')))
-      or (tank_split_root_properties.atime != ((ts_root.stdout | from_json | first).atime.value | default('')))
+    - (truenas_tank_split_root_properties.compression != ((ts_root.stdout | from_json | first).compression.value | default('')))
+      or (truenas_tank_split_root_properties.atime != ((ts_root.stdout | from_json | first).atime.value | default('')))
     - not ansible_check_mode
   changed_when: true

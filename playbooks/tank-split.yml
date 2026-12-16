@@ -4,7 +4,7 @@
 # timer. Runbook: docs/upgrades/tank-split.md.
 #
 #   ansible-playbook -i inventory.static.ini playbooks/tank-split.yml \
-#       -e tank_split_step=<plan|pool|objects|remove_log|attach> [--check]
+#       -e truenas_tank_split_step=<plan|pool|objects|remove_log|attach> [--check]
 #
 # Merging this changes nothing: the play ends at once while
 # tank_split_enabled is false (group_vars/all/tank_split.yml), and the default

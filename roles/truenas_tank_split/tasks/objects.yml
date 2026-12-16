@@ -6,12 +6,12 @@
 - name: Assert flash exists before anything is created on it
   ansible.builtin.assert:
     that: ts_flash | length > 0
-    fail_msg: "Pool {{ tank_split_pool }} does not exist. Run the pool step first."
+    fail_msg: "Pool {{ truenas_tank_split_pool }} does not exist. Run the pool step first."
     quiet: true
 
 - name: Read the flash datasets
   ansible.builtin.command:
-    argv: [midclt, call, pool.dataset.query, "{{ [['id', 'in', tank_split_datasets | map(attribute='name') | list]] | to_json }}"]
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', 'in', truenas_tank_split_datasets | map(attribute='name') | list]] | to_json }}"]
   become: true
   register: ts_datasets
   changed_when: false
@@ -25,7 +25,7 @@
       - pool.dataset.create
       - "{{ {'name': item.name, 'type': 'FILESYSTEM'} | combine(item.options) | to_json }}"
   become: true
-  loop: "{{ tank_split_datasets | rejectattr('name', 'in', ts_datasets.stdout | from_json | map(attribute='id') | list) | list }}"
+  loop: "{{ truenas_tank_split_datasets | rejectattr('name', 'in', ts_datasets.stdout | from_json | map(attribute='id') | list) | list }}"
   loop_control:
     label: "{{ item.name }}"
   when: not ansible_check_mode
@@ -45,11 +45,11 @@
   ansible.builtin.set_fact:
     ts_portal_id: >-
       {{ (ts_iscsi.results[0].stdout | from_json)
-         | selectattr('listen', 'contains', {'ip': tank_split_portal_ip, 'port': 3260})
+         | selectattr('listen', 'contains', {'ip': truenas_tank_split_portal_ip, 'port': 3260})
          | map(attribute='id') | first | default('') }}
     ts_initiator_id: >-
       {{ (ts_iscsi.results[1].stdout | from_json)
-         | selectattr('comment', 'equalto', tank_split_initiator_comment)
+         | selectattr('comment', 'equalto', truenas_tank_split_initiator_comment)
          | map(attribute='id') | first | default('') }}
 
 - name: Assert the portal and the initiator group exist
@@ -58,13 +58,13 @@
       - ts_portal_id | string | length > 0
       - ts_initiator_id | string | length > 0
     fail_msg: >-
-      Need the portal on {{ tank_split_portal_ip }}:3260 and the initiator group
-      "{{ tank_split_initiator_comment }}" (roles/truenas_plugin_nas). This role reuses them, never creates them.
+      Need the portal on {{ truenas_tank_split_portal_ip }}:3260 and the initiator group
+      "{{ truenas_tank_split_initiator_comment }}" (roles/truenas_plugin_nas). This role reuses them, never creates them.
     quiet: true
 
 - name: Read the flash target
   ansible.builtin.command:
-    argv: [midclt, call, iscsi.target.query, "{{ [['name', '=', tank_split_target_name]] | to_json }}"]
+    argv: [midclt, call, iscsi.target.query, "{{ [['name', '=', truenas_tank_split_target_name]] | to_json }}"]
   become: true
   register: ts_target
   changed_when: false
@@ -77,8 +77,8 @@
       - midclt
       - call
       - iscsi.target.create
-      - "{{ {'name': tank_split_target_name, 'mode': 'ISCSI',
-             'auth_networks': tank_split_auth_networks,
+      - "{{ {'name': truenas_tank_split_target_name, 'mode': 'ISCSI',
+             'auth_networks': truenas_tank_split_auth_networks,
              'groups': [{'portal': ts_portal_id | int, 'initiator': ts_initiator_id | int,
                          'authmethod': 'NONE'}]} | to_json }}"
   become: true
@@ -90,10 +90,10 @@
 - name: Assert an existing flash target matches the intent
   ansible.builtin.assert:
     that:
-      - (ts_target.stdout | from_json | first).auth_networks == tank_split_auth_networks
+      - (ts_target.stdout | from_json | first).auth_networks == truenas_tank_split_auth_networks
       - (ts_target.stdout | from_json | first).groups | map(attribute='portal') | list == [ts_portal_id | int]
       - (ts_target.stdout | from_json | first).groups | map(attribute='initiator') | list == [ts_initiator_id | int]
-    fail_msg: "Target {{ tank_split_target_name }} exists but differs: {{ ts_target.stdout }}. Fix it on purpose."
+    fail_msg: "Target {{ truenas_tank_split_target_name }} exists but differs: {{ ts_target.stdout }}. Fix it on purpose."
     quiet: true
   when: ts_target.stdout | from_json | length > 0
 
@@ -101,7 +101,7 @@
 - name: Read the flash snapshot tasks
   ansible.builtin.command:
     argv: [midclt, call, pool.snapshottask.query,
-           "{{ [['dataset', 'in', tank_split_snapshot_tasks | map(attribute='dataset') | list]] | to_json }}"]
+           "{{ [['dataset', 'in', truenas_tank_split_snapshot_tasks | map(attribute='dataset') | list]] | to_json }}"]
   become: true
   register: ts_snaptasks
   changed_when: false
@@ -116,7 +116,7 @@
       - "{{ item | combine({'recursive': true, 'naming_schema': 'auto-%Y-%m-%d_%H-%M', 'enabled': true}) | to_json }}"
   become: true
   loop: >-
-    {{ tank_split_snapshot_tasks
+    {{ truenas_tank_split_snapshot_tasks
        | rejectattr('dataset', 'in', ts_snaptasks.stdout | from_json | map(attribute='dataset') | list) | list }}
   loop_control:
     label: "{{ item.dataset }}"
@@ -126,7 +126,7 @@
 # --- Replication to tank --------------------------------------------------------
 - name: Read the replica parent dataset
   ansible.builtin.command:
-    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', tank_split_replica_parent]] | to_json }}"]
+    argv: [midclt, call, pool.dataset.query, "{{ [['id', '=', truenas_tank_split_replica_parent]] | to_json }}"]
   become: true
   register: ts_replica_parent
   changed_when: false
@@ -134,7 +134,7 @@
 
 - name: Create the replica parent on tank
   ansible.builtin.command:
-    argv: [midclt, call, pool.dataset.create, "{{ {'name': tank_split_replica_parent, 'type': 'FILESYSTEM'} | to_json }}"]
+    argv: [midclt, call, pool.dataset.create, "{{ {'name': truenas_tank_split_replica_parent, 'type': 'FILESYSTEM'} | to_json }}"]
   become: true
   when:
     - ts_replica_parent.stdout | from_json | length == 0
@@ -146,8 +146,8 @@
     argv: [midclt, call, "{{ item.method }}", "{{ item.filter | to_json }}"]
   become: true
   loop:
-    - {method: replication.query, filter: [[name, "=", "{{ tank_split_replication.name }}"]]}
-    - {method: pool.snapshottask.query, filter: [[dataset, "=", "{{ tank_split_replication.source }}"]]}
+    - {method: replication.query, filter: [[name, "=", "{{ truenas_tank_split_replication.name }}"]]}
+    - {method: pool.snapshottask.query, filter: [[dataset, "=", "{{ truenas_tank_split_replication.source }}"]]}
   loop_control:
     label: "{{ item.method }}"
   register: ts_repl
@@ -162,14 +162,14 @@
       - midclt
       - call
       - replication.create
-      - "{{ {'name': tank_split_replication.name, 'direction': 'PUSH', 'transport': 'LOCAL',
-             'source_datasets': [tank_split_replication.source],
-             'target_dataset': tank_split_replication.target, 'recursive': true,
+      - "{{ {'name': truenas_tank_split_replication.name, 'direction': 'PUSH', 'transport': 'LOCAL',
+             'source_datasets': [truenas_tank_split_replication.source],
+             'target_dataset': truenas_tank_split_replication.target, 'recursive': true,
              'periodic_snapshot_tasks': [(ts_repl.results[1].stdout | from_json | first).id],
-             'auto': true, 'schedule': tank_split_replication.schedule,
+             'auto': true, 'schedule': truenas_tank_split_replication.schedule,
              'retention_policy': 'CUSTOM',
-             'lifetime_value': tank_split_replication.lifetime_value,
-             'lifetime_unit': tank_split_replication.lifetime_unit,
+             'lifetime_value': truenas_tank_split_replication.lifetime_value,
+             'lifetime_unit': truenas_tank_split_replication.lifetime_unit,
              'readonly': 'SET', 'allow_from_scratch': false,
              'hold_pending_snapshots': true, 'enabled': true} | to_json }}"
   become: true
@@ -196,7 +196,7 @@
       - sharing.nfs.create
       - "{{ item | combine({'enabled': true, 'ro': false}) | to_json }}"
   become: true
-  loop: "{{ tank_split_nfs_shares | rejectattr('path', 'in', ts_shares.stdout | from_json | map(attribute='path') | list) | list }}"
+  loop: "{{ truenas_tank_split_nfs_shares | rejectattr('path', 'in', ts_shares.stdout | from_json | map(attribute='path') | list) | list }}"
   loop_control:
     label: "{{ item.path }}"
   when: not ansible_check_mode

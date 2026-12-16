@@ -2,40 +2,70 @@
 # Step remove_log: take the SN850X out of tank's log vdev so it can join flash.
 # A log removal moves no data (`zpool remove -n` estimates 0 bytes of mapping,
 # 2026-12-16), but tank loses its SLOG, so every sync write on tank then lands
-# on the SATA mirrors. Refused while tank still serves the sync-heavy consumers,
-# on a busy box, or during a scrub or resilver.
+# on the SATA mirrors.
+#
+# The gate is measured sync-write ACTIVITY on the consumers, not the presence
+# of their datasets: the moved VM disks keep their tank copies (the plugin's
+# unusedN zvols, which still have extents) and tank/k8s stays read-only for a
+# week, both until after `attach`. A presence gate would deadlock on them.
+# ZIL commits are counted per dataset from the kernel's objset kstats, twice,
+# truenas_tank_split_sync_sample_s apart.
 
-- name: Read the iSCSI extents and NFS shares
-  ansible.builtin.command:
-    argv: [midclt, call, "{{ item }}"]
-  become: true
-  loop: [iscsi.extent.query, sharing.nfs.query]
-  register: ts_consumers
+- name: Count ZIL commits per tank dataset (first sample)
+  # shell for the glob; read-only. No module exposes per-objset kstats.
+  ansible.builtin.shell:
+    cmd: >-
+      awk '/dataset_name/{d=$3} /zil_commit_count/{print d, $3}'
+      /proc/spl/kstat/zfs/{{ truenas_tank_split_source_pool }}/objset-*
+  register: ts_zil_before
   changed_when: false
   check_mode: false
 
-- name: Record what still uses tank for sync writes
-  ansible.builtin.set_fact:
-    ts_tank_extents: >-
-      {{ ts_consumers.results[0].stdout | from_json | map(attribute='path')
-         | select('match', '^zvol/(' ~ (tank_split_sync_consumers | map('regex_escape') | join('|')) ~ ')/') | list }}
-    ts_tank_shares: >-
-      {{ ts_consumers.results[1].stdout | from_json | selectattr('enabled')
-         | map(attribute='path')
-         | select('in', tank_split_sync_consumers | map('regex_replace', '^', '/mnt/') | list) | list }}
+- name: Wait one sample interval
+  ansible.builtin.wait_for:
+    timeout: "{{ truenas_tank_split_sync_sample_s }}"
+  delegate_to: localhost
+  become: false
+  check_mode: false
 
-- name: Refuse while tank still serves VM disks or k8s, or the box is busy
+- name: Count ZIL commits per tank dataset (second sample)
+  ansible.builtin.shell:
+    cmd: >-
+      awk '/dataset_name/{d=$3} /zil_commit_count/{print d, $3}'
+      /proc/spl/kstat/zfs/{{ truenas_tank_split_source_pool }}/objset-*
+  register: ts_zil_after
+  changed_when: false
+  check_mode: false
+
+- name: Sum the sync commits on the consumers during the sample
+  ansible.builtin.set_fact:
+    ts_sync_commits: >-
+      {%- set before = {} -%}
+      {%- for line in ts_zil_before.stdout_lines if line.split() | length == 2 -%}
+      {%-   set _ = before.update({line.split()[0]: line.split()[1] | int}) -%}
+      {%- endfor -%}
+      {%- set ns = namespace(total=0) -%}
+      {%- for line in ts_zil_after.stdout_lines if line.split() | length == 2 -%}
+      {%-   set name = line.split()[0] -%}
+      {%-   set now = line.split()[1] | int -%}
+      {%-   for c in truenas_tank_split_sync_consumers if name == c or name.startswith(c ~ '/') -%}
+      {%-     set ns.total = ns.total + ([now - before.get(name, now), 0] | max) -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ ns.total }}
+
+- name: Refuse while tank still takes sync writes, or the box is busy
   ansible.builtin.assert:
     that:
       - ts_flash | length > 0
-      - ts_tank_extents | length == 0
-      - ts_tank_shares | length == 0
-      - ts_load1 | float < tank_split_max_load1
+      - ts_sync_commits | int <= truenas_tank_split_max_sync_commits
+      - ts_load1 | float < truenas_tank_split_max_load1
       - ts_source.scan.state | default('FINISHED') != 'SCANNING'
     fail_msg: >-
-      Not removing tank's log yet. extents on tank: {{ ts_tank_extents | length }},
-      NFS shares on tank: {{ ts_tank_shares }}, load1={{ ts_load1 }} (max {{ tank_split_max_load1 }}),
-      scan={{ ts_source.scan.state | default('none') }}. See docs/upgrades/tank-split.md.
+      Not removing tank's log yet. Sync commits on {{ truenas_tank_split_sync_consumers | join(', ') }} in
+      {{ truenas_tank_split_sync_sample_s }} s: {{ ts_sync_commits }} (max {{ truenas_tank_split_max_sync_commits }}),
+      load1={{ ts_load1 }} (max {{ truenas_tank_split_max_load1 }}), scan={{ ts_source.scan.state | default('none') }}.
+      Something still writes to tank synchronously; see docs/upgrades/tank-split.md.
     quiet: true
   when: ts_log_vdev | length > 0
 
