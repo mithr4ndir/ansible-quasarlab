@@ -424,9 +424,11 @@ Measured read-only on 2026-12-16, around 16:30Z. Nothing changed.
 
 ### Recommendation: (a), move to `flash/k8s`, one app at a time
 
-The deciding fact is the SLOG, not the export path. `flash` takes both
-SN850X drives, so `tank` loses its log device. Almost every write the
-cluster makes to `tank/k8s` is synchronous:
+The deciding fact is the SLOG, not the export path. Once `flash` is a
+mirror on both SN850X drives (`attach`), `tank` has no log device left.
+`tank` keeps its SLOG on nvme0 through the moves, and `remove_log` waits until
+`tank/k8s` has gone quiet (section 8). Almost every write the cluster makes to
+`tank/k8s` is synchronous:
 
 | Dataset | Since NAS boot (2.6 d) | 60 s sample |
 |---|---|---|
@@ -598,12 +600,20 @@ Merging must change nothing on a running system.
 - MetalLB now has memberlist (k8s-argocd #331, #333), so a node that goes
   down no longer strands its L2 IPs.
 
-**Why k8s goes right after the seed.** Once `flash` takes the SN850X drives,
-`tank` has no SLOG. Every NFS commit from Prometheus, Loki, Alertmanager and
-the SQLite apps then lands on the SATA mirrors, mirror-2 included, until that
-app has moved. So the k8s moves start as soon as `flash/k8s` is exported and
-the seed has landed. They can run while the PVE batches run, because the
-per-app copy is a NAS-local rsync of at most 7G.
+**Why k8s goes right after the seed.** `tank` keeps its SLOG on nvme0 during
+the moves, so nothing gets slower while they run. But `remove_log` (section 8,
+step c) refuses while `tank/k8s` takes more than 12 ZIL commits in 120 s, and
+`attach` comes after it. So the k8s moves are on the critical path to the
+`flash` mirror. They start as soon as `flash/k8s` is exported and the seed has
+landed. They can run while the PVE batches run, because the per-app copy is a
+NAS-local rsync of at most 7G. Rsync rules (agreed with expert-truenas):
+- NAS-local only, run by k8s-core as truenas_admin;
+- `/mnt/tank/k8s/<ns>/<pvc>/` to `/mnt/flash/k8s/<ns>/<pvc>/`, with `--delete`
+  only ever on the flash side;
+- writer stopped, one app at a time, nothing ever written to `tank`.
+
+The seed is as of tank's last 00:00 NAS-time snapshot, so each app's final
+rsync is what makes it current.
 
 **Order**
 
