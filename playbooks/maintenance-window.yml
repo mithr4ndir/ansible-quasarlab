@@ -258,6 +258,10 @@
 - name: Drain, reboot and gate the Kubernetes nodes
   ansible.builtin.import_playbook: k8s_rolling_reboot.yml
   when: groups['mw_k8s'] | default([]) | length > 0
+  # Only guests reboot here, one at a time, so the shared-host check in
+  # k8s_rolling_reboot.yml does not apply. Its placement is still shown.
+  vars:
+    k8s_rolling_reboot_guests_only: true
 
 # The evacuation, for a Proxmox window whose plan moves something. The plan
 # and every refusal came first, in the open play, before any change. In every
