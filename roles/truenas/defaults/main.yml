@@ -149,3 +149,23 @@ truenas_node_exporter_postinit_command: >-
   then systemctl reset-failed node_exporter; systemctl --no-block restart node_exporter;
   else echo 'node_exporter: no unit in this boot environment yet, the hourly Ansible run installs it';
   fi
+
+# Backup share lockdown (tasks/files_share.yml). The writers are VM 119
+# (postgres dumps) and the three k8s nodes (etcd snapshots); nothing uses SMB.
+truenas_files_share_lockdown_enabled: true
+truenas_files_share:
+  path: /mnt/tank/files
+  dump_dir: postgresql
+  nfs_hosts:
+    - 192.168.1.123   # VM 119 postgresql, pg_backup
+    - 192.168.1.90    # k8cluster1, etcd snapshot
+    - 192.168.1.89    # k8cluster2, etcd snapshot
+    - 192.168.1.91    # k8cluster3, etcd snapshot
+# Inherited by everything below: the owning writer and the NAS admins only.
+truenas_files_share_acl_inherited:
+  - {tag: owner@, id: -1, type: ALLOW, perms: {BASIC: FULL_CONTROL}, flags: {BASIC: INHERIT}}
+  - {tag: GROUP, id: 544, type: ALLOW, perms: {BASIC: FULL_CONTROL}, flags: {BASIC: INHERIT}}   # builtin_administrators
+# Only on the share root and dump_dir, never inherited: lets a root-squashed
+# NFS mount reach its directory without listing or reading anything.
+truenas_files_share_acl_traverse:
+  {tag: everyone@, id: -1, type: ALLOW, perms: {BASIC: TRAVERSE}, flags: {BASIC: NOINHERIT}}

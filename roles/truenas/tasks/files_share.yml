@@ -1,0 +1,130 @@
+---
+# Backup share lockdown (/mnt/tank/files).
+#
+# The share holds the PostgreSQL dumps of VM 119, including
+# globals_*.sql with every role's password hash, and the encrypted etcd
+# snapshots of the k8s nodes. Until 2026-12-17 its ACL gave everyone@ MODIFY
+# (mode 0777 on every file), NFS share 8 was open RW to any host, and SMB share
+# "files" exported the same tree. Only these writers use it:
+#   - VM 119 (192.168.1.123) mounts .../postgresql, writes as postgres (uid 113),
+#     which owns postgresql/postgresql (roles/postgresql, 02:00Z daily);
+#   - the k8s nodes mount .../postgresql on demand, root squashed to nobody,
+#     which owns postgresql/etcd (roles/k8s/etcd_snapshot).
+# So owner@ is enough below the two directories. The root-squashed mount
+# itself still has to traverse /mnt/tank/files and .../postgresql, so those two
+# keep an everyone@ TRAVERSE entry that nothing inherits.
+#
+# No module manages TrueNAS shares or NFSv4 ACLs; the middleware is the
+# persistent interface, so these are midclt calls gated by a read and compare.
+
+- name: Read the backup share's NFS export, SMB shares and ACLs
+  ansible.builtin.command:
+    argv: [midclt, call, "{{ item.method }}", "{{ item.arg }}"]
+  become: true
+  loop:
+    - {method: sharing.nfs.query, arg: "{{ [['path', '=', truenas_files_share.path]] | to_json }}"}
+    - {method: sharing.smb.query, arg: "{{ [['path', '=', truenas_files_share.path]] | to_json }}"}
+    - {method: filesystem.getacl, arg: "{{ truenas_files_share.path }}"}
+    - {method: filesystem.getacl, arg: "{{ truenas_files_share.path }}/{{ truenas_files_share.dump_dir }}"}
+  loop_control:
+    label: "{{ item.method }} {{ item.arg }}"
+  register: truenas_files_share_raw
+  changed_when: false
+  check_mode: false
+
+- name: Work out what differs from the locked-down state
+  ansible.builtin.set_fact:
+    truenas_files_share_state: >-
+      {%- set nfs = truenas_files_share_raw.results[0].stdout | from_json -%}
+      {%- set smb = truenas_files_share_raw.results[1].stdout | from_json -%}
+      {%- set acls = [truenas_files_share_raw.results[2].stdout | from_json,
+                      truenas_files_share_raw.results[3].stdout | from_json] -%}
+      {%- set want_dir = truenas_files_share_acl_inherited + [truenas_files_share_acl_traverse] -%}
+      {%- set ns = namespace(acl_ok=true) -%}
+      {%- for a in acls -%}
+      {%-   set have = [] -%}
+      {%-   for e in a.acl -%}
+      {%-     set _ = have.append({'tag': e.tag, 'id': e.id if e.tag in ['USER', 'GROUP'] else -1, 'type': e.type,
+                                   'perms': e.perms, 'flags': e.flags}) -%}
+      {%-   endfor -%}
+      {%-   if a.acltype != 'NFS4' or have != want_dir -%}{%- set ns.acl_ok = false -%}{%- endif -%}
+      {%- endfor -%}
+      {{ {'nfs_count': nfs | length,
+          'nfs_id': (nfs | first).id if nfs | length == 1 else none,
+          'nfs_ok': nfs | length == 1 and (nfs | first).hosts | sort == truenas_files_share.nfs_hosts | sort
+                    and (nfs | first).networks == [] and not (nfs | first).ro
+                    and (nfs | first).maproot_user == '' and (nfs | first).mapall_user == '',
+          'smb_to_disable': smb | selectattr('enabled') | map(attribute='id') | list,
+          'acl_ok': ns.acl_ok} }}
+
+- name: Refuse unless exactly one NFS export serves the backup share
+  ansible.builtin.assert:
+    that: truenas_files_share_state.nfs_count == 1
+    fail_msg: >-
+      Expected one NFS export of {{ truenas_files_share.path }}, found {{ truenas_files_share_state.nfs_count }}.
+      Fix it on purpose; this role only narrows an existing export.
+    quiet: true
+
+- name: Restrict the backup share's NFS export to its writers
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.update
+      - "{{ truenas_files_share_state.nfs_id | string }}"
+      # maproot/mapall stay empty: owner@ only works while the NAS sees uid 113
+      # (postgres on 119) and 65534 (root squashed on the k8s nodes) as themselves.
+      - "{{ {'hosts': truenas_files_share.nfs_hosts, 'networks': [], 'ro': false,
+             'maproot_user': '', 'maproot_group': '', 'mapall_user': '', 'mapall_group': ''} | to_json }}"
+  become: true
+  when:
+    - not truenas_files_share_state.nfs_ok
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Disable SMB on the backup share
+  ansible.builtin.command:
+    argv: [midclt, call, sharing.smb.update, "{{ item | string }}", '{"enabled": false}']
+  become: true
+  loop: "{{ truenas_files_share_state.smb_to_disable }}"
+  when: not ansible_check_mode
+  changed_when: true
+
+# Recursive first, so every existing dump and snapshot loses its everyone@
+# entry; then the two directories on the mount path get their traverse entry
+# back. The window between the two is seconds, far from the 02:00Z and 06:15Z
+# writers.
+- name: Replace the ACL on the whole backup tree
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - filesystem.setacl
+      - "{{ {'path': truenas_files_share.path, 'acltype': 'NFS4',
+             'dacl': truenas_files_share_acl_inherited,
+             'options': {'recursive': true, 'traverse': false, 'stripacl': false}} | to_json }}"
+  become: true
+  when:
+    - not truenas_files_share_state.acl_ok
+    - not ansible_check_mode
+  changed_when: true
+
+- name: Let the root-squashed mounts traverse to their directories
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - filesystem.setacl
+      - "{{ {'path': item, 'acltype': 'NFS4',
+             'dacl': truenas_files_share_acl_inherited + [truenas_files_share_acl_traverse],
+             'options': {'recursive': false, 'traverse': false, 'stripacl': false}} | to_json }}"
+  become: true
+  loop:
+    - "{{ truenas_files_share.path }}"
+    - "{{ truenas_files_share.path }}/{{ truenas_files_share.dump_dir }}"
+  when:
+    - not truenas_files_share_state.acl_ok
+    - not ansible_check_mode
+  changed_when: true
