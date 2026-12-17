@@ -384,6 +384,7 @@ def test_objects_check_report_lists_what_a_real_run_creates():
         ts_repl={"results": [{"stdout": "[]"}, {"stdout": "[]"}]},
         ts_shares={"stdout": '[{"path": "/mnt/tank/isos"}, {"path": "/mnt/tank/k8s"}]'},
         ts_snaptask_updates=[],
+        ts_repl_update={},
     )
     lines = [templar(v).template(m) for m in t["ansible.builtin.debug"]["msg"]]
     assert lines[0] == "flash pool: absent (the pool step creates it first)"
@@ -483,6 +484,50 @@ def test_matching_tasks_are_not_updated():
     assert updates("[]") == []
     # a task on a dataset the role does not own is never touched
     assert updates('[{"id": 3, "dataset": "tank/proxmox_plugin", "allow_empty": false}]') == []
+
+
+# --- replica retention matches the source (space review 2026-12-17) ----------
+
+LIVE_REPL = '[{"id": 1, "retention_policy": "CUSTOM", "lifetime_value": 2, "lifetime_unit": "WEEK"}]'
+
+
+def repl_update(stdout: str):
+    t = task("objects.yml", "Work out whether the existing replication needs its retention changed")
+    v = base_vars(ts_repl={"results": [{"stdout": stdout}, {"stdout": "[]"}]})
+    return templar(v).template(t["ansible.builtin.set_fact"]["ts_repl_update"])
+
+
+def test_replica_keeps_the_same_week_as_the_source():
+    r = D["truenas_tank_split_replication"]
+    src = {s["dataset"]: s for s in D["truenas_tank_split_snapshot_tasks"]}[r["source"]]
+    assert (r["lifetime_value"], r["lifetime_unit"]) == (1, "WEEK")
+    assert (r["lifetime_value"], r["lifetime_unit"]) == (src["lifetime_value"], src["lifetime_unit"])
+
+
+def test_live_two_week_replication_is_updated_to_one_week():
+    u = repl_update(LIVE_REPL)
+    assert u == {"id": 1, "payload": {"retention_policy": "CUSTOM", "lifetime_value": 1, "lifetime_unit": "WEEK"}}
+    t = task("objects.yml", "Set the retention on the existing replication")
+    argv = t["ansible.builtin.command"]["argv"]
+    v = base_vars(ts_repl_update=u)
+    assert argv[2] == "replication.update"
+    assert templar(v).template(argv[3]) == "1"
+    assert __import__("json").loads(templar(v).template(argv[4])) == u["payload"]
+    assert evaluate(t["when"], {**v, "ansible_check_mode": False}) is True
+    assert evaluate(t["when"], {**v, "ansible_check_mode": True}) is False
+
+
+def test_matching_or_absent_replication_is_left_alone():
+    assert repl_update(LIVE_REPL.replace('"lifetime_value": 2', '"lifetime_value": 1')) == {}
+    assert repl_update("[]") == {}
+    t = task("objects.yml", "Set the retention on the existing replication")
+    assert evaluate(t["when"], base_vars(ts_repl_update={}, ansible_check_mode=False)) is False
+
+
+def test_a_unit_or_policy_difference_is_also_reconciled():
+    assert repl_update(LIVE_REPL.replace('"lifetime_value": 2, "lifetime_unit": "WEEK"',
+                                         '"lifetime_value": 1, "lifetime_unit": "MONTH"'))["id"] == 1
+    assert repl_update(LIVE_REPL.replace('"CUSTOM"', '"SOURCE"').replace('"lifetime_value": 2', '"lifetime_value": 1'))["id"] == 1
 
 
 # --- retire_tank_k8s: destroys tank/k8s and nothing else ----------------------

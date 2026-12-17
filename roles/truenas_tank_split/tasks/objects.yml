@@ -212,6 +212,36 @@
     - not ansible_check_mode
   changed_when: true
 
+# Create-only above would leave a task made with an older retention as it was.
+# Retention is the one setting reconciled on the existing replication.
+- name: Work out whether the existing replication needs its retention changed
+  ansible.builtin.set_fact:
+    ts_repl_update: >-
+      {%- set have = ts_repl.results[0].stdout | from_json -%}
+      {%- set want = {'retention_policy': 'CUSTOM',
+                      'lifetime_value': truenas_tank_split_replication.lifetime_value | int,
+                      'lifetime_unit': truenas_tank_split_replication.lifetime_unit} -%}
+      {%- if have | length == 1 and (have[0].retention_policy != want.retention_policy
+            or have[0].lifetime_value != want.lifetime_value or have[0].lifetime_unit != want.lifetime_unit) -%}
+      {{ {'id': have[0].id, 'payload': want} }}
+      {%- else -%}
+      {{ {} }}
+      {%- endif -%}
+
+- name: Set the retention on the existing replication
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - replication.update
+      - "{{ ts_repl_update.id }}"
+      - "{{ ts_repl_update.payload | to_json }}"
+  become: true
+  when:
+    - ts_repl_update | length > 0
+    - not ansible_check_mode
+  changed_when: true
+
 # --- NFS exports ------------------------------------------------------------------
 - name: Read the NFS shares
   ansible.builtin.command:
@@ -253,4 +283,5 @@
       - "NFS exports to create: {{ truenas_tank_split_nfs_shares | map(attribute='path')
           | reject('in', ts_shares.stdout | from_json | map(attribute='path') | list) | list }}"
       - "snapshot tasks to update: {{ ts_snaptask_updates }}"
+      - "replication retention to update: {{ ts_repl_update }}"
   when: ansible_check_mode
