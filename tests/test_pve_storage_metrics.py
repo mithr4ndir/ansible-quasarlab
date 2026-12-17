@@ -203,3 +203,40 @@ def test_runs_with_nothing_present(tmp_path):
     s = run(env)
     assert s["pve_multipath_maps"] == 0
     assert "pve_storage_metrics_last_run_timestamp_seconds" in s
+
+
+def test_node_records_found_in_var_lib_iscsi(tmp_path):
+    """open-iscsi 2.1 (Debian 13) keeps the records in /var/lib/iscsi/nodes and
+    /etc/iscsi/nodes is gone. Seen on pve and pve2 on 2026-12-17: the boot-login
+    metric had no series at all, so PveIscsiUnexpectedBootLogin checked nothing."""
+    env = fake_host(tmp_path, old_startup="automatic")
+    env["PSM_ISCSI_NODES"] = f"{tmp_path / 'etc-gone'}:{env['PSM_ISCSI_NODES']}"
+    s = run(env)
+    assert s['pve_iscsi_node_startup_automatic{target="proxmox-cluster",portal="10.10.12.2,3260,1"}'] == 1
+    assert s["pve_iscsi_node_records"] == 2
+
+
+def test_node_records_in_both_directories_count_once(tmp_path):
+    env = fake_host(tmp_path)
+    nodes = Path(env["PSM_ISCSI_NODES"])
+    twin = tmp_path / "etc-iscsi-nodes"
+    twin.symlink_to(nodes, target_is_directory=True)
+    env["PSM_ISCSI_NODES"] = f"{nodes}:{twin}"
+    s = run(env)
+    assert s["pve_iscsi_node_records"] == 2
+    text = (Path(env["TEXTFILE_DIR"]) / "pve_storage.prom").read_text()
+    assert text.count('pve_iscsi_node_startup_automatic{target="proxmox-plugin"') == 1
+    assert text.count("# HELP pve_iscsi_node_records") == 1
+
+
+def test_no_readable_records_is_a_zero_not_silence(tmp_path):
+    env = fake_host(tmp_path)
+    env["PSM_ISCSI_NODES"] = str(tmp_path / "nowhere")
+    s = run(env)
+    assert s["pve_iscsi_node_records"] == 0
+    assert not [k for k in s if k.startswith("pve_iscsi_node_startup_automatic")]
+
+
+def test_default_reads_the_debian_13_location():
+    src = SCRIPT.read_text()
+    assert '"/var/lib/iscsi/nodes:/etc/iscsi/nodes"' in src
