@@ -563,7 +563,7 @@ canary.
 | 11 | automation/lab-scout-state | 5K | suspend CronJob | no pod between runs |
 | 12 | science/hats-catalogs | 1.9M | lsdb scheduler and worker to 0 | |
 | 13, 14 | monitoring/alertmanager-...-0 and -1 | nflog and silences | one replica at a time: delete PVC, then pod; the StatefulSet recreates both | the other replica keeps alerting up |
-| 15 | monitoring/storage-loki-0 | 4.8G | replicas 0 in git | logs gap during the copy |
+| 15 | monitoring/storage-loki-0 | 4.8G | nodeSelector hold in git (chart ignores replicas 0) | logs gap during the copy |
 | 16 | monitoring/prometheus-...-0 | 7.0G TSDB | Prometheus CR replicas 0 in git | last; metrics gap during the copy |
 
 **Not migrated (decide before the window):**
@@ -643,7 +643,7 @@ rsync is what makes it current.
 | K2 | goatcounter, prowlarr, bazarr, jellyseerr, sonarr, radarr, qbittorrent, nzbget | one PR scales all 8 to 0; then **one app at a time**: final rsync, delete PVC + PV, Argo recreates the PVC on flash, check the mount source and `integrity_check`; then one PR scales all 8 to 1 | 45 min |
 | K3 | hobby-bot, outings, lab-scout, hats-catalogs | same pattern: one stop PR (replicas 0, CronJobs suspended), per-app moves, one start PR | 30 min |
 | K4 | alertmanager-0, then alertmanager-1 | no PR: for one replica, delete the PVC, then the pod; the StatefulSet recreates both on flash; wait Ready and gossip 2/2 before the other | 10 min |
-| K5 | loki-0, then prometheus-0 | one stop PR (loki replicas 0, Prometheus CR replicas 0); move loki, then prometheus; one start PR. Logs and metrics gap for the copy only | 25 min |
+| K5 | loki-0, then prometheus-0 | one stop PR (Prometheus CR replicas 0; Loki held Pending by a nodeSelector no node has, because chart loki 22.0.1 renders 1 single-binary replica on filesystem storage whatever replicas says, and an unscheduled pod does not hold its PVC); move loki, then prometheus; one start PR. Logs and metrics gap for the copy only | 25 min |
 
 About 2 hours for the k8s part, mostly PR CI and the Argo poll. The data
 copies are under 15G in total.
