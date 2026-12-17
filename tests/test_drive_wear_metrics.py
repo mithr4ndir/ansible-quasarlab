@@ -118,6 +118,24 @@ def test_wd_sa510_erase_count_nand_and_host_writes(tmp_path):
     assert s[("smart_ata_nand_written_bytes", "sdh")][1] == 302783 * 10**9
 
 
+def test_wd_sa510_host_writes_marked_unreliable_erase_and_nand_trusted(tmp_path):
+    """Firmware 530400WD reports the same 241 on sdf and sdg (42333 GiB) and
+    power-on hours a tenth of the pool's age, so its host-write counter is not
+    credible. 173 and 233 are: NAND writes track average P/E cycles x 4 TB
+    within 2-5% on all three drives (171678 vs 164000 GB, 139546 vs 136000,
+    302783 vs 296000), so 173 stays the WD wear signal and 233 is unlabelled."""
+    _, s = run(tmp_path, "truenas", NAS)
+    for d in ("sdf", "sdg", "sdh"):
+        assert s[("smart_ata_host_written_bytes", d)][0].get("reliable") == "false"
+        assert "reliable" not in s[("smart_ata_average_erase_count", d)][0]
+        assert "reliable" not in s[("smart_ata_nand_written_bytes", d)][0]
+    for d in ("sda", "sdb", "sdc", "sdd", "sde"):
+        assert "reliable" not in s[("smart_ata_host_written_bytes", d)][0]
+    for d, pe in (("sdf", 41), ("sdg", 34), ("sdh", 74)):
+        nand = s[("smart_ata_nand_written_bytes", d)][1]
+        assert 1.0 <= nand / (pe * 4000 * 10**9) <= 1.06
+
+
 def test_inland_writes_exported_and_life_counter_marked_unreliable(tmp_path):
     _, s = run(tmp_path, "truenas", NAS)
     for d, gib in (("sda", 33200), ("sdb", 30921), ("sdc", 30654), ("sdd", 33207), ("sde", 31530)):

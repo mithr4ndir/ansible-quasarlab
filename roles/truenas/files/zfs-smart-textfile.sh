@@ -175,7 +175,7 @@ emit_vdev_latency() {
 
     echo "# HELP smart_device_health smartctl overall-health: 1=PASSED 0=FAILED."
     echo "# TYPE smart_device_health gauge"
-    echo "# HELP smart_power_on_hours Power on hours."
+    echo "# HELP smart_power_on_hours Power on hours. reliable=false marks a model whose counter is known to be wrong."
     echo "# TYPE smart_power_on_hours counter"
     echo "# HELP smart_crc_error_count UDMA CRC error count."
     echo "# TYPE smart_crc_error_count counter"
@@ -288,7 +288,13 @@ emit_vdev_latency() {
         crc="$(printf '%s' "$info" | awk '/CRC_Error_Count/{print $10; exit}')"
         ral="$(printf '%s' "$info" | awk '/Reallocated_Sector/{print $10; exit}')"
         tmp="$(printf '%s' "$info" | awk '/Temperature_Celsius|Airflow_Temperature/{print $10; exit}')"
-        [ -n "${poh:-}" ] && echo "smart_power_on_hours{$lbl} $poh"
+        # WD Blue SA510 4TB (fw 530400WD) reports power-on hours a tenth of
+        # the pool's age (1.4k to 1.7k against 15k to 16.8k on the Inland
+        # drives installed the same day, with similar power cycle counts), so
+        # the value is exported but labelled as not to be trusted.
+        poh_lbl="$lbl"
+        case "$model" in "WD Blue SA510"*) poh_lbl="$lbl,reliable=\"false\"" ;; esac
+        [ -n "${poh:-}" ] && echo "smart_power_on_hours{$poh_lbl} $poh"
         [ -n "${crc:-}" ] && echo "smart_crc_error_count{$lbl} $crc"
         [ -n "${ral:-}" ] && echo "smart_reallocated_sector_count{$lbl} $ral"
         [ -n "${tmp:-}" ] && echo "smart_temperature_celsius{$lbl} $tmp"
