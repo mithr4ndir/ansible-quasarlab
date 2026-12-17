@@ -286,7 +286,7 @@ def test_entities_cover_every_endpoint_in_the_brief() -> None:
         "https://192.168.1.91:6443/readyz",
     }
     [push] = [e for e in ents.values() if e["type"] == "push"]
-    assert "192.168.1.15:/mnt/tank/k8s" in push["name"]
+    assert "192.168.1.15:/mnt/flash/k8s" in push["name"]
 
 
 def test_entities_are_well_formed_for_autokuma() -> None:
@@ -353,7 +353,7 @@ def test_probe_unit_arguments_are_accepted_by_the_probe() -> None:
     args = probe.parse_args(argv[1:])
     assert args.mode == "probe"
     target = probe.build_target(args)
-    assert target.url() == "nfs://192.168.1.15/mnt/tank/k8s/.uptime-kuma-nfs-probe?version=3&uid=0&gid=0"
+    assert target.url() == "nfs://192.168.1.15/mnt/flash/k8s/.uptime-kuma-nfs-probe?version=3&uid=0&gid=0"
     assert probe.PUSH_BASE_RE.match(args.push_base)
     assert args.push_token_file is None  # comes from LoadCredential
     assert "LoadCredential=push_token:/opt/uptime-kuma/secrets/nfs_push_token" in text

@@ -139,10 +139,14 @@ uptime_kuma_http_monitors:
 # sentinel file on the export over a userspace NFS client with a hard time
 # bound and pushes the result to a Kuma push monitor. See the script header.
 uptime_kuma_nfs_probe_enabled: true
+# The id stays nfs-tank-k8s: it is the AutoKuma entity key, and renaming it
+# would make a second monitor instead of updating this one.
 uptime_kuma_nfs_probe_monitor_id: nfs-tank-k8s
-uptime_kuma_nfs_probe_monitor_name: "NFS read 192.168.1.15:/mnt/tank/k8s"
+uptime_kuma_nfs_probe_monitor_name: "NFS read 192.168.1.15:/mnt/flash/k8s"
 uptime_kuma_nfs_probe_server: 192.168.1.15
-uptime_kuma_nfs_probe_export: /mnt/tank/k8s
+# /mnt/flash/k8s since the tank-split window (2026-12-17): the k8s PVs moved
+# there and tank/k8s is retired. The sentinel was carried over by the seed.
+uptime_kuma_nfs_probe_export: /mnt/flash/k8s
 uptime_kuma_nfs_probe_sentinel: .uptime-kuma-nfs-probe
 uptime_kuma_nfs_probe_content: "uptime-kuma nfs probe sentinel v1, created by roles/uptime_kuma. Safe to leave; the probe only reads it.\n"
 # NFSv3: stateless, and what k8s-argocd#213 proposes moving the cluster to.
