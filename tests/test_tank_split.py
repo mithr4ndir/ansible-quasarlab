@@ -375,6 +375,7 @@ def test_objects_check_report_lists_what_a_real_run_creates():
         ts_snaptasks={"stdout": "[]"}, ts_replica_parent={"stdout": "[]"},
         ts_repl={"results": [{"stdout": "[]"}, {"stdout": "[]"}]},
         ts_shares={"stdout": '[{"path": "/mnt/tank/isos"}, {"path": "/mnt/tank/k8s"}]'},
+        ts_snaptask_updates=[],
     )
     lines = [templar(v).template(m) for m in t["ansible.builtin.debug"]["msg"]]
     assert lines[0] == "flash pool: absent (the pool step creates it first)"
@@ -429,3 +430,48 @@ def test_seed_is_a_known_step_between_objects_and_remove_log():
     steps = D["truenas_tank_split_steps"]
     assert steps.index("objects") < steps.index("seed_k8s") < steps.index("remove_log")
     assert (TASKS / "seed_k8s.yml").exists()
+
+
+# --- snapshot task 4 must snapshot unchanged templates (window STEP 6 gap) ----
+# The PVE template disks (base-102, base-9000..9002) never change after the
+# @__base__ snapshot. With allow_empty false the hourly task skips them, so no
+# auto-* snapshot exists and the replication to tank never carries them
+# (seen 2026-12-17: 38 of 45 zvols on tank/replica, 4 of the 7 missing were these).
+
+LIVE_TASKS = (
+    '[{"id": 4, "dataset": "flash/proxmox_plugin", "allow_empty": false},'
+    ' {"id": 5, "dataset": "flash/k8s", "allow_empty": true}]'
+)
+
+
+def test_vm_snapshot_task_takes_empty_snapshots():
+    snaps = {s["dataset"]: s for s in D["truenas_tank_split_snapshot_tasks"]}
+    assert snaps["flash/proxmox_plugin"]["allow_empty"] is True
+    assert snaps["flash/k8s"]["allow_empty"] is True
+
+
+def updates(stdout: str) -> list:
+    t = task("objects.yml", "Work out which existing snapshot tasks need allow_empty changed")
+    return templar(base_vars(ts_snaptasks={"stdout": stdout})).template(t["ansible.builtin.set_fact"]["ts_snaptask_updates"])
+
+
+def test_existing_task_with_the_wrong_allow_empty_is_updated():
+    t = task("objects.yml", "Set allow_empty on the existing snapshot tasks that differ")
+    assert t["loop"] == "{{ ts_snaptask_updates }}"
+    v = base_vars()
+    items = updates(LIVE_TASKS)
+    # only task 4 differs today; task 5 already matches and is left alone
+    assert [(i["id"], i["allow_empty"]) for i in items] == [(4, True)]
+    argv = t["ansible.builtin.command"]["argv"]
+    assert argv[2] == "pool.snapshottask.update"
+    assert templar({**v, "item": items[0]}).template(argv[3]) == "4"
+    assert __import__("json").loads(templar({**v, "item": items[0]}).template(argv[4])) == {"allow_empty": True}
+    assert "not ansible_check_mode" in t["when"]
+
+
+def test_matching_tasks_are_not_updated():
+    fixed = LIVE_TASKS.replace('"allow_empty": false', '"allow_empty": true')
+    assert updates(fixed) == []
+    assert updates("[]") == []
+    # a task on a dataset the role does not own is never touched
+    assert updates('[{"id": 3, "dataset": "tank/proxmox_plugin", "allow_empty": false}]') == []
