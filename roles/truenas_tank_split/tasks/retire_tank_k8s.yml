@@ -1,0 +1,107 @@
+---
+# Step retire_tank_k8s: permanently remove tank/k8s after the k8s PVs moved to
+# flash/k8s (window 2026-12-17, user GO for the destroy including its hand
+# snapshots). Removes, in order: the NFS share on its mountpoint, its periodic
+# snapshot task, then the dataset with all snapshots (pool.dataset.delete
+# recursive). Nothing else on tank is touched.
+#
+# Preconditions checked here: flash/k8s exists and holds data, no replication
+# task names tank/k8s, nothing is cloned from it. Checked outside (runbook):
+# no k8s PV and no NFS client (including the Uptime Kuma probe) uses the path.
+
+- name: Read tank/k8s, flash/k8s, and what points at tank/k8s
+  ansible.builtin.command:
+    argv: [midclt, call, "{{ item.method }}", "{{ item.filter | to_json }}"]
+  become: true
+  loop:
+    - {method: pool.dataset.query, filter: [[id, "=", "{{ truenas_tank_split_retire.dataset }}"]]}
+    - {method: pool.dataset.query, filter: [[id, "=", "{{ truenas_tank_split_retire.replaced_by }}"]]}
+    - {method: sharing.nfs.query, filter: [[path, "=", "{{ truenas_tank_split_retire.export }}"]]}
+    - {method: pool.snapshottask.query, filter: [[dataset, "=", "{{ truenas_tank_split_retire.dataset }}"]]}
+    - {method: replication.query, filter: []}
+  loop_control:
+    label: "{{ item.method }}"
+  register: ts_retire_reads
+  changed_when: false
+  check_mode: false
+
+- name: Read clones of tank/k8s snapshots
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      zfs list -H -t filesystem,volume -o name,origin -r {{ truenas_tank_split_source_pool }}
+      | awk -v ds="{{ truenas_tank_split_retire.dataset }}@" 'index($2, ds) == 1 {print $1}'
+    executable: /bin/bash
+  become: true
+  register: ts_retire_clones
+  changed_when: false
+  check_mode: false
+
+- name: Record what the retire step found
+  ansible.builtin.set_fact:
+    ts_retire_dataset: "{{ ts_retire_reads.results[0].stdout | from_json | first | default({}) }}"
+    ts_retire_flash: "{{ ts_retire_reads.results[1].stdout | from_json | first | default({}) }}"
+    ts_retire_shares: "{{ ts_retire_reads.results[2].stdout | from_json }}"
+    ts_retire_snaptasks: "{{ ts_retire_reads.results[3].stdout | from_json }}"
+    ts_retire_replications: >-
+      {{ ts_retire_reads.results[4].stdout | from_json
+         | selectattr('target_dataset', 'equalto', truenas_tank_split_retire.dataset) | list
+         + ts_retire_reads.results[4].stdout | from_json
+         | selectattr('source_datasets', 'contains', truenas_tank_split_retire.dataset) | list }}
+    ts_retire_clone_list: "{{ ts_retire_clones.stdout_lines }}"
+
+- name: Report the retire plan
+  ansible.builtin.debug:
+    msg:
+      - "{{ truenas_tank_split_retire.dataset }}: {{ 'present, used ' ~ ts_retire_dataset.used.value if ts_retire_dataset else 'absent' }}"
+      - "{{ truenas_tank_split_retire.replaced_by }}: {{ 'present, used ' ~ ts_retire_flash.used.value if ts_retire_flash else 'ABSENT' }}"
+      - "NFS shares to delete: {{ ts_retire_shares | map(attribute='id') | list }}"
+      - "snapshot tasks to delete: {{ ts_retire_snaptasks | map(attribute='id') | list }}"
+      - "replications naming it: {{ ts_retire_replications | map(attribute='id') | list }}, clones: {{ ts_retire_clone_list }}"
+
+- name: Refuse unless the replacement holds data and nothing depends on tank/k8s
+  ansible.builtin.assert:
+    that:
+      - ts_retire_flash | length > 0
+      - ts_retire_flash.used.parsed | int >= truenas_tank_split_retire.replaced_by_min_used
+      - ts_retire_replications | length == 0
+      - ts_retire_clone_list | length == 0
+    fail_msg: >-
+      Not retiring {{ truenas_tank_split_retire.dataset }}: replacement present={{ ts_retire_flash | length > 0 }}
+      used={{ ts_retire_flash.used.parsed | default('n/a') }}, replications={{ ts_retire_replications | map(attribute='id') | list }},
+      clones={{ ts_retire_clone_list }}.
+    quiet: true
+
+- name: Delete the NFS share on the tank/k8s mountpoint
+  ansible.builtin.command:
+    argv: [midclt, call, sharing.nfs.delete, "{{ item.id }}"]
+  become: true
+  loop: "{{ ts_retire_shares }}"
+  loop_control:
+    label: "share {{ item.id }} {{ item.path }}"
+  when: not ansible_check_mode
+  changed_when: true
+
+- name: Delete the tank/k8s periodic snapshot task
+  ansible.builtin.command:
+    argv: [midclt, call, pool.snapshottask.delete, "{{ item.id }}"]
+  become: true
+  loop: "{{ ts_retire_snaptasks }}"
+  loop_control:
+    label: "task {{ item.id }} {{ item.dataset }}"
+  when: not ansible_check_mode
+  changed_when: true
+
+- name: Destroy tank/k8s with all its snapshots
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.delete
+      - "{{ truenas_tank_split_retire.dataset }}"
+      - '{"recursive": true}'
+  become: true
+  when:
+    - ts_retire_dataset | length > 0
+    - not ansible_check_mode
+  changed_when: true
