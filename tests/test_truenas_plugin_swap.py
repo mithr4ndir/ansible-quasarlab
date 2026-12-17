@@ -1098,8 +1098,8 @@ def storages(enabled: bool) -> list[dict]:
     return template(GROUP["pve_truenas_plugin_storages"], {**GROUP, "tank_split_enabled": enabled})
 
 
-def test_tank_split_is_off_until_the_window():
-    assert TANK_SPLIT == {"tank_split_enabled": False}
+def test_tank_split_is_on_for_the_window():
+    assert TANK_SPLIT == {"tank_split_enabled": True}
 
 
 def test_off_the_storages_are_exactly_what_runs_today():

@@ -110,8 +110,9 @@ WRITE = re.compile(r"\.(create|update|delete|remove|attach|detach|run_onetime)$|
 
 # --- merging changes nothing ---------------------------------------------------
 
-def test_flag_defaults_off():
-    assert GROUP_ALL["tank_split_enabled"] is False
+def test_flag_is_on_for_the_window():
+    # Flipped by the window PR; the playbook guard below still covers "off".
+    assert GROUP_ALL["tank_split_enabled"] is True
 
 
 def test_playbook_ends_before_anything_while_the_flag_is_off():
