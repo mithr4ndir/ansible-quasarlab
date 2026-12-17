@@ -11,11 +11,12 @@
 #   plan        read and report, no writes (the default)
 #   pool        create `flash` as a single disk on the first NVMe, autotrim on
 #   objects     datasets, iSCSI target, snapshot tasks, replication to tank/replica
+#   retire_tank_k8s  after the window: delete tank/k8s, its NFS share and snapshot task
 #   seed_k8s    one-time copy of tank/k8s (snapshots, properties) onto the empty flash/k8s
 #   remove_log  remove tank's SLOG; refused while tank still serves VM zvols or k8s
 #   attach      attach the second NVMe (the freed SLOG) to flash, making the mirror
 truenas_tank_split_step: plan
-truenas_tank_split_steps: [plan, pool, objects, seed_k8s, remove_log, attach]
+truenas_tank_split_steps: [plan, pool, objects, seed_k8s, remove_log, attach, retire_tank_k8s]
 
 truenas_tank_split_pool: flash
 truenas_tank_split_source_pool: tank
@@ -122,3 +123,11 @@ truenas_tank_split_seed:
   naming_schema: auto-%Y-%m-%d_%H-%M
 # Refuse to seed onto a flash/k8s holding more than this (it replaces the target).
 truenas_tank_split_seed_max_used: 1073741824
+
+# retire_tank_k8s: tank/k8s after its PVs moved to flash/k8s. replaced_by must
+# hold at least replaced_by_min_used bytes (it held 49.2G when seeded).
+truenas_tank_split_retire:
+  dataset: tank/k8s
+  export: /mnt/tank/k8s
+  replaced_by: flash/k8s
+  replaced_by_min_used: 10737418240

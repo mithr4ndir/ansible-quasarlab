@@ -162,10 +162,18 @@ def test_every_middleware_write_is_skipped_in_check_mode_and_reads_run():
     assert writes >= 10 and reads >= 8
 
 
-def test_nothing_destroys_or_deletes():
+RETIRE_DELETES = {"sharing.nfs.delete", "pool.snapshottask.delete", "pool.dataset.delete"}
+
+
+def test_nothing_destroys_or_deletes_outside_the_retire_step():
+    seen = set()
     for file, t in all_tasks():
         m = midclt_method(t) or ""
+        if file == "retire_tank_k8s.yml" and m in RETIRE_DELETES:
+            seen.add(m)
+            continue
         assert not re.search(r"delete|destroy|export|wipe|detach", m), f"{file}: {t['name']} calls {m}"
+    assert seen == RETIRE_DELETES
 
 
 # --- names agreed with expert-proxmox and k8s-core ----------------------------
@@ -475,3 +483,89 @@ def test_matching_tasks_are_not_updated():
     assert updates("[]") == []
     # a task on a dataset the role does not own is never touched
     assert updates('[{"id": 3, "dataset": "tank/proxmox_plugin", "allow_empty": false}]') == []
+
+
+# --- retire_tank_k8s: destroys tank/k8s and nothing else ----------------------
+
+def retire_vars(**over):
+    v = base_vars(
+        ts_retire_dataset={"id": "tank/k8s", "used": {"value": "51.9G", "parsed": 55779405824}},
+        ts_retire_flash={"id": "flash/k8s", "used": {"value": "49.2G", "parsed": 52828000000}},
+        ts_retire_shares=[{"id": 6, "path": "/mnt/tank/k8s"}],
+        ts_retire_snaptasks=[{"id": 2, "dataset": "tank/k8s"}],
+        ts_retire_replications=[], ts_retire_clone_list=[],
+    )
+    v.update(over)
+    return v
+
+
+def retire_ok(**over) -> bool:
+    t = task("retire_tank_k8s.yml", "Refuse unless the replacement holds data and nothing depends on tank/k8s")
+    return evaluate(t["ansible.builtin.assert"]["that"], retire_vars(**over))
+
+
+def test_retire_targets_only_tank_k8s():
+    r = D["truenas_tank_split_retire"]
+    assert (r["dataset"], r["export"], r["replaced_by"]) == ("tank/k8s", "/mnt/tank/k8s", "flash/k8s")
+    t = task("retire_tank_k8s.yml", "Destroy tank/k8s with all its snapshots")
+    argv = t["ansible.builtin.command"]["argv"]
+    assert argv[2:4] == ["pool.dataset.delete", "{{ truenas_tank_split_retire.dataset }}"]
+    assert templar(base_vars()).template(argv[3]) == "tank/k8s"
+    assert __import__("json").loads(argv[4]) == {"recursive": True}
+
+
+def test_retire_reads_select_by_exact_path_and_dataset():
+    t = task("retire_tank_k8s.yml", "Read tank/k8s, flash/k8s, and what points at tank/k8s")
+    filters = templar(base_vars()).template([i["filter"] for i in t["loop"]])
+    assert [["path", "=", "/mnt/tank/k8s"]] in filters
+    assert [["dataset", "=", "tank/k8s"]] in filters
+    # exact match only: /mnt/tank/k8s-other or tank/k8s-old must never be picked
+    assert all(c[1] == "=" for f in filters for c in f)
+
+
+def test_retire_runs_when_flash_holds_the_data_and_nothing_depends():
+    assert retire_ok() is True
+
+
+@pytest.mark.parametrize("over", [
+    {"ts_retire_flash": {}},
+    {"ts_retire_flash": {"id": "flash/k8s", "used": {"value": "96K", "parsed": 98304}}},
+    {"ts_retire_replications": [{"id": 7}]},
+    {"ts_retire_clone_list": ["tank/k8s-clone"]},
+])
+def test_retire_refuses(over):
+    assert retire_ok(**over) is False
+
+
+def test_retire_min_used_has_a_case_either_side():
+    lim = D["truenas_tank_split_retire"]["replaced_by_min_used"]
+    assert retire_ok(ts_retire_flash={"id": "flash/k8s", "used": {"value": "", "parsed": lim}}) is True
+    assert retire_ok(ts_retire_flash={"id": "flash/k8s", "used": {"value": "", "parsed": lim - 1}}) is False
+
+
+def test_retire_replication_filter_catches_source_and_target():
+    t = task("retire_tank_k8s.yml", "Record what the retire step found")
+    expr = t["ansible.builtin.set_fact"]["ts_retire_replications"]
+    repls = [
+        {"id": 1, "source_datasets": ["flash/proxmox_plugin"], "target_dataset": "tank/replica/proxmox_plugin"},
+        {"id": 2, "source_datasets": ["tank/k8s"], "target_dataset": "x/y"},
+        {"id": 3, "source_datasets": ["a"], "target_dataset": "tank/k8s"},
+    ]
+    stdout = __import__("json").dumps(repls)
+    v = base_vars(ts_retire_reads={"results": [{"stdout": "[]"}] * 4 + [{"stdout": stdout}]})
+    assert sorted(r["id"] for r in templar(v).template(expr)) == [2, 3]
+    v = base_vars(ts_retire_reads={"results": [{"stdout": "[]"}] * 4 + [{"stdout": __import__("json").dumps(repls[:1])}]})
+    assert templar(v).template(expr) == []
+
+
+def test_retire_writes_are_skipped_in_check_mode():
+    for name in ("Delete the NFS share on the tank/k8s mountpoint",
+                 "Delete the tank/k8s periodic snapshot task",
+                 "Destroy tank/k8s with all its snapshots"):
+        when = task("retire_tank_k8s.yml", name)["when"]
+        when = when if isinstance(when, list) else [when]
+        assert "not ansible_check_mode" in when, name
+
+
+def test_retire_is_the_last_step():
+    assert D["truenas_tank_split_steps"][-1] == "retire_tank_k8s"
