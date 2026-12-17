@@ -71,8 +71,9 @@ pve_truenas_plugin_api_key_env: TRUENAS_PLUGIN_API_KEY
 
 # ---------------------------------------------------------------------------
 # Host config the plugin needs. open-iscsi and multipath-tools are already
-# installed and iscsid.conf is owned by roles/pve/common (node.startup
-# automatic, which this plugin relies on for logins at boot).
+# installed and iscsid.conf is owned by roles/pve/common. Its node.startup
+# default is manual, the value tasks/iscsi_boot.yml enforces, so the two roles
+# no longer rewrite the file (and restart iscsid) against each other.
 # ---------------------------------------------------------------------------
 # The plugin logs the host in to the target and hands QEMU a block device, so
 # a guest's own LVM signatures become visible to the host. Without a filter the

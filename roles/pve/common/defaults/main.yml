@@ -46,7 +46,13 @@ pve_timezone: UTC
 
 # iSCSI tuning
 pve_iscsi_startup: "/bin/systemctl start iscsid.socket"
-pve_iscsi_node_startup: "automatic"
+# manual, the same value roles/pve/truenas_plugin enforces with lineinfile on
+# every PVE host (tasks/iscsi_boot.yml). It is the default for newly discovered
+# node records only; existing records keep their own node.startup.
+# With automatic here the two roles rewrote iscsid.conf on every hourly run and
+# the "Restart iSCSI" handler restarted iscsid on both nodes each time
+# (2026-12-15 to 2026-12-17). tests/test_iscsid_node_startup.py keeps them equal.
+pve_iscsi_node_startup: "manual"
 pve_iscsi_leading_login: "Yes"
 pve_iscsi_replacement_timeout: 260
 pve_iscsi_cmds_max: 128
