@@ -99,7 +99,10 @@ truenas_tank_split_replication:
   source: flash/proxmox_plugin
   target: tank/replica/proxmox_plugin
   schedule: {minute: "30", hour: "3", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59"}
-  lifetime_value: 2
+  # Same as the source task (1 WEEK). 2 WEEK held a second week of hourly
+  # snapshots on tank only, an estimated 25-50 GiB (space review 2026-12-17);
+  # PBS covers older VM restores.
+  lifetime_value: 1
   lifetime_unit: WEEK
 
 # remove_log refuses while these datasets still take sync writes, measured as

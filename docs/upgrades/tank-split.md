@@ -297,7 +297,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 - The tank tasks (3 and 2) stay until the tank copies are destroyed, then go in a later PR.
 - **`flash-to-tank-replica`:** LOCAL transport, PUSH, recursive, `flash/proxmox_plugin` to `tank/replica/proxmox_plugin`.
   - Bound to the hourly task's snapshots, runs nightly at 03:30 NAS local (11:30Z in winter), clear of the 10:10Z vzdump.
-  - Target retention CUSTOM, 2 weeks. readonly SET. hold_pending_snapshots true. allow_from_scratch false.
+  - Target retention CUSTOM, 1 week, the same as the source task (was 2 weeks until 2026-12-17; the objects step reconciles it on the existing task). readonly SET. hold_pending_snapshots true. allow_from_scratch false.
   - About 300G on tank: cheap, and on a different medium from flash.
   - It does not replace PBS: it is the fast local restore point, and PBS stays the backup.
 - **Seeding k8s** is the `seed_k8s` step: a one-time LOCAL replication (`replication.run_onetime`), not a shell `zfs send`.
