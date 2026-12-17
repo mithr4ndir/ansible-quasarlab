@@ -1,5 +1,5 @@
 ---
-# Read-only collector: sysfs, /etc/iscsi/nodes and /etc/pve. See the script's
+# Read-only collector: sysfs, the iSCSI node records and /etc/pve. See the script's
 # docstring. A copy of a file plus a timer, so it is safe on the hourly run.
 - name: Install the storage metrics script
   ansible.builtin.copy:

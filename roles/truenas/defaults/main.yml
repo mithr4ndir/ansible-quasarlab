@@ -6,9 +6,13 @@ truenas_textfile_dir: "{{ node_exporter_textfile_dir | default('/var/lib/node_ex
 truenas_exporter_dir: "{{ node_exporter_install_dir | default('/var/lib/node_exporter') }}"
 
 # Datasets whose capacity, quota, snapshots and zvol count the textfile
-# exporter reports: the home of the Proxmox VM disks (storage truenas-plugin,
-# docs/upgrades/truenas-plugin-swap.md). A missing dataset just emits nothing.
+# exporter reports. Since the tank-split (2026-12-17) the VM disks are on
+# flash/proxmox_plugin (storage truenas-flash) and the k8s NFS share on
+# flash/k8s; tank/proxmox_plugin (storage truenas-plugin) still exists.
+# A missing dataset just emits nothing.
 truenas_dataset_metrics:
+  - flash/proxmox_plugin
+  - flash/k8s
   - tank/proxmox_plugin
 
 # How often pool/SMART metrics are refreshed.

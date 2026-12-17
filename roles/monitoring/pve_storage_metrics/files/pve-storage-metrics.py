@@ -16,7 +16,8 @@ LUNs alone: the hosts' local SATA SSDs are sdX too. The guest it belongs to
 comes from the LUN's own device identification (VPD page 0x83), where TrueNAS
 puts the start of the zvol name, e.g. "vm-116-disk-0-cc".
 
-It only reads: sysfs, /etc/iscsi/nodes and /etc/pve. It runs no iscsiadm,
+It only reads: sysfs, the open-iscsi node records (/var/lib/iscsi/nodes on
+Debian 13, /etc/iscsi/nodes before) and /etc/pve. It runs no iscsiadm,
 multipath, pvesm or pvesh, so it adds no load on the NAS API and cannot hang
 on a stuck session. Paths are overridable for the tests.
 """
@@ -33,7 +34,10 @@ from collections import Counter
 from pathlib import Path
 
 SYS = Path(os.environ.get("PSM_SYS", "/sys"))
-ISCSI_NODES = Path(os.environ.get("PSM_ISCSI_NODES", "/etc/iscsi/nodes"))
+# open-iscsi 2.1 on Debian 13 keeps its node records in /var/lib/iscsi/nodes;
+# older packages used /etc/iscsi/nodes. Both are read, colon-separated to override.
+ISCSI_NODES = [Path(p) for p in os.environ.get(
+    "PSM_ISCSI_NODES", "/var/lib/iscsi/nodes:/etc/iscsi/nodes").split(":") if p]
 PVE_NODES = Path(os.environ.get("PSM_PVE_NODES", "/etc/pve/nodes"))
 OUT_DIR = Path(os.environ.get("TEXTFILE_DIR", "/var/lib/node_exporter/textfiles"))
 NODE = os.environ.get("PSM_NODE") or socket.gethostname().split(".")[0]
@@ -130,8 +134,13 @@ def iscsi_sessions() -> tuple[Counter, Counter, Counter, Counter]:
 
 def node_records() -> list[tuple[str, str, int]]:
     """(target, portal, startup automatic) for every recorded iSCSI node."""
-    out = []
-    for default in sorted(ISCSI_NODES.glob("*/*/default")):
+    out, seen = [], set()
+    defaults = [d for base in ISCSI_NODES for d in sorted(base.glob("*/*/default"))]
+    for default in defaults:
+        key_ = (default.parent.parent.name, default.parent.name)
+        if key_ in seen:  # one directory may be a symlink to the other
+            continue
+        seen.add(key_)
         startup = ""
         for line in read(default).splitlines():
             key, _, value = line.partition("=")
@@ -230,8 +239,15 @@ def render() -> str:
         "# HELP pve_iscsi_node_startup_automatic 1 when open-iscsi logs into this recorded target at boot.",
         "# TYPE pve_iscsi_node_startup_automatic gauge",
     ]
-    for target, portal, auto in node_records():
+    records = node_records()
+    for target, portal, auto in records:
         lines.append(f'pve_iscsi_node_startup_automatic{{target="{esc(short(target))}",portal="{esc(portal)}"}} {auto}')
+    lines += [
+        # 0 while a session is logged in means the boot-login check cannot see anything.
+        "# HELP pve_iscsi_node_records iSCSI node records the collector could read.",
+        "# TYPE pve_iscsi_node_records gauge",
+        f"pve_iscsi_node_records {len(records)}",
+    ]
     lines += [
         "# HELP pve_multipath_maps Device-mapper multipath maps on this host.",
         "# TYPE pve_multipath_maps gauge",
