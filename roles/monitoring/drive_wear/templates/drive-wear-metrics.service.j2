@@ -1,0 +1,18 @@
+[Unit]
+Description=Write drive wear (SSD endurance) metrics for the node_exporter textfile collector
+
+[Service]
+Type=oneshot
+Environment=TEXTFILE_DIR={{ monitoring_drive_wear_textfile_dir }}
+Environment="DW_DEVICES={{ monitoring_drive_wear_devices }}"
+ExecStart=/usr/bin/python3 {{ monitoring_drive_wear_bin_dir }}/drive-wear-metrics.py
+# A timer-driven oneshot that hangs stays `activating`, and systemd never
+# fires the timer again while it does (AGENTS.md landmines). smartctl gets 30s
+# per device inside the script.
+TimeoutStartSec=600
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ monitoring_drive_wear_textfile_dir }}
