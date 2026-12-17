@@ -18,7 +18,9 @@ the 512000.
 SATA attributes are vendor-defined, so they are read only for models whose
 meaning is known, from smartmontools' drivedb (smartctl -P showall, 7.5):
   WD Blue SA510   241 Host_Writes_GiB, 173 Average_PE_Cycles_TLC,
-                  233 NAND_GB_Written_TLC
+                  233 NAND_GB_Written_TLC. On firmware 530400WD 241 (and
+                  power-on hours) are wrong, so 241 carries reliable="false";
+                  173 is the wear signal and 233 agrees with it.
   Inland SATA SSD Phison controller; drivedb has no entry for this model, so
                   241 is read as Phison's Lifetime_Writes_GiB. Its life counter,
                   169, reads 100 on every drive after 16k hours and 30+ TiB
@@ -62,7 +64,7 @@ METRICS = {
     "smart_nvme_data_written_bytes": ("counter", "NVMe host data written (data_units_written x 512000)."),
     "smart_nvme_media_errors_total": ("counter", "NVMe unrecovered data integrity errors."),
     "smart_nvme_power_on_hours": ("counter", "NVMe power on hours."),
-    "smart_ata_host_written_bytes": ("counter", "SATA host writes from attribute 241 (GiB per smartmontools drivedb for WD SA510 and Phison)."),
+    "smart_ata_host_written_bytes": ("counter", "SATA host writes from attribute 241 (GiB per smartmontools drivedb for WD SA510 and Phison). reliable=false: the counter is known to be wrong on that model."),
     "smart_ata_nand_written_bytes": ("counter", "SATA NAND writes from attribute 233 (NAND_GB_Written_TLC, WD SA510)."),
     "smart_ata_average_erase_count": ("gauge", "SATA average program/erase cycles per block (attribute 173, WD SA510)."),
     "smart_ata_life_remaining_percent": ("gauge", "SATA vendor life-left counter. reliable=false means it is known not to move; do not alert on it."),
@@ -72,8 +74,12 @@ METRICS = {
 
 # model prefix -> {metric: (attribute id, multiplier, extra labels)}
 ATA_MODELS = {
+    # Firmware 530400WD: 241 reads the same on sdf and sdg (42333 GiB) and
+    # power-on hours are a tenth of the pool's age, so host writes are not
+    # credible. 173 and 233 are: NAND writes track average P/E cycles x 4 TB
+    # within 2-5% on all three drives. 173 is the WD wear signal.
     "WD Blue SA510": {
-        "smart_ata_host_written_bytes": (241, GIB, {}),
+        "smart_ata_host_written_bytes": (241, GIB, {"reliable": "false"}),
         "smart_ata_nand_written_bytes": (233, GB, {}),
         "smart_ata_average_erase_count": (173, 1, {}),
     },

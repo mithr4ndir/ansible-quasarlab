@@ -361,3 +361,55 @@ class Bit2WithVerdictTests(unittest.TestCase):
             all(l.split()[-1] == "1" for l in total),
             f"readable disk not counted: {total}",
         )
+
+
+# WD Blue SA510 4TB, firmware 530400WD, as tank's sdf/sdg/sdh report it on
+# 2026-12-17. tank was created 2025-01-17 with all eight SSDs and nothing has
+# been replaced or attached since (zpool history); every drive has 21 to 26
+# power cycles and the Inland power-on hours (15.1k to 16.8k) match the pool's
+# age, yet the WD drives claim 1,393 to 1,748 hours. Their power-on counter is
+# wrong, so it is labelled reliable="false" rather than shown as a fact.
+WD_SA510 = """\
+smartctl 7.4 2023-08-01 r5530 [x86_64-linux] (local build)
+
+Device Model:     WD Blue SA510 2.5 4TB
+Serial Number:    24411P800123
+Firmware Version: 530400WD
+SMART support is: Enabled
+
+SMART overall-health self-assessment test result: PASSED
+
+ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE
+  5 Reallocated_Sector_Ct   0x0032   100   100   000    Old_age   Always       -       0
+  9 Power_On_Hours          0x0032   100   100   000    Old_age   Always       -       1451
+194 Temperature_Celsius     0x0022   100   100   000    Old_age   Always       -       36 (Min/Max 23/106)
+199 UDMA_CRC_Error_Count    0x0032   100   100   000    Old_age   Always       -       0
+"""
+
+INLAND_OK = FAILING.replace("FAILED!", "PASSED").replace("FAILING_NOW", "    -      ")
+
+
+class WdSa510PowerOnHoursTests(unittest.TestCase):
+    def test_wd_sa510_power_on_hours_is_marked_unreliable(self):
+        with TemporaryDirectory() as tmp:
+            out = Harness(tmp, WD_SA510, 0).run()
+        poh = samples(out, "smart_power_on_hours")
+        self.assertEqual(len(poh), 1, poh)
+        self.assertIn('reliable="false"', poh[0])
+        self.assertTrue(poh[0].endswith(" 1451"), poh[0])
+
+    def test_other_models_keep_an_unlabelled_power_on_hours(self):
+        with TemporaryDirectory() as tmp:
+            out = Harness(tmp, INLAND_OK, 0).run()
+        poh = samples(out, "smart_power_on_hours")
+        self.assertEqual(len(poh), 1, poh)
+        self.assertNotIn("reliable=", poh[0])
+
+    def test_only_power_on_hours_carries_the_label(self):
+        with TemporaryDirectory() as tmp:
+            out = Harness(tmp, WD_SA510, 0).run()
+        for metric in ("smart_device_health", "smart_temperature_celsius", "smart_crc_error_count"):
+            with self.subTest(metric=metric):
+                lines = samples(out, metric)
+                self.assertTrue(lines)
+                self.assertNotIn("reliable=", lines[0])
