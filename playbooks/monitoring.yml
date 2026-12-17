@@ -25,6 +25,10 @@
     # Platform / Proxmox guest configuration. The pve exporter has none of it.
     - role: monitoring/pve_guest_config
       when: "'proxmox' in group_names"
+    # NAS and PVE hosts: SSD wear (NVMe percentage used, spare, writes, media
+    # errors; SATA writes and erase counts), which no other collector reports.
+    - role: monitoring/drive_wear
+      when: "'nas' in group_names or 'proxmox' in group_names"
 
 - name: Sync Prometheus targets from inventory
   hosts: localhost

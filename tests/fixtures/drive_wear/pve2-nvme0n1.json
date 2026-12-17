@@ -1,0 +1,43 @@
+{
+  "smartctl": {
+    "exit_status": 0
+  },
+  "device": {
+    "name": "/dev/nvme0n1",
+    "info_name": "/dev/nvme0n1",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "model_name": "WDC WDS100T2B0C-00PXH0",
+  "serial_number": "21182A803811",
+  "smart_status": {
+    "passed": true,
+    "nvme": {
+      "value": 0
+    }
+  },
+  "power_on_time": {
+    "hours": 27973
+  },
+  "ata_smart_attributes": null,
+  "nvme_smart_health_information_log": {
+    "nsid": -1,
+    "critical_warning": 0,
+    "temperature": 43,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 0,
+    "data_units_read": 43493283,
+    "data_units_written": 26113233,
+    "host_reads": 177215902,
+    "host_writes": 815755432,
+    "controller_busy_time": 1009,
+    "power_cycles": 1578,
+    "power_on_hours": 27973,
+    "unsafe_shutdowns": 95,
+    "media_errors": 0,
+    "num_err_log_entries": 1,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0
+  }
+}

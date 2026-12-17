@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the drive wear metrics collector
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec={{ monitoring_drive_wear_interval }}
+AccuracySec=30s
+Unit=drive-wear-metrics.service
+
+[Install]
+WantedBy=timers.target

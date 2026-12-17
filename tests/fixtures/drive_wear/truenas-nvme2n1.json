@@ -1,0 +1,45 @@
+{
+  "smartctl": {
+    "exit_status": 0
+  },
+  "device": {
+    "name": "/dev/nvme2n1",
+    "info_name": "/dev/nvme2n1",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "model_name": "YSR128GHLCV-E3C-1",
+  "serial_number": "511240409209008771",
+  "smart_status": {
+    "passed": true,
+    "nvme": {
+      "value": 0
+    }
+  },
+  "power_on_time": {
+    "hours": 16357
+  },
+  "ata_smart_attributes": null,
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0,
+    "temperature": 36,
+    "available_spare": 100,
+    "available_spare_threshold": 5,
+    "percentage_used": 9,
+    "data_units_read": 2292989,
+    "data_units_written": 4204669,
+    "host_reads": 16255959,
+    "host_writes": 153180184,
+    "controller_busy_time": 317,
+    "power_cycles": 28,
+    "power_on_hours": 16357,
+    "unsafe_shutdowns": 6,
+    "media_errors": 0,
+    "num_err_log_entries": 0,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0,
+    "temperature_sensors": [
+      51
+    ]
+  }
+}

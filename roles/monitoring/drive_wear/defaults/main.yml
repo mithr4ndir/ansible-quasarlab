@@ -1,0 +1,12 @@
+---
+# Which devices to read. The NAS has SATA SSDs and NVMe; on the PVE hosts
+# /dev/sd? are iSCSI LUNs from the NAS, so only the local NVMe (/dev/nvme?n1)
+# is read there. The script also skips anything that is not ATA or NVMe.
+monitoring_drive_wear_devices: "{{ '/dev/nvme?n1 /dev/sd?' if 'nas' in group_names else '/dev/nvme?n1' }}"
+# TrueNAS has a read-only /usr, so the script lives next to its node_exporter,
+# as zfs-smart-textfile.sh does.
+monitoring_drive_wear_bin_dir: "{{ (node_exporter_install_dir | default('/var/lib/node_exporter')) if 'nas' in group_names else '/usr/local/bin' }}"
+monitoring_drive_wear_textfile_dir: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}"
+# Wear moves by fractions of a percent a month; a SMART read every 15 minutes
+# is plenty and costs the drives nothing.
+monitoring_drive_wear_interval: 15min
