@@ -78,7 +78,10 @@ truenas_tank_split_snapshot_tasks:
   - dataset: flash/proxmox_plugin
     lifetime_value: 1
     lifetime_unit: WEEK
-    allow_empty: false
+    # true, unlike tank's task 3: the PVE template disks never change after
+    # @__base__, and an unchanged zvol gets no auto-* snapshot otherwise, so
+    # the replication to tank would never carry them (window STEP 6, 2026-12-17).
+    allow_empty: true
     schedule: {minute: "0", hour: "*", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59"}
   - dataset: flash/k8s
     lifetime_value: 1
