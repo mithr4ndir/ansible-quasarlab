@@ -1,0 +1,65 @@
+---
+# tank/media refquota. Set by hand at 7 TiB when tank had four mirrors. After
+# the 2026-12-18 pool shrink tank is 7.25 TiB, so 7 TiB no longer stopped
+# media from filling the pool and starving everything else on it (replicas,
+# backups, ISOs). tank/media has no child zvols, so a refquota bounds all of
+# it; see truenas_tank_split for why zvol parents need quota instead.
+#
+# Converges to the configured value in either direction, and refuses to set a
+# value that leaves less than truenas_media_refquota_min_headroom above what
+# media already uses: a refquota at or under `used` makes every write to the
+# library fail with EDQUOT.
+
+- name: Read the media dataset
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.query
+      - "{{ [['id', '=', truenas_media_dataset]] | to_json }}"
+      - "{{ {'select': ['id', 'type', 'refquota', 'used']} | to_json }}"
+  become: true
+  register: truenas_media_raw
+  changed_when: false
+  check_mode: false
+
+- name: Work out the media refquota state
+  ansible.builtin.set_fact:
+    truenas_media_state: >-
+      {%- set rows = truenas_media_raw.stdout | from_json -%}
+      {%- set ds = rows | first if rows | length == 1 else {} -%}
+      {{ {'found': rows | length == 1,
+          'type': ds.type | default(''),
+          'used': ds.used.parsed | default(0) | int,
+          'refquota': (ds.refquota.parsed | default(0, true)) | int,
+          'headroom': truenas_media_refquota | int - (ds.used.parsed | default(0) | int),
+          'needs_update': (ds.refquota.parsed | default(0, true) | int) != (truenas_media_refquota | int)} }}
+
+- name: Assert the media refquota is safe to apply
+  ansible.builtin.assert:
+    that:
+      - truenas_media_state.found
+      - truenas_media_state.type == 'FILESYSTEM'
+      - truenas_media_state.headroom >= truenas_media_refquota_min_headroom | int
+    fail_msg: >-
+      Not setting {{ truenas_media_dataset }} refquota to
+      {{ truenas_media_refquota }}: found={{ truenas_media_state.found }},
+      type={{ truenas_media_state.type }}, used={{ truenas_media_state.used }},
+      headroom={{ truenas_media_state.headroom }} bytes (minimum
+      {{ truenas_media_refquota_min_headroom }}). Raise
+      truenas_media_refquota or free space in the library first.
+    quiet: true
+
+- name: Set the media refquota
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - pool.dataset.update
+      - "{{ truenas_media_dataset }}"
+      - "{{ {'refquota': truenas_media_refquota | int} | to_json }}"
+  become: true
+  when:
+    - truenas_media_state.needs_update
+    - not ansible_check_mode
+  changed_when: true

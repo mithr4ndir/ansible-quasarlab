@@ -502,3 +502,10 @@
 - name: Lock down the backup share
   ansible.builtin.include_tasks: files_share.yml
   when: truenas_files_share_lockdown_enabled | bool
+
+# ---------------------------------------------------------------------------
+# tank/media refquota: see media_quota.yml.
+# ---------------------------------------------------------------------------
+- name: Bound the media library
+  ansible.builtin.include_tasks: media_quota.yml
+  when: truenas_media_refquota_enabled | bool

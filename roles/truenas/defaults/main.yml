@@ -169,3 +169,12 @@ truenas_files_share_acl_inherited:
 # NFS mount reach its directory without listing or reading anything.
 truenas_files_share_acl_traverse:
   {tag: everyone@, id: -1, type: ALLOW, perms: {BASIC: TRAVERSE}, flags: {BASIC: NOINHERIT}}
+
+# tank/media refquota (tasks/media_quota.yml). 5.5 TiB on a 7.25 TiB tank
+# after the 2026-12-18 shrink: media used 4077.7 GiB then, so about 1.5 TiB
+# of growth, and about 1.2 TiB stays for replicas, backups and ISOs. The
+# previous hand-set value was 7 TiB, which no longer guarded anything.
+truenas_media_refquota_enabled: true
+truenas_media_dataset: tank/media
+truenas_media_refquota: 6047313952768        # 5.5 TiB
+truenas_media_refquota_min_headroom: 214748364800  # 200 GiB
