@@ -77,3 +77,75 @@
         sshd_effective.stdout_lines | select('match', '^permitrootlogin (without-password|prohibit-password)$')
         | list | length == 0
       when: not ansible_check_mode
+
+# Password and keyboard-interactive logins are off for every user on every host
+# that runs this role (vm_baseline.yml and proxmox.yml: all managed Linux hosts
+# except the NAS, which TrueNAS configures itself). Until 2026-12-19 this held
+# only where the Ubuntu cloud image's 60-cloudimg-settings.conf said so: pve,
+# pve2 and musicbot accepted passwords, and musicbot's ladino has a password and
+# NOPASSWD sudo. sshd keeps the first value it reads and Debian includes
+# sshd_config.d before its own settings, so 10- beats both 60-cloudimg and
+# anything in the main file.
+- name: Turn off SSH password logins
+  when: sshd_password_auth_disabled | bool
+  block:
+    # Ansible is connected right now, but nothing tells it whether that was
+    # with a key. Refuse to go on unless the connecting user has one installed:
+    # a host whose only way in is a password must not lose it here.
+    - name: Look up the connecting user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ ansible_user }}"
+
+    # follow: on pve, authorized_keys is a symlink into /etc/pve; size the
+    # target, not the link. authorized_keys2 is the break-glass file above.
+    - name: Find the connecting user's authorized keys
+      ansible.builtin.stat:
+        path: "{{ ansible_facts.getent_passwd[ansible_user][4] }}/.ssh/{{ item }}"
+        follow: true
+      loop:
+        - authorized_keys
+        - authorized_keys2
+      register: sshd_connect_user_keys
+
+    - name: Refuse to lock out the connecting user
+      ansible.builtin.assert:
+        that:
+          - >-
+            sshd_connect_user_keys.results
+            | selectattr('stat.exists')
+            | selectattr('stat.size', 'gt', 0)
+            | list | length > 0
+        fail_msg: >-
+          {{ ansible_user }} has no authorized_keys on {{ inventory_hostname }}.
+          Turning password logins off would leave no way in over SSH. Install a
+          key first.
+        quiet: true
+
+    - name: Install the no-password drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-quasarlab-no-password.conf
+        content: |
+          # Managed by Ansible (roles/common/sshd). Keys only, for every user.
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        owner: root
+        group: root
+        mode: '0644'
+        validate: /usr/sbin/sshd -t -f %s
+      notify:
+        - Validate sshd config
+        - Reload sshd
+
+    - name: Apply the password change before verifying it
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify password logins are off
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_effective_auth
+      changed_when: false
+      failed_when: >-
+        sshd_effective_auth.rc != 0 or
+        'passwordauthentication no' not in sshd_effective_auth.stdout_lines or
+        'kbdinteractiveauthentication no' not in sshd_effective_auth.stdout_lines
+      when: not ansible_check_mode

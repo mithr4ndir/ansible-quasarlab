@@ -1,10 +1,16 @@
 ---
 # Opt-in: only hosts that set this true get the drop-in. Set for the proxmox
 # group and musicbot. It stops root logging in over SSH with a password. Root
-# keys keep working, and PasswordAuthentication for other users is not touched.
+# keys keep working. Password logins for every user are sshd_password_auth_disabled.
 sshd_root_key_only: false
 
 # Opt-in, set for the proxmox group only. Installs the operator keys from
 # vm_baseline_authorized_keys in /root/.ssh/authorized_keys2 on the local disk.
 # See the task for why.
 sshd_root_break_glass_keys: false
+
+# On by default, for every host the role runs on. Password and
+# keyboard-interactive SSH logins are refused for all users; keys only. The
+# role first checks that the connecting user has an authorized key, so it
+# cannot lock Ansible out. Set false for a host only with a written reason.
+sshd_password_auth_disabled: true
