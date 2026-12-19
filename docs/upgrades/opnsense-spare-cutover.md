@@ -252,7 +252,7 @@ Afterwards: `shred -u /var/tmp/writer-fw4b.img` on pve.
 Before calling the helper:
 
 - Phase A is complete: changed=0 twice in A11, A12 and A13 done, and the parity checks in opnsense-parity.md hold on the box.
-- Staging VM 254 is still off.
+- Nothing but the spare answers on .254 (staging VMs 250 and 254 were destroyed on 2026-12-18).
 - The laptop is on mobile data with WireGuard configured.
 - Alertmanager silences are created by the operator (W1 in the migration
   runbook).
@@ -309,8 +309,8 @@ After a kept cut-over:
   workstation. It breaks at the cut-over until it is ported or retired.
 - Leave the old FW4B off and cabled-free on the shelf for 7 days: it is the
   rollback.
-- Destroy staging VMs 250 and 254 per the decommissioning checklist (the
-  user approves that separately). Nothing may use .254 on the LAN again.
+- Staging VMs 250 and 254 are already gone (destroyed 2026-12-18 with user
+  approval, terraform-quasarlab #62 and #63). Nothing may use .254 on the LAN again.
 - Update `inventory.opnsense.ini` and docs if anything changed.
 
 ## 6. Rehearsal record (2026-12-14, isolated QEMU on command-center1)
