@@ -24,8 +24,10 @@ vector_crowdsec_metrics_endpoints:
 # browser downloads shared one HTTP/2 connection and totalled about 219 Mbps on
 # a 1 Gbps link. A sender cannot have more unacknowledged data in flight than
 # its send buffer holds, and 1 Gbps across 86 ms is about 11 MB in flight, so
-# 4 MB is the next suspected limit. Suspected, not measured: no transfer was
-# running when this was staged, so there is no sndbuf_limited sample yet.
+# 4 MB was the next suspected limit. A sample of a running download at 20:06Z
+# confirmed it: the buffer sat full at 4194304, the connection was
+# sndbuf_limited for 30% of its busy time, and it had about 3 MB in flight
+# while BBR allowed about 9 MB. The gain from the new ceiling is not measured.
 # The ceiling is per connection and only reached by a connection that needs
 # it. net.core.wmem_max is left alone: it caps SO_SNDBUF, which nginx does not
 # set, and autotuning ignores it.

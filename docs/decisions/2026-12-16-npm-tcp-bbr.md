@@ -2,7 +2,8 @@
 
 - **Date:** 2026-12-16
 - **Status:** Accepted, implemented in #366. Follow-up of 2026-12-21 (send
-  buffer ceiling) is staged and unproven, see the section near the end.
+  buffer ceiling): the limit is measured, the gain is not yet. See the
+  section near the end.
 - **Affected:** `roles/common/vm_baseline` (new `vm_baseline_sysctl_host`),
   `host_vars/npm/vars.yml`
 
@@ -130,8 +131,9 @@ the next section.
 
 ## Follow-up 2026-12-21: send buffer ceiling
 
-Status: staged, not proven. This raises one number and may turn out not to
-help. Read "What is not known" before relying on it.
+Status: a sample of a running download showed the 4 MB send buffer limiting
+it. The gain from raising the ceiling has not been measured yet. Read "What
+is not known".
 
 ### State of npm on 2026-12-21 (read-only checks, 19:45Z)
 
@@ -220,27 +222,55 @@ holds. The kernel grows the buffer on its own up to the third number of
 
 The measured 219 Mbps on one connection is below the 4 MB ceiling and of the
 same order, and the log shows the buffer reaching 4 MB. That fits a connection
-held back by its send buffer. It fits other limits just as well: the remote
-site's downlink, the receiving computer's TCP window or disk, or Jellyfin
-reading 18 files at once.
+held back by its send buffer, but the log alone could not tell it from other
+limits: the remote site's downlink, the receiving computer's TCP window or
+disk, or Jellyfin reading 18 files at once. The sample below settles it for
+one connection.
+
+### Sample of a running download, 2026-12-21 20:06Z
+
+Taken inside the container's namespace while the container still had the
+4 MB ceiling (the host had already been changed, see "How it takes effect").
+One connection carried the download; six samples, 8 s apart:
+
+| What | Value |
+|---|---|
+| Congestion control | `bbr` |
+| Data acknowledged | 538 MB to 1373 MB over 37.3 s of busy time: 179 Mbps |
+| Send buffer (`skmem` `tb`) | 4194304 in every sample, the ceiling |
+| Queued in the send buffer (`skmem` `w`) | 3.1 to 4.2 MB, so full |
+| In flight (`unacked`) | 1820 to 2476 packets, 2.5 to 3.4 MB |
+| Congestion window (`cwnd`) | 6051 to 6530 packets, 8.3 to 9.0 MB |
+| `sndbuf_limited` | 4835 ms to 16043 ms: 30% of the busy time between first and last sample |
+| `rwnd_limited` | 171 ms in every sample, so none during the samples |
+| Client's advertised window (`snd_wnd`) | 16.8 MB |
+| Retransmitted | 0.31 MB of 835 MB, 0.04% |
+| Round trip | 100 to 140 ms smoothed, 72.6 ms minimum |
+
+The send buffer was the limit on this connection. It sat at its ceiling and
+full, the connection spent about a third of its time waiting for buffer
+space, and it had about 3 MB in flight while BBR allowed about 9 MB and the
+client offered 16.8 MB. The client's window and loss were not limits.
+
+The client reached npm from 192.168.3.2 with an MSS of 1380, so this transfer
+came through a tunnel, not from the public address of the 19:15Z downloads.
 
 ### What is not known
 
-No transfer was running during the checks (no established connection on port
-443 in the container), so there is no `ss -tino` sample. Whether busy
-connections actually spend time `sndbuf_limited` is unmeasured. If a sample
-during the next download shows no `sndbuf_limited` time, this change does
-nothing and the limit is elsewhere (`rwnd_limited` points at the client,
-`cwnd_limited` or a flat `delivery_rate` at the path).
-
-Sample inside the container's namespace, because the host sees none of these
-connections:
+How much faster a connection goes with the higher ceiling. The sample shows
+what held this one back, not what the next limit is. The round trip rose to
+100 to 140 ms against a 72.6 ms minimum, so something on the path was already
+queueing. Repeat the sample after the container has the new value:
 
 ```sh
 # on npm, while a remote download is running
 sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' npm)" -n \
-  ss -tino state established '( sport = :443 )'
+  ss -tinom state established '( sport = :443 )'
 ```
+
+The host's namespace shows none of these connections. `sndbuf_limited` should
+fall to near zero. If the rate does not rise, `rwnd_limited` points at the
+client and a flat `delivery_rate` at the path.
 
 ### Decision
 
