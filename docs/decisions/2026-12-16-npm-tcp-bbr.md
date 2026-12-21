@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-16
 - **Status:** Accepted, implemented in #366. Follow-up of 2026-12-21 (send
-  buffer ceiling): the limit is measured, the gain is not yet. See the
-  section near the end.
+  buffer ceiling): applied and kept for now, with no measured gain for the
+  one client tested and more loss. See the section near the end.
 - **Affected:** `roles/common/vm_baseline` (new `vm_baseline_sysctl_host`),
   `host_vars/npm/vars.yml`
 
@@ -131,9 +131,11 @@ the next section.
 
 ## Follow-up 2026-12-21: send buffer ceiling
 
-Status: a sample of a running download showed the 4 MB send buffer limiting
-it. The gain from raising the ceiling has not been measured yet. Read "What
-is not known".
+Status: applied to npm on 2026-12-21 and kept for now by the owner's
+decision. A sample at 4 MB showed the send buffer limiting a download. A
+sample at 32 MB showed that limit gone, the same average speed, and more
+loss, because the path to that client tops out near 300 Mbps. Read "Sample
+after the change" before relying on this setting.
 
 ### State of npm on 2026-12-21 (read-only checks, 19:45Z)
 
@@ -255,12 +257,58 @@ client offered 16.8 MB. The client's window and loss were not limits.
 The client reached npm from 192.168.3.2 with an MSS of 1380, so this transfer
 came through a tunnel, not from the public address of the 19:15Z downloads.
 
+### Sample after the change, 2026-12-21 20:13Z
+
+The host was changed at 20:02Z and the container restarted at 20:12Z, after
+which the container's namespace showed `4096 16384 33554432`. Same client,
+same path, same kind of download, one connection, six samples 8 s apart:
+
+| | 4 MB ceiling (20:06Z) | 32 MB ceiling (20:13Z) |
+|---|---|---|
+| Average over the 40 s | 179 Mbps | 144 Mbps |
+| Per 8 s interval | 186, 186, 143, 161, 159 Mbps | 91, 233, 201, 119, 76 Mbps |
+| Average over the connection's life | 161 Mbps (68 s busy) | 163 Mbps (122 s busy) |
+| Send buffer (`skmem` `tb`) | 4.2 MB, full | 18.0 MB, 3.8 to 6.4 MB queued |
+| `sndbuf_limited` | 30% of busy time | none reported |
+| `rwnd_limited` | none | none (30 ms in total) |
+| Retransmitted during the sample | 0.04% | 1.2% (9.3% in the worst interval) |
+| Smoothed round trip | 100 to 140 ms | 86 to 257 ms |
+| Minimum round trip | 72.6 ms | 70.9 ms |
+| Highest BBR bandwidth estimate | 306 Mbps | 325 Mbps |
+| Congestion window | 8.3 to 9.0 MB throughout | 4 to 6206 packets, collapsing after loss |
+
+- The change did what it was meant to: the connection no longer waits on
+  send buffer space.
+- It did not make this download faster. Peaks are higher (233 against
+  186 Mbps), dips are lower (76 against 143 Mbps), and the average over each
+  connection's life is the same. The person downloading saw it swing between
+  about 10 and 26 MB/s.
+- The next limit is on the path, right behind the old one. BBR's bandwidth
+  estimate tops out at 306 to 325 Mbps in both samples. At 310 Mbps and 71 ms
+  that is about 2.8 MB in flight, and the 4 MB buffer already held 2.5 to
+  3.4 MB in flight. It was acting as a brake just under what the path can
+  carry. Without it the connection overruns the path: the round trip
+  stretches to 257 ms, packets are dropped, and the window collapses.
+- The client was on Wi-Fi 5 with a 585 Mbps receive link rate, behind a cable
+  ISP. Either the Wi-Fi link or the remote downlink would explain a ceiling
+  near 300 Mbps. They have not been told apart.
+
+So for a client that tops out near 300 Mbps, 32 MB brings no gain and more
+loss. The reason for it (1 Gbps at 86 ms needs about 11 MB) only applies to a
+client that can take more than this one. The owner chose to keep 32 MB for
+now.
+
 ### What is not known
 
-How much faster a connection goes with the higher ceiling. The sample shows
-what held this one back, not what the next limit is. The round trip rose to
-100 to 140 ms against a 72.6 ms minimum, so something on the path was already
-queueing. Repeat the sample after the container has the new value:
+- Whether any client gains. No client faster than about 300 Mbps has been
+  measured. A test from a wired remote client would show it.
+- Whether the loss is typical. Each side is one 40 s sample over Wi-Fi.
+- Whether a middle ceiling such as 8 MB would keep the steadiness of 4 MB and
+  still help a faster client. Not tried.
+- What caps the tested client near 300 Mbps: its Wi-Fi or its ISP downlink.
+
+To sample again, inside the container's namespace, because the host's
+namespace shows none of these connections:
 
 ```sh
 # on npm, while a remote download is running
@@ -268,9 +316,8 @@ sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' npm)" -n \
   ss -tinom state established '( sport = :443 )'
 ```
 
-The host's namespace shows none of these connections. `sndbuf_limited` should
-fall to near zero. If the rate does not rise, `rwnd_limited` points at the
-client and a flat `delivery_rate` at the path.
+If downloads to ordinary clients turn out uneven, the rollback below is the
+fix.
 
 ### Decision
 
@@ -309,12 +356,12 @@ sysctl net.ipv4.tcp_wmem
 sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' npm)" -n sysctl net.ipv4.tcp_wmem
 ```
 
-Both should print `4096 16384 33554432`. That a new namespace copies
-`tcp_wmem` from the host is how the kernel has worked since 4.15, but it was
-not tested on this host, since the host and the container held the same
-default. If the container still shows 4194304 after a restart, the value has
-to be set on the container instead, with a `sysctls:` entry in
-`roles/crowdsec/templates/npm-docker-compose.yml.j2`.
+Both should print `4096 16384 33554432`. This was done on 2026-12-21: after
+the role ran at 20:02Z the host showed 33554432 and the container still
+4194304, and after `docker restart npm` at 20:12Z the container showed
+33554432. The restart took 3.6 s. So a restarted container does take the
+value from the host, and no `sysctls:` entry is needed in the compose
+template.
 
 ### Rollback of the send buffer only
 
