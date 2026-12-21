@@ -22,6 +22,12 @@ REPO = ROLE.parent.parent.parent
 DEFAULTS = ROLE / "defaults" / "main.yml"
 TASKS = ROLE / "tasks" / "main.yml"
 NPM_VARS = REPO / "host_vars" / "npm" / "vars.yml"
+NPM_DECISION = REPO / "docs" / "decisions" / "2026-12-16-npm-tcp-bbr.md"
+
+# What npm ran with before the send buffer ceiling was raised, read on the host
+# on 2026-12-21. The role does not remove a sysctl it stops managing, so a
+# rollback has to put this exact value back by hand.
+NPM_TCP_WMEM_BEFORE = "4096 16384 4194304"
 
 
 def _tasks() -> list[dict]:
@@ -97,6 +103,53 @@ class NpmUsesBbr(unittest.TestCase):
         task = _task("Load tcp_bbr at boot where a host selects BBR")
         self.assertEqual(task["ansible.builtin.copy"]["dest"], "/etc/modules-load.d/tcp_bbr.conf")
         self.assertEqual(task["ansible.builtin.copy"]["content"].strip(), "tcp_bbr")
+
+
+class NpmSendBufferCeiling(unittest.TestCase):
+    """tcp_wmem on npm: only the autotuning ceiling is raised.
+
+    1 Gbps across about 86 ms of round trip is about 11 MB in flight, and a
+    connection cannot have more in flight than its send buffer holds. The
+    kernel default ceiling is 4 MB.
+    """
+
+    def setUp(self) -> None:
+        self.host_map = yaml.safe_load(NPM_VARS.read_text())["vm_baseline_sysctl_host"]
+        self.value = self.host_map["net.ipv4.tcp_wmem"]
+
+    def test_value_is_a_string_of_three_integers(self) -> None:
+        # A YAML list or a bare number would reach the sysctl module as
+        # something other than "min default max".
+        self.assertIsInstance(self.value, str)
+        parts = self.value.split()
+        self.assertEqual(len(parts), 3, self.value)
+        for part in parts:
+            self.assertTrue(part.isdigit(), self.value)
+
+    def test_min_and_default_are_unchanged_and_only_the_max_is_raised(self) -> None:
+        before = [int(n) for n in NPM_TCP_WMEM_BEFORE.split()]
+        after = [int(n) for n in self.value.split()]
+        self.assertEqual(after[:2], before[:2])
+        self.assertEqual(after[2], 32 * 1024 * 1024)
+        self.assertGreater(after[2], before[2])
+
+    def test_values_are_ordered(self) -> None:
+        low, default, high = (int(n) for n in self.value.split())
+        self.assertLessEqual(low, default)
+        self.assertLessEqual(default, high)
+
+    def test_ceiling_covers_one_gigabit_at_the_measured_round_trip(self) -> None:
+        in_flight = 1_000_000_000 / 8 * 0.086
+        self.assertGreaterEqual(int(self.value.split()[2]), 2 * in_flight)
+
+    def test_bbr_and_fq_are_still_selected(self) -> None:
+        self.assertEqual(self.host_map["net.ipv4.tcp_congestion_control"], "bbr")
+        self.assertEqual(self.host_map["net.core.default_qdisc"], "fq")
+
+    def test_decision_doc_gives_the_exact_rollback_value(self) -> None:
+        doc = NPM_DECISION.read_text(encoding="utf-8")
+        self.assertIn(f'sysctl -w net.ipv4.tcp_wmem="{NPM_TCP_WMEM_BEFORE}"', doc)
+        self.assertIn(f'net.ipv4.tcp_wmem: "{self.value}"', doc)
 
 
 if __name__ == "__main__":

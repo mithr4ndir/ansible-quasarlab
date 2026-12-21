@@ -17,6 +17,25 @@ vector_crowdsec_metrics_endpoints:
 # out at 85 to 121 Mbps and 4K chunks (peaks ~59 Mbps) arrived slower than real
 # time, which showed up as 1 to 2 s pauses. fq gives BBR proper pacing.
 # See docs/decisions/2026-12-16-npm-tcp-bbr.md.
+#
+# tcp_wmem: only the third number (the autotuning ceiling) is raised, from the
+# kernel default of 4194304 (4 MB) to 33554432 (32 MB). The first two are the
+# values npm already ran with on 2026-12-21. With BBR in place, 18 parallel
+# browser downloads shared one HTTP/2 connection and totalled about 219 Mbps on
+# a 1 Gbps link. A sender cannot have more unacknowledged data in flight than
+# its send buffer holds, and 1 Gbps across 86 ms is about 11 MB in flight, so
+# 4 MB is the next suspected limit. Suspected, not measured: no transfer was
+# running when this was staged, so there is no sndbuf_limited sample yet.
+# The ceiling is per connection and only reached by a connection that needs
+# it. net.core.wmem_max is left alone: it caps SO_SNDBUF, which nginx does not
+# set, and autotuning ignores it.
+#
+# nginx runs in a Docker bridge network with its own network namespace, and
+# tcp_wmem is per namespace. The role changes the host namespace, so nginx
+# sees the new value only after the npm container is recreated or the VM
+# reboots. Rollback needs the exact old value because the role does not remove
+# what it stops managing. See the 2026-12-21 section of the decision doc.
 vm_baseline_sysctl_host:
   net.core.default_qdisc: fq
   net.ipv4.tcp_congestion_control: bbr
+  net.ipv4.tcp_wmem: "4096 16384 33554432"
