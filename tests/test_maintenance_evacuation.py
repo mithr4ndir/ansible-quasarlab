@@ -510,7 +510,7 @@ def rescue_message(**sqlite) -> str:
         "ansible_failed_task": {"name": "Drain the node before an offline move"}, "inventory_hostname": "k8cluster3",
         "mw_move": {"vmid": 111, "mode": "offline"}, "mw_move_from": "pve2", "mw_move_to": "pve",
         "mw_move_where": {"stdout": "[]"}, "mw_move_cordon": {"changed": True, "failed": False},
-        "k8s_sqlite_apps_namespace": "media", "k8s_sqlite_apps_argocd_project": "default",
+        "k8s_sqlite_apps_argocd_project": "default",
         "k8s_sqlite_apps_pause_minutes": 60, **sqlite})
 
 

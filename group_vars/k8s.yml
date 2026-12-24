@@ -75,14 +75,15 @@ unattended_upgrades_auto_reboot: false
 # scaled to 0, waited out, and scaled back once the node is cordoned and
 # drained. Never `kubectl rollout restart` them. nzbget and media-exporters
 # keep no SQLite on NFS and are drained normally.
-k8s_sqlite_apps_namespace: media
+# Deployment name: namespace.
 k8s_sqlite_apps:
-  - sonarr
-  - radarr
-  - prowlarr
-  - bazarr
-  - jellyseerr
-  - qbittorrent
+  sonarr: media
+  radarr: media
+  prowlarr: media
+  bazarr: media
+  jellyseerr: media
+  qbittorrent: media
+  goatcounter: dashboard
 # Health once they are back, through the API server's service proxy, so it
 # needs no route into the cluster. An unknown path answers 200 with the web UI
 # on these apps, so the body has to say "OK", not just the status code.
@@ -106,7 +107,8 @@ k8s_sqlite_apps_pause_minutes: 60
 k8s_sqlite_apps_timeout_seconds: 300
 # Deployments owning the pods in k8s_sqlite_pod_listing (parsed `kubectl get
 # pods -o json` output, set by the task that uses this): each pod's ReplicaSet
-# name without its pod-template-hash.
+# name without its pod-template-hash. A Deployment of the same name in another
+# namespace is not one of these apps.
 k8s_sqlite_pod_owners: >-
   {%- set found = [] -%}
   {%- for pod in (k8s_sqlite_pod_listing | default({}, true)).get('items', []) -%}
@@ -114,7 +116,7 @@ k8s_sqlite_pod_owners: >-
   {%- for ref in pod.metadata.ownerReferences | default([]) -%}
   {%- if ref.kind == 'ReplicaSet' and hash and ref.name.endswith('-' ~ hash) -%}
   {%- set deployment = ref.name[:-(hash | length + 1)] -%}
-  {%- if deployment not in found -%}
+  {%- if deployment not in found and k8s_sqlite_apps.get(deployment, pod.metadata.namespace) == pod.metadata.namespace -%}
   {%- set _ = found.append(deployment) -%}
   {%- endif -%}
   {%- endif -%}

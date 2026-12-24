@@ -11,7 +11,7 @@
 - name: Scale the SQLite apps back
   ansible.builtin.command:
     argv: >-
-      {{ k8s_kubectl + ['scale', 'deployment', item.key, '--namespace', k8s_sqlite_apps_namespace,
+      {{ k8s_kubectl + ['scale', 'deployment', item.key, '--namespace', k8s_sqlite_apps[item.key],
          '--replicas=' ~ item.value] }}
   delegate_to: localhost
   loop: "{{ k8s_sqlite_stopped | dict2items | sort(attribute='key') }}"
@@ -22,7 +22,7 @@
 - name: Wait for them to roll out
   ansible.builtin.command:
     argv: >-
-      {{ k8s_kubectl + ['rollout', 'status', 'deployment/' ~ item, '--namespace', k8s_sqlite_apps_namespace,
+      {{ k8s_kubectl + ['rollout', 'status', 'deployment/' ~ item, '--namespace', k8s_sqlite_apps[item],
          '--timeout=' ~ k8s_sqlite_apps_timeout_seconds ~ 's'] }}
   delegate_to: localhost
   loop: "{{ k8s_sqlite_stopped.keys() | sort }}"
@@ -34,7 +34,7 @@
   ansible.builtin.command:
     argv: >-
       {{ k8s_kubectl + ['get', '--raw',
-         '/api/v1/namespaces/' ~ k8s_sqlite_apps_namespace ~ '/services/' ~ item ~ ':'
+         '/api/v1/namespaces/' ~ k8s_sqlite_apps[item] ~ '/services/' ~ item ~ ':'
          ~ k8s_sqlite_apps_health[item].port ~ '/proxy' ~ k8s_sqlite_apps_health[item].path] }}
   delegate_to: localhost
   loop: "{{ k8s_sqlite_stopped.keys() | select('in', k8s_sqlite_apps_health) | sort }}"
