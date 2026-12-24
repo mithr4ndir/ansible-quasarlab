@@ -18,7 +18,7 @@ Work down the list. Everything here needs the LAN or the VPN.
 | Lost phone or passkey | `ssh ladino@192.168.1.50 sudo authentik-breakglass reset-2fa <user>`, then log in and enrol again |
 | Forgotten authentik password, or a broken login flow | `ssh ladino@192.168.1.50 sudo authentik-breakglass link <user>`, open the printed link within 10 minutes |
 | "Too many failed logins from this address" | `ssh ladino@192.168.1.50 sudo authentik-breakglass unblock` |
-| `auth.herro.me` unreachable, authentik itself fine | `http://192.168.1.50:9000` |
+| `auth.herro.me` unreachable, authentik itself fine | `http://192.168.1.50:9000`. Passkeys do not work there, app and recovery codes do |
 
 A breakglass link skips the second factor, so it opens authentik but not Grafana.
 Grafana only accepts logins that used a second factor (`amr` contains `mfa`).
@@ -27,12 +27,17 @@ From outside, Grafana refuses local passwords (403), on the form and on the API.
 To allow them again: empty `npm_access_log_password_lan_only_hosts` in
 `roles/npm_access_log/defaults/main.yml`.
 
-## First login of a new account
+## New accounts
 
-1. An authentik admin creates the user and adds it to `grafana-admins` or `grafana-viewers`.
-2. The user logs in at `https://auth.herro.me` and is made to enrol a passkey or an app code.
-3. The user signs out and in once. The login that enrols a factor does not count
-   as a two factor login, so Grafana refuses that first session.
+Use an invite, see [sso-invites.md](sso-invites.md).
+
+An account without a second factor can log in only from the LAN or the VPN.
+
+After `reset-2fa` the next login must therefore come from the LAN or the VPN. It
+also deletes recovery codes and ends every login in progress.
+
+Away from home without VPN only a second device or a recovery code helps. Create
+the codes beforehand: user settings, MFA devices, enroll, static tokens.
 
 ## Turning SSO off
 

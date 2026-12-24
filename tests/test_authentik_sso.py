@@ -8,12 +8,16 @@ an address is refused after five failures. These tests pin what that rests on.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import stat
 import subprocess
 import tempfile
+import textwrap
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import jinja2
 import yaml
@@ -52,8 +56,8 @@ def index(name: str) -> int:
 
 class Blueprint(unittest.TestCase):
     def test_second_factor_is_forced_on_the_default_flow(self):
-        (stage,) = of("authenticatorvalidatestage")
-        self.assertEqual(stage["identifiers"]["name"], "default-authentication-mfa-validation")
+        (stage,) = [e for e in of("authenticatorvalidatestage")
+                    if e["identifiers"]["name"] == "default-authentication-mfa-validation"]
         self.assertEqual(stage["attrs"]["not_configured_action"], "configure")
         self.assertEqual(len(stage["attrs"]["configuration_stages"]), 2)
         # Codes by mail or SMS fall with the mailbox or phone number.
@@ -61,8 +65,8 @@ class Blueprint(unittest.TestCase):
 
     def test_failed_logins_hit_a_deny_stage_never_the_password_stage(self):
         """A failing policy on a stage SKIPS it, so on the password stage it would let people in."""
-        (binding,) = of("flowstagebinding")
-        self.assertEqual(binding["identifiers"]["stage"], ("KeyOf", "deny-bad-reputation"))
+        (binding,) = [e for e in of("flowstagebinding")
+                      if e["identifiers"]["stage"] == ("KeyOf", "deny-bad-reputation")]
         self.assertLess(binding["identifiers"]["order"], 10)
         self.assertIs(binding["attrs"]["evaluate_on_plan"], False)
         self.assertIs(binding["attrs"]["re_evaluate_policies"], True)
@@ -138,8 +142,81 @@ class Upgrades(unittest.TestCase):
         self.assertTrue(allowed("2026.11.1@sha256:aa", "2026.11.2@sha256:bb"))
 
 
+class Enrolment(unittest.TestCase):
+    """Who may add a second factor, and from where."""
+
+    def by_id(self, name: str) -> dict:
+        (entry,) = [e for e in ENTRIES if e.get("id") == name]
+        return entry
+
+    def policy_on(self, binding: str) -> dict:
+        (entry,) = [e for e in of("policybinding") if e["identifiers"]["target"] == ("KeyOf", binding)]
+        return entry
+
+    def test_only_a_used_or_brand_new_factor_counts(self):
+        source = self.by_id("no-second-factor")["attrs"]["expression"]
+        names = ("datetime", "django.utils.timezone", "authentik.stages.authenticator")
+        body = "def policy(context, now, devices_for_user, timedelta):\n" + textwrap.indent(
+            "\n".join(line for line in source.splitlines() if not line.startswith("from ")), "    ")
+        self.assertEqual([line.split()[1] for line in source.splitlines() if line.startswith("from ")], list(names))
+        scope: dict = {}
+        exec(body, scope)  # noqa: S102  our own template, not input
+        clock = datetime(2026, 12, 24, 12, 0)
+
+        def refused(kind: str | None, age: int = 0, used: list | None = None):
+            device = [type(kind, (), {"created": clock - timedelta(seconds=age)})()] if kind else []
+            plan = {"auth_method_args": {"mfa_devices": used}} if used else {}
+            context = {"flow_plan": SimpleNamespace(context=plan), "pending_user": None}
+            result = scope["policy"](context, lambda: clock, lambda user, confirmed: device, timedelta)
+            if device and not result:
+                self.assertEqual(plan["auth_method"], "auth_mfa")
+            return result, bool(plan["auth_method_args"].get("mfa_devices"))
+
+        self.assertEqual(refused("TOTPDevice", 5), (False, True))
+        self.assertEqual(refused("WebAuthnDevice", 5), (False, True))
+        self.assertEqual(refused(None, used=["key"]), (False, True))
+        self.assertEqual(refused(None), (True, False))
+        self.assertEqual(refused("TOTPDevice", 600), (True, False))
+        self.assertEqual(refused("StaticDevice", 5), (True, False))
+        self.assertEqual(refused("PasswordDevice", 5), (True, False))
+
+    def test_broken_checks_fail_closed(self):
+        for binding in ("second-factor-binding", "invite-second-factor-binding", "deny-no-factor-binding"):
+            with self.subTest(binding):
+                self.assertIs(self.policy_on(binding)["attrs"]["failure_result"], True)
+                self.assertIs(self.by_id(binding)["attrs"]["re_evaluate_policies"], True)
+
+    def test_enrolment_from_outside_is_refused(self):
+        source = self.by_id("no-factor-from-outside")["attrs"]["expression"]
+        body = "def policy(ak_client_ip, has):\n    context = {'pending_user': None}\n" \
+               "    ak_user_has_authenticator = lambda user: has\n" + textwrap.indent(source, "    ")
+        scope = {"ip_network": ipaddress.ip_network}
+        exec(body, scope)  # noqa: S102  our own template, not input
+        deny = lambda ip, has: scope["policy"](ipaddress.ip_address(ip), has)
+        self.assertTrue(deny("203.0.113.9", False))
+        self.assertTrue(deny("2001:db8::1", False))
+        self.assertTrue(deny("192.168.4.1", False))
+        self.assertFalse(deny("203.0.113.9", True))
+        for inside in ("192.168.1.20", "192.168.3.2", "::ffff:192.168.3.2"):
+            self.assertFalse(deny(inside, False), inside)
+
+    def test_nobody_enrols_without_an_invite(self):
+        self.assertIs(self.by_id("invite-check")["attrs"]["continue_flow_without_invitation"], False)
+        bindings = {e["identifiers"]["stage"][1]: e["identifiers"]["order"] for e in of("flowstagebinding")
+                    if e["identifiers"]["target"] == ("KeyOf", "invite-flow") and e["identifiers"]["stage"][0] == "KeyOf"}
+        self.assertEqual(min(bindings, key=bindings.get), "invite-check")
+        self.assertLess(bindings["invite-write"], bindings["deny-no-second-factor"])
+
+    def test_invited_people_are_new_viewers(self):
+        attrs = self.by_id("invite-write")["attrs"]
+        self.assertEqual(attrs["user_creation_mode"], "always_create")
+        self.assertEqual(attrs["create_users_group"], ("KeyOf", "grafana-viewers"))
+
+
 class Breakglass(unittest.TestCase):
     """Runs the script with a fake docker that records its arguments."""
+
+    script = "authentik-breakglass"
 
     def run_script(self, *args: str, docker: str = "exit 0"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,7 +226,7 @@ class Breakglass(unittest.TestCase):
             logger = Path(tmp, "logger")
             logger.write_text(f'#!/bin/bash\necho "$@" >> {tmp}/log\n')
             logger.chmod(0o755)
-            res = subprocess.run(["bash", str(ROLE / "files/authentik-breakglass"), *args], capture_output=True,
+            res = subprocess.run(["bash", str(ROLE / "files" / self.script), *args], capture_output=True,
                                  text=True, timeout=20, env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"})
             read = lambda n: Path(tmp, n).read_text() if Path(tmp, n).exists() else ""
             return res, read("calls"), read("log")
@@ -174,6 +251,51 @@ class Breakglass(unittest.TestCase):
     def test_username_is_data_not_code(self):
         _, calls, _ = self.run_script("reset-2fa", "someone", docker="echo RESULT removed 1")
         self.assertIn("BG_USER=someone", calls)
+        self.assertEqual(calls.count("someone"), 1)
+
+
+
+class ResetEndsWaitingLogins(unittest.TestCase):
+    def test_sessions_without_a_user_are_ended_after_the_devices_are_gone(self):
+        text = (ROLE / "files/authentik-breakglass").read_text()
+        self.assertIn("Q(authenticatedsession__isnull=True) | Q(authenticatedsession__user=u)", text)
+        self.assertLess(text.index("d.delete()"), text.index("Session.objects.filter"))
+
+    def test_every_run_checks_the_guards_after_applying(self):
+        task = TASKS[index("Check that the login flow has its guards")]
+        self.assertNotIn("when", task)
+        self.assertGreater(index("Check that the login flow has its guards"), index("Apply the Authentik blueprint"))
+        orders = sorted(e["identifiers"]["order"] for e in of("flowstagebinding")
+                        if e["identifiers"]["target"][0] == "Find")
+        self.assertIn(str(orders), task["failed_when"])
+
+
+class Invite(Breakglass):
+    script = "authentik-invite"
+
+    def test_link_is_printed_but_not_logged(self):
+        res, calls, log = self.run_script("create", "friend", "f@example.test", docker="echo RESULT SECRETTOKEN")
+        self.assertEqual(res.stdout.strip(), "https://auth.herro.me/if/flow/quasarlab-invite/?itoken=SECRETTOKEN")
+        self.assertIn("action=create user=friend", log)
+        self.assertNotIn("SECRETTOKEN", log)
+        self.assertIn("INV_EMAIL=f@example.test", calls)
+
+    def test_unknown_user_is_an_error(self):
+        res, _, log = self.run_script("revoke", "nobody", docker="echo PROBLEM no such account")
+        self.assertEqual((res.returncode, res.stdout, log), (1, "", ""))
+        self.assertIn("no such account", res.stderr)
+
+    def test_bad_input_never_reaches_docker(self):
+        for args in ((), ("nonsense",), ("create", "friend"), ("create", "a'b", "a@b.cd"), ("create", "ok", "a'b@c.de"),
+                     ("create", "ok", "a@b.cd", "extra"), ("revoke", "$(id)"), ("revoke", "ladino"),
+                     ("create", "akadmin", "a@b.cd")):
+            with self.subTest(args):
+                res, calls, _ = self.run_script(*args)
+                self.assertEqual((res.returncode, calls), (2, ""))
+
+    def test_username_is_data_not_code(self):
+        _, calls, _ = self.run_script("revoke", "someone", docker="echo RESULT done")
+        self.assertIn("INV_USER=someone", calls)
         self.assertEqual(calls.count("someone"), 1)
 
 
