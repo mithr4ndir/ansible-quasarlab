@@ -98,3 +98,15 @@ wazuh_manager_agent_groups:
   - kubernetes
   - proxmox
   - detlab
+
+# Login through authentik, next to the local accounts. false takes the button
+# away. To go back completely, see docs/sso-breakglass.md.
+wazuh_sso_enabled: true
+wazuh_sso_dashboard_url: https://wazuh.herro.me
+wazuh_sso_metadata_url: https://auth.herro.me/application/saml/wazuh/metadata/
+wazuh_sso_idp_entity_id: https://auth.herro.me/application/saml/wazuh/metadata/
+wazuh_sso_metadata_file: /etc/wazuh-indexer/opensearch-security/authentik-metadata.xml
+wazuh_sso_staging_dir: /etc/wazuh-indexer/sso
+wazuh_sso_key_file: /etc/wazuh-indexer/sso-exchange-key
+# How long a login lasts. authentik limits it to 8 hours as well.
+wazuh_sso_session_hours: 8

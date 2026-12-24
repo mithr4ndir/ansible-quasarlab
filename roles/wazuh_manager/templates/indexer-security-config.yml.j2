@@ -1,0 +1,47 @@
+---
+# Managed by Ansible (roles/wazuh_manager). Loaded into the indexer by
+# /usr/local/sbin/wazuh-apply-login-config, editing this file alone does nothing.
+_meta:
+  type: "config"
+  config_version: 2
+
+config:
+  dynamic:
+    http:
+      anonymous_auth_enabled: false
+      xff:
+        enabled: false
+    authc:
+      # Local accounts: admin, kibanaserver, Filebeat. First and without a
+      # challenge, so it keeps working whatever happens to authentik.
+      basic_internal_auth_domain:
+        description: "Local accounts"
+        http_enabled: true
+        transport_enabled: true
+        order: 0
+        http_authenticator:
+          type: basic
+          challenge: false
+        authentication_backend:
+          type: intern
+      saml_auth_domain:
+        description: "authentik"
+        http_enabled: true
+        transport_enabled: false
+        order: 1
+        http_authenticator:
+          type: saml
+          challenge: true
+          config:
+            idp:
+              # A file, not the URL: the indexer must start without authentik.
+              metadata_file: {{ wazuh_sso_metadata_file }}
+              entity_id: "{{ wazuh_sso_idp_entity_id }}"
+            sp:
+              entity_id: wazuh-saml
+              forceAuthn: false
+            kibana_url: "{{ wazuh_sso_dashboard_url }}/"
+            roles_key: Roles
+            exchange_key: "{{ wazuh_sso_exchange_key }}"
+        authentication_backend:
+          type: noop

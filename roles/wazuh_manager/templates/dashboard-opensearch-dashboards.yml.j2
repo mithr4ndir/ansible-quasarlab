@@ -8,3 +8,16 @@ opensearch_security.readonly_mode.roles: ["kibana_read_only"]
 server.ssl.enabled: false
 opensearch.ssl.certificateAuthorities: ["/etc/wazuh-dashboard/certs/root-ca.pem"]
 uiSettings.overrides.defaultRoute: /app/wz-home
+{% if wazuh_sso_enabled %}
+
+# Login page with the local form and a button for authentik.
+opensearch_security.auth.type: ["basicauth", "saml"]
+opensearch_security.auth.multiple_auth_enabled: true
+opensearch_security.ui.saml.login.buttonname: "Sign in with Authentik"
+server.xsrf.allowlist: ["/_opendistro/_security/saml/acs", "/_opendistro/_security/saml/logout"]
+# A SAML login cannot be extended, so without keepalive everybody gets a fixed
+# time. The default is one hour.
+opensearch_security.session.keepalive: false
+opensearch_security.session.ttl: {{ wazuh_sso_session_hours * 3600 * 1000 }}
+opensearch_security.cookie.ttl: {{ wazuh_sso_session_hours * 3600 * 1000 }}
+{% endif %}

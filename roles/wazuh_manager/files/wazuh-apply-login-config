@@ -1,0 +1,130 @@
+#!/bin/bash
+# Managed by Ansible (roles/wazuh_manager). Loads the login settings of the Wazuh
+# indexer from the staging directory, and undoes that if anybody would be locked
+# out. Prints "unchanged" when they are in place already.
+# The admin password comes on stdin. See docs/sso-breakglass.md.
+set -euo pipefail
+umask 077
+
+home="${INDEXER_HOME:-/usr/share/wazuh-indexer}"
+certs="${INDEXER_CERTS:-/etc/wazuh-indexer/certs}"
+security="${INDEXER_SECURITY:-/etc/wazuh-indexer/opensearch-security}"
+staged="${STAGED_DIR:-/etc/wazuh-indexer/sso}"
+backups="${BACKUP_DIR:-/var/backups/wazuh-security}"
+url="https://127.0.0.1:9200"
+# Holds the path of the backup while a change is not confirmed. It survives a
+# reboot, so the next run can finish the rollback.
+pending="${backups}/pending"
+files=(config.yml authentik-metadata.xml)
+
+IFS= read -r password || true
+[[ -n "$password" ]] || { echo "no admin password on stdin" >&2; exit 2; }
+password="${password//\\/\\\\}"
+password="${password//\"/\\\"}"
+
+admin_tool() {
+    JAVA_HOME="${home}/jdk" bash "${home}/plugins/opensearch-security/tools/securityadmin.sh" "$@" \
+        -icl -nhnv -h 127.0.0.1 \
+        -cacert "${certs}/root-ca.pem" -cert "${certs}/admin.pem" -key "${certs}/admin-key.pem"
+}
+
+# The password goes through a config on stdin, so it is not in the process list.
+admin_login_works() {
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -m 10 -k -K - \
+        "${url}/_plugins/_security/authinfo" <<<"user = \"admin:${password}\"")" == 200 ]]
+}
+
+sso_offered() {
+    local headers
+    headers="$(curl -s -D - -o /dev/null -m 10 -k "${url}/_plugins/_security/authinfo")" || return 1
+    grep -qi '^www-authenticate: *X-Security-IdP' <<<"$headers"
+}
+
+wait_for() {
+    for _ in $(seq 15); do
+        "$1" && return 0
+        sleep 2
+    done
+    return 1
+}
+
+# Copies a file next to the live ones, readable by the indexer, in one step.
+put() {
+    cp "$1" "${security}/.$2.new"
+    chmod 640 "${security}/.$2.new"
+    chown --reference="$security" "${security}/.$2.new"
+    mv "${security}/.$2.new" "${security}/$2"
+}
+
+in_place() {
+    local f
+    for f in "${files[@]}"; do
+        cmp -s "${staged}/${f}" "${security}/${f}" || return 1
+    done
+    sso_offered
+}
+
+restore() {
+    local from="$1" f
+    for f in "${files[@]}"; do
+        if [[ -f "${from}/files/${f}" ]]; then
+            put "${from}/files/${f}" "$f" || return 1
+        else
+            rm -f "${security:?}/${f}"
+        fi
+    done
+    admin_tool -f "${from}/config.yml" -t config >"${from}/restore.log" 2>&1 || return 1
+    wait_for admin_login_works || return 1
+    rm -f "$pending"
+}
+
+mkdir -p "$backups"
+exec 9>"${backups}/lock"
+flock -w 120 9 || { echo "another run is still busy" >&2; exit 1; }
+
+if [[ -s "$pending" ]]; then
+    restore "$(<"$pending")" || { echo "an earlier change was interrupted and undoing it FAILED. See $(<"$pending")" >&2; exit 1; }
+fi
+
+if in_place; then
+    echo unchanged
+    exit 0
+fi
+
+wait_for admin_login_works || { echo "the local admin login does not work before the change, stopping" >&2; exit 1; }
+backup="$(mktemp -d "${backups}/$(date +%Y%m%d-%H%M%S)-XXXX")"
+mkdir "${backup}/files"
+admin_tool -backup "$backup" >/dev/null
+[[ -s "${backup}/config.yml" ]] || { echo "no backup written, stopping" >&2; exit 1; }
+for f in "${files[@]}"; do
+    if [[ -f "${security}/${f}" ]]; then cp "${security}/${f}" "${backup}/files/"; fi
+done
+
+# Backups contain password hashes. Keep the oldest, from before SSO, and ten more.
+mapfile -t old < <(find "$backups" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort)
+for ((i = 1; i < ${#old[@]} - 10; i++)); do
+    rm -rf "${old[i]:?}"
+done
+
+echo "$backup" >"${pending}.new"
+mv "${pending}.new" "$pending"
+sync "$backups" "$pending"
+
+apply() {
+    local f
+    for f in "${files[@]}"; do put "${staged}/${f}" "$f" || return 1; done
+    admin_tool -f "${security}/config.yml" -t config >"${backup}/apply.log" 2>&1
+}
+
+if apply && wait_for sso_offered && admin_login_works; then
+    rm -f "$pending"
+    echo "applied, backup in ${backup}"
+    exit 0
+fi
+
+if restore "$backup"; then
+    echo "new login settings did not work, the old ones are back. See ${backup}" >&2
+else
+    echo "new login settings did not work and restoring FAILED. See ${backup}" >&2
+fi
+exit 1
