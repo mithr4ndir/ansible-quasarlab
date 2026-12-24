@@ -10,6 +10,10 @@ stops matching the hand-written file it replaced, fails here.
 from __future__ import annotations
 
 import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -85,10 +89,11 @@ class ImagesArePinned(unittest.TestCase):
         # so this change does not upgrade CrowdSec. Renovate proposes upgrades.
         self.assertTrue(DEFAULTS["crowdsec_image"].startswith("crowdsecurity/crowdsec:v1.7.6@sha256:63b595fe"))
 
-    def test_npm_pin_is_the_digest_that_was_running(self):
-        # The 2.12.3 tag was re-pushed on 2025-03-12; the running build is from
-        # 2025-02-06 and only reachable by digest.
-        self.assertTrue(DEFAULTS["npm_image"].startswith("jc21/nginx-proxy-manager:2.12.3@sha256:02c15b64"))
+    def test_npm_pin_is_not_older_than_the_cve_fixes(self):
+        # CVE-2026-102335 affects releases through 2.16.0, CVE-2026-40519
+        # through 2.15.1.
+        tag = PIN.match(DEFAULTS["npm_image"])["tag"]
+        self.assertGreaterEqual(tuple(map(int, tag.split("."))), (2, 17, 0))
 
 
 class RenovateCanTrackThePins(unittest.TestCase):
@@ -158,6 +163,39 @@ class NpmIsAdoptedNotDuplicated(unittest.TestCase):
     def test_npm_log_dir_still_resolves_to_the_same_path(self):
         rendered = render("docker-compose.yml.j2")
         self.assertIn("/opt/npm/data/logs:/var/log/npm:ro", rendered["services"]["crowdsec"]["volumes"])
+
+
+class NpmIsBackedUpBeforeAnImageChange(unittest.TestCase):
+    BLOCK = "Back up NPM before its image changes"
+
+    def test_runs_only_on_a_change_and_before_the_container_moves(self):
+        self.assertIn("npm_running_image.stdout != npm_image", task(self.BLOCK)["when"])
+        self.assertLess(index(self.BLOCK), index("Start NPM container"))
+
+    def test_copy_is_private(self):
+        mkdir = task(self.BLOCK)["block"][0]["ansible.builtin.file"]
+        self.assertEqual(mkdir["mode"], "0700")
+
+    def test_database_copy_works_while_the_source_is_open(self):
+        argv = task(self.BLOCK)["block"][1]["ansible.builtin.command"]["argv"]
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp, "database.sqlite"), Path(tmp, "copy.sqlite")
+            live = sqlite3.connect(src)
+            live.execute("create table proxy_host (id)")
+            live.execute("insert into proxy_host values (5)")
+            live.commit()
+            subprocess.run([sys.executable, "-c", argv[2], str(src), str(dst)], check=True, timeout=20)
+            self.assertEqual(sqlite3.connect(dst).execute("select id from proxy_host").fetchall(), [(5,)])
+            live.close()
+
+    def test_a_failed_copy_leaves_nothing_that_looks_finished(self):
+        argv = task(self.BLOCK)["block"][1]["ansible.builtin.command"]["argv"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp, "copy.sqlite")
+            res = subprocess.run([sys.executable, "-c", argv[2], str(Path(tmp, "missing")), str(dst)],
+                                 capture_output=True, timeout=20)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertFalse(dst.exists())
 
 
 if __name__ == "__main__":
