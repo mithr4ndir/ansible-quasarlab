@@ -180,7 +180,9 @@ def test_other_hosts_get_none_of_it(groups):
 
 def test_json_log_never_holds_a_query_string_or_referrer():
     text = (NPM_LOG / "templates" / "http_top.conf.j2").read_text()
-    log_format = text[text.index("log_format"):]
+    # The format only. Maps after it may read a header without logging it.
+    log_format = text[text.index("log_format"):].split("'}';")[0]
+    assert '"user_agent"' in log_format
     used = set(re.findall(r"\$(\w+)", log_format))
     leaky = {"request", "request_uri", "args", "query_string", "http_referer",
              "http_cookie", "http_authorization"}
