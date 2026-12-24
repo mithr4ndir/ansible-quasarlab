@@ -10,3 +10,14 @@ access_log /data/logs/json/access.log ql_json;
 if ($ql_lan_only_deny) {
     return 403;
 }
+
+# Passwords from outside on hosts that have single sign-on, same mechanism.
+if ($ql_password_deny) {
+    return 403;
+}
+
+# SECURITY: NPM appends the client to whatever X-Forwarded-For it receives, and
+# the applications behind it believe the first entry. A visitor could name any
+# address and escape blocks on failed logins. No proxy sits in front of NPM, so
+# an incoming value is never real.
+more_clear_input_headers X-Forwarded-For;

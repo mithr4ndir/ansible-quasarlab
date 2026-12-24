@@ -73,11 +73,7 @@ def test_geo_and_host_maps_render_every_entry():
         "192.168.2.0/24 1;",
         "192.168.3.0/24 1;",
     ]
-    assert block(text, "map $host $ql_lan_only_host") == [
-        "default 0;",
-        "wazuh.herro.me 1;",
-        "auth.herro.me 1;",
-    ]
+    assert block(text, "map $host $ql_lan_only_host") == ["default 0;", "wazuh.herro.me 1;"]
 
 
 def test_deny_only_lan_only_host_from_outside_and_not_acme():
@@ -110,3 +106,30 @@ def test_maps_are_in_http_top_which_is_templated_before_server_proxy():
     blk = next(t for t in tasks if "block" in t)
     loop = blk["block"][0]["loop"]
     assert loop == ["http_top.conf", "server_proxy.conf"]
+
+
+def test_grafana_passwords_are_lan_only():
+    assert defaults()["npm_access_log_password_lan_only_hosts"] == ["graphy.herro.me"]
+    text = render("http_top.conf")
+    assert block(text, "map $host $ql_password_lan_only_host") == ["default 0;", "graphy.herro.me 1;"]
+    deny = block(text, 'map "$ql_password_lan_only_host$ql_from_lan$ql_password_form$ql_password_basic" $ql_password_deny')
+    # Host, not from the LAN, and at least one kind of password.
+    assert deny == ["default 0;", '"1001" 1;', '"1010" 1;', '"1011" 1;']
+    assert "if ($ql_password_deny) {\n    return 403;" in render("server_proxy.conf")
+
+
+def test_password_patterns():
+    text = render("http_top.conf")
+    form = re.compile(re.search(r'"~\*(\^POST:.*?)" 1;', text)[1], re.I)
+    basic = re.compile(re.search(r'"~\*(\^\\s\*basic)" 1;', text)[1], re.I)
+    for hit in ("POST:/login", "POST:/login/", "POST://login", "POST:/LOGIN"):
+        assert form.search(hit), hit
+    # The SSO start and return, the page itself, and data queries must pass.
+    for miss in ("GET:/login", "GET:/login/generic_oauth", "POST:/login/x", "POST:/api/ds/query"):
+        assert not form.search(miss), miss
+    assert basic.search("Basic YTpi") and basic.search("basic YTpi")
+    assert not basic.search("Bearer glsa_x")
+
+
+def test_client_cannot_name_its_own_address():
+    assert "more_clear_input_headers X-Forwarded-For;" in render("server_proxy.conf")

@@ -12,12 +12,8 @@ npm_access_log_data_dir: /opt/npm/data
 # journal showed 138 external IPs, mostly scanners probing known exploit paths,
 # and no legitimate external use apart from the operator, who also reaches it
 # over WireGuard.
-#
-# auth.herro.me: stays private until its accounts have a second factor. Before
-# that, whoever guesses a password would get to enrol their own.
 npm_access_log_lan_only_hosts:
   - wazuh.herro.me
-  - auth.herro.me
 
 # pfSense: LAN igb1, OpenVPN ovpns1, WireGuard tun_wg0. These are the source
 # addresses NPM sees, because pfSense forwards WAN 80/443 without a proxy.
@@ -25,3 +21,10 @@ npm_access_log_lan_only_sources:
   - 192.168.1.0/24
   - 192.168.2.0/24
   - 192.168.3.0/24
+
+# Proxy hosts whose own passwords work only from the sources above. From outside
+# the way in is single sign-on with a second factor. Blocks the password form
+# and HTTP Basic, which Grafana accepts on every API path. The fallback when SSO
+# is down is the LAN or VPN, see docs/sso-breakglass.md.
+npm_access_log_password_lan_only_hosts:
+  - graphy.herro.me
