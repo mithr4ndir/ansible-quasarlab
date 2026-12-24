@@ -15,6 +15,13 @@ if [[ ! "$WINDOW" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
     echo "usage: $0 <window>   (a window name from group_vars/all/maintenance_windows.yml)" >&2
     exit 2
 fi
+# This script always runs for real. An extra argument is refused, not ignored:
+# on 2026-12-24 `run-maintenance-window.sh pve2 --check` ran the window.
+if [[ $# -gt 1 ]]; then
+    echo "ERROR: only a window name is accepted, not: ${*:2}. Nothing was run." >&2
+    echo "For a dry run: ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=${WINDOW} --check" >&2
+    exit 2
+fi
 
 REPO_DIR="${ANSIBLE_AUTOMATION_REPO_DIR:-/var/lib/ansible-quasarlab/repo}"
 LOG_DIR="${ANSIBLE_LOG_DIR:-/var/log/ansible-quasarlab}"

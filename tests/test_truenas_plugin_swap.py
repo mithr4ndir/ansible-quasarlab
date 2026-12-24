@@ -805,6 +805,27 @@ def test_foreign_targets_are_set_manual_by_the_module_never_logged_in():
     assert template(t["loop"], {"pve_truenas_plugin_foreign_nodes": []}) == []
 
 
+def test_every_declared_target_is_logged_in_by_name_at_boot():
+    # Issue #411: the records are manual, so --loginall=automatic logs in to none.
+    source = (PVE_ROLE / "templates" / "open-iscsi-login-plugin-targets.conf.j2").read_text()
+    text = template(source, {**PVE, "ansible_managed": "x", "pve_truenas_plugin_storages": BOTH})
+    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+    assert lines == ["[Service]"] + [
+        f"ExecStartPost=-/usr/sbin/iscsiadm -m node -T iqn.2005-10.org.freenas.ctl:{name} -p 10.10.12.2:3260 --login"
+        for name in ("proxmox-plugin", "proxmox-flash")]
+
+
+def test_the_login_drop_in_is_installed_without_restarting_open_iscsi():
+    block = task(BOOT, "Log in to the plugin's own targets at boot")
+    assert "pve_truenas_plugin_enabled | bool" in block["when"]
+    by_name = {t["name"]: t for t in block["block"]}
+    dest = by_name["Deploy the open-iscsi login drop-in"]["ansible.builtin.template"]["dest"]
+    assert dest == "/etc/systemd/system/open-iscsi.service.d/login-plugin-targets.conf"
+    handler = by_name["Deploy the open-iscsi login drop-in"]["notify"]
+    assert task(PVE_ROLE / "handlers" / "main.yml", handler)["ansible.builtin.systemd"] == {"daemon_reload": True}
+    assert "ansible.builtin.systemd" not in str(block)
+
+
 # --- The active assert in a widening check run (gate 4, 2026-12-15) ---------------
 # The gate 4 check run failed: `pvesm set --nodes pve2,pve` is skipped in check
 # mode, pve still reported `truenas-plugin truenasplugin disabled`, and the

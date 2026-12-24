@@ -372,54 +372,128 @@
           reboot={{ mw_reboot_needed }}. Guests going down with it:
           {{ hostvars['localhost'].mw_guests | join(', ') or 'none' }}.
 
+    - name: Read the HA services on the host
+      ansible.builtin.command: ha-manager status
+      register: mw_ha_before
+      changed_when: false
+      check_mode: false
+
+    - name: Record the HA guests that go down with the host
+      ansible.builtin.set_fact:
+        mw_ha_sids: "{{ mw_ha_before.stdout | regex_findall('(?m)^service (\\S+) \\(' ~ inventory_hostname ~ ', started\\)') }}"
+
+    # HA maintenance mode moves every started HA guest to the other host, and
+    # it moves them live. pve is Intel and pve2 AMD: five of six guests moved
+    # live between them panicked (docs/upgrades/pve9.md 0.0). So HA guests are
+    # stopped first. A stopped HA service stays where it is, goes down with the
+    # host like every other guest, and is started again on the same host. On
+    # 2026-12-24 jellyfin was moved live instead, never came back (failback 0),
+    # and the wait for "every guest that was running" failed (issue #410).
+    #
+    # The commands of the always section run on the other host, so that a host
+    # that does not come back still gets its HA guests started: HA then fences
+    # it and recovers them on the other host with a cold start.
     - name: Reboot the host in HA maintenance mode
       when:
         - mw_reboot_needed
         - not ansible_check_mode
+      vars:
+        mw_ha_peer: "{{ groups['proxmox'] | difference([inventory_hostname]) | first }}"
       block:
         - name: Record the guests running now
           ansible.builtin.command: qm list
           register: mw_qm_before
           changed_when: false
 
-        - name: Put the host in HA maintenance mode
-          ansible.builtin.command: "ha-manager crm-command node-maintenance enable {{ inventory_hostname }}"
-          register: mw_maintenance_on
+        # rc 21: no session.
+        - name: Record the iSCSI targets logged in now
+          ansible.builtin.command: iscsiadm -m session
+          register: mw_iscsi_before
+          changed_when: false
+          failed_when: mw_iscsi_before.rc not in [0, 21]
+
+        - name: Stop the HA guests on the host
+          ansible.builtin.command: "ha-manager set {{ item }} --state stopped"
+          loop: "{{ mw_ha_sids }}"
           changed_when: true
 
-        # HA guests move to the other host. A guest that cannot move, such as
-        # one with a passed-through device, keeps the run waiting and then
-        # stops it before the reboot.
-        - name: Wait for the HA guests to leave the host
+        # Also refuses to go on while a service is still on its way in or out.
+        - name: Wait for the HA guests to stop on the host
           ansible.builtin.command: ha-manager status
           register: mw_ha_status
           changed_when: false
           until: >-
-            mw_ha_status.stdout is not search('(?m)^service \S+ \(' ~ inventory_hostname ~ ', (started|migrate|relocate)\)')
+            mw_ha_status.stdout is not search('(?m)^service \\S+ \\(' ~ inventory_hostname
+            ~ ', (started|migrate|relocate|request_stop|request_start|request_start_balance|recovery|error)\\)')
           retries: "{{ mw_ha_timeout_retries }}"
           delay: 10
+
+        - name: Put the host in HA maintenance mode
+          ansible.builtin.command: "ha-manager crm-command node-maintenance enable {{ inventory_hostname }}"
+          register: mw_maintenance_on
+          changed_when: true
 
         - name: Reboot the host and wait for SSH
           ansible.builtin.reboot:
             msg: "Maintenance window {{ hostvars['localhost'].mw.name }}"
             reboot_timeout: 1200
 
-        - name: Wait for the guests that were running to run again
-          ansible.builtin.command: qm list
-          register: mw_qm_after
-          changed_when: false
-          vars:
-            before: "{{ mw_qm_before.stdout | regex_findall('(?m)^\\s*(\\d+)\\s+\\S+\\s+running\\s') }}"
-            after: "{{ mw_qm_after.stdout | regex_findall('(?m)^\\s*(\\d+)\\s+\\S+\\s+running\\s') }}"
-          until: before | difference(after) | length == 0
-          retries: 60
-          delay: 10
-
       always:
         - name: Take the host out of HA maintenance mode
           ansible.builtin.command: "ha-manager crm-command node-maintenance disable {{ inventory_hostname }}"
+          delegate_to: "{{ mw_ha_peer }}"
           changed_when: true
           when: mw_maintenance_on is defined and mw_maintenance_on is succeeded
+
+        # Starting them earlier would make HA move them live to the other host.
+        # ignore_errors: a host that never came back must not keep them stopped.
+        - name: Wait until the host is out of HA maintenance mode
+          ansible.builtin.command: ha-manager status
+          delegate_to: "{{ mw_ha_peer }}"
+          register: mw_ha_mode
+          changed_when: false
+          until: mw_ha_mode.rc == 0 and mw_ha_mode.stdout is not search('maintenance')
+          retries: 30
+          delay: 10
+          ignore_errors: true  # noqa: ignore-errors
+
+        - name: Start the HA guests again
+          ansible.builtin.command: "ha-manager set {{ item }} --state started"
+          delegate_to: "{{ mw_ha_peer }}"
+          loop: "{{ mw_ha_sids }}"
+          changed_when: true
+
+    # After the block, because the HA guests only start in its always section.
+    - name: Wait for the guests that were running to run again
+      ansible.builtin.command: qm list
+      register: mw_qm_after
+      changed_when: false
+      vars:
+        before: "{{ mw_qm_before.stdout | regex_findall('(?m)^\\s*(\\d+)\\s+\\S+\\s+running\\s') }}"
+        after: "{{ mw_qm_after.stdout | regex_findall('(?m)^\\s*(\\d+)\\s+\\S+\\s+running\\s') }}"
+      until: before | difference(after) | length == 0
+      retries: 60
+      delay: 10
+      when:
+        - mw_reboot_needed
+        - not ansible_check_mode
+
+    # A target no running guest uses stays logged out unnoticed until a guest
+    # needs it (issue #411).
+    - name: Wait for every iSCSI target to be logged in again
+      ansible.builtin.command: iscsiadm -m session
+      register: mw_iscsi_after
+      changed_when: false
+      vars:
+        before: "{{ mw_iscsi_before.stdout | regex_findall('iqn[.]\\S+') | unique }}"
+        after: "{{ mw_iscsi_after.stdout | regex_findall('iqn[.]\\S+') | unique }}"
+      until: before | difference(after) | length == 0
+      retries: 12
+      delay: 10
+      failed_when: before | difference(after) | length > 0
+      when:
+        - mw_reboot_needed
+        - not ansible_check_mode
 
     - name: Gate the cluster after the host is back
       ansible.builtin.import_tasks: tasks/maintenance_gates_proxmox.yml

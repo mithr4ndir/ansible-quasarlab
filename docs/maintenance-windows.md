@@ -74,9 +74,11 @@ runs `playbooks/maintenance-window.yml -e maintenance_window=<window>`:
    running one. One host at a time.
    - k8s: patch only, then `k8s_rolling_reboot.yml` (gate, cordon, drain, reboot, gate,
      uncordon, `serial: 1`), unchanged from #266.
-   - proxmox: evacuate (below), then quorum and both nodes online, HA maintenance mode on, wait for HA
-     guests to leave, reboot, wait for every guest that was running to run again, HA
-     maintenance mode off (always, even on failure), gate, then bring the evacuated guests back.
+   - proxmox: evacuate (below), then quorum and both nodes online, stop the HA guests on the
+     host, HA maintenance mode on, reboot, HA maintenance mode off and HA guests started again
+     (always, even on failure), wait for every guest that was running and every iSCSI target
+     that was logged in, gate, then bring the evacuated guests back. HA guests are stopped
+     first because maintenance mode moves started ones live, across CPU vendors (#410).
 4. **Gate** every touched host, guests included:
 
    | Class | Gate |
@@ -94,8 +96,10 @@ broken host stays muted for at most the window's length. The failure itself is r
 the runner writes `ansible_playbook_success{playbook="maintenance-window.yml:<window>"}`,
 which `AnsiblePlaybookFailed` reads and no silence matches.
 
-`--check` runs every read (placement, quorum, gates, pending packages, the evacuation plan)
+A dry run is `ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=<window>
+--check`. It runs every read (placement, quorum, gates, pending packages, the evacuation plan)
 and changes nothing: no silence, no package, no reboot, no HA maintenance mode, no migration.
+The runner script takes only a window name and always runs for real.
 
 ## Evacuating a Proxmox host
 
