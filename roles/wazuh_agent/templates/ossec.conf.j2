@@ -48,6 +48,10 @@
          seconds. It raised ~17k rule 100041 alerts a day (2026-12-12) with no
          security value; the node's VM configs and user.cfg stay monitored. -->
     <ignore type="sregex">/lrm_status</ignore>
+    <!-- Same for the HA manager's heartbeat and its command queue: ~17k rule 550
+         alerts a day (2026-12-24). HA policy (resources.cfg, rules.cfg,
+         groups.cfg) is in the same directory and stays monitored. -->
+    <ignore type="sregex">^/etc/pve/ha/manager_status|^/etc/pve/ha/crm_commands</ignore>
 
     <skip_nfs>yes</skip_nfs>
     <skip_dev>yes</skip_dev>

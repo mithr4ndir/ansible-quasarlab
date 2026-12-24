@@ -46,7 +46,7 @@ class RuleFile(unittest.TestCase):
 class SudoNoise(unittest.TestCase):
     def test_sudo_session_lines_are_silenced(self):
         r = rules()
-        for rid, parents in (("100070", "17101,17102"), ("100071", "5502")):
+        for rid, parents in (("100070", "17101,17102"), ("100071", "5502"), ("100072", "5501")):
             with self.subTest(rule=rid):
                 self.assertIn(rid, r)
                 self.assertEqual(r[rid].get("level"), "0")
@@ -59,7 +59,10 @@ class SudoNoise(unittest.TestCase):
             if rule.get("level") != "0":
                 continue
             parents = {p.strip() for p in (rule.findtext("if_sid") or "").split(",")}
-            self.assertFalse(parents & {"5402", "5403"}, f"rule {rid} silences the sudo command record")
+            # 100073 is the one exception, a whole-line match of an Ansible module
+            # run. tests/test_wazuh_rule_accuracy.py pins what it may match.
+            if rid != "100073":
+                self.assertFalse(parents & {"5402", "5403"}, f"rule {rid} silences the sudo command record")
             if parents & {"17101", "17102"}:
                 self.assertEqual(rule.findtext("program_name"), "sudo",
                                  f"rule {rid} silences off-hours logins beyond sudo")
