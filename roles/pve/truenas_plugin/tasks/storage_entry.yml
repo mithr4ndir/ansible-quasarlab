@@ -127,6 +127,10 @@
 # The placement and connection fields are fixed parameters: PVE refuses to
 # change them in place, and changing them would orphan every volume. Fail
 # rather than reconcile.
+#
+# These tasks ask whether THIS item was read (rc), not whether the fact is
+# defined: facts outlive a loop item, so a check run on a storage that does not
+# exist yet compared the previous storage's entry and failed (#381).
 - name: Assert the fixed parameters match the intent
   ansible.builtin.assert:
     that:
@@ -140,7 +144,7 @@
       from the role: {{ pve_truenas_plugin_live }}. Fix by a deliberate remove and
       re-add (runbook), never by editing storage.cfg.
     quiet: true
-  when: pve_truenas_plugin_live is defined
+  when: pve_truenas_plugin_live_raw.rc == 0
 
 - name: Decide whether the mutable parameters drifted
   ansible.builtin.set_fact:
@@ -154,7 +158,7 @@
               != (pve_truenas_plugin_use_multipath | ternary(1, 0))
          or (pve_truenas_plugin_live.tn_sparse | default(0) | int)
               != (pve_truenas_plugin_sparse | ternary(1, 0)) }}
-  when: pve_truenas_plugin_live is defined
+  when: pve_truenas_plugin_live_raw.rc == 0
 
 # This is how the storage widens from pve2 to both nodes: a PR changes
 # pve_truenas_plugin_storage_nodes and the next swap run applies it.
@@ -178,7 +182,7 @@
       - "{{ pve_truenas_plugin_sparse | ternary('1', '0') }}"
   changed_when: true
   when:
-    - pve_truenas_plugin_live is defined
+    - pve_truenas_plugin_live_raw.rc == 0
     - pve_truenas_plugin_needs_set | bool
 
 - name: Read the storage status from every storage node
