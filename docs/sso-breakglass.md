@@ -23,6 +23,10 @@ Work down the list. Everything here needs the LAN or the VPN.
 A breakglass link skips the second factor, so it opens authentik but not Grafana.
 Grafana only accepts logins that used a second factor (`amr` contains `mfa`).
 
+From outside, Grafana refuses local passwords (403), on the form and on the API.
+To allow them again: empty `npm_access_log_password_lan_only_hosts` in
+`roles/npm_access_log/defaults/main.yml`.
+
 ## First login of a new account
 
 1. An authentik admin creates the user and adds it to `grafana-admins` or `grafana-viewers`.

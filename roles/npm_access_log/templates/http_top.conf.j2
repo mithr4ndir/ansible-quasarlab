@@ -57,3 +57,31 @@ map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge" $ql_lan_only_deny {
     default 0;
     "100" 1;
 }
+
+# Hosts whose own passwords work only from the LAN and VPN
+# (npm_access_log_password_lan_only_hosts). $uri is decoded and has repeated
+# slashes merged, so spelling the path differently does not get around it.
+map $host $ql_password_lan_only_host {
+    default 0;
+{% for host in npm_access_log_password_lan_only_hosts %}
+    {{ host }} 1;
+{% endfor %}
+}
+
+map "$request_method:$uri" $ql_password_form {
+    default 0;
+    "~*^POST:/+login/*$" 1;
+}
+
+map $http_authorization $ql_password_basic {
+    default 0;
+    "~*^\s*basic" 1;
+}
+
+# Host (1), from outside (0), then form or Basic or both.
+map "$ql_password_lan_only_host$ql_from_lan$ql_password_form$ql_password_basic" $ql_password_deny {
+    default 0;
+    "1001" 1;
+    "1010" 1;
+    "1011" 1;
+}
