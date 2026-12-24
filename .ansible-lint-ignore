@@ -20,6 +20,7 @@ playbooks/monitoring.yml role-name[path]
 playbooks/pbs-storage.yml role-name[path]
 playbooks/proxmox-monitoring.yml role-name[path]
 playbooks/proxmox.yml role-name[path]
+playbooks/truenas-plugin-swap.yml role-name[path]
 playbooks/ups-shutdown.yml run-once[task]
 playbooks/uptime-kuma.yml run-once[task]
 playbooks/vm_baseline.yml role-name[path]
@@ -100,3 +101,9 @@ roles/wazuh_manager/tasks/main.yml yaml[line-length]
 roles/wazuh_manager/tasks/retention.yml yaml[line-length]
 site.yml name[play]
 tests/fixtures/crowdsec-firewall-bouncer-0.0.38.yaml yaml[comments]
+# Nested role under roles/k8s/: role-name[path] fires on every reference to
+# one (roles:, role:, import_role), so the nesting convention is the cause.
+playbooks/k8s_containerd.yml role-name[path]
+# Nested role under roles/k8s/: role-name[path] fires on every reference to
+# one (roles:, role:, import_role), so the nesting convention is the cause.
+playbooks/k8s_etcd_image.yml role-name[path]

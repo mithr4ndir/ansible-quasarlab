@@ -172,10 +172,18 @@
         group: root
         mode: '0755'
 
-    - name: Pin the pfSense webConfigurator certificate
+    - name: Assert the router API choice
+      ansible.builtin.assert:
+        that: node_exporter_software_versions_router_api in ['pfsense', 'opnsense']
+        fail_msg: node_exporter_software_versions_router_api must be pfsense or opnsense
+        quiet: true
+
+    - name: Pin the router web certificate or CA
       ansible.builtin.copy:
-        src: pfsense-webconfigurator.pem
-        dest: "{{ node_exporter_software_versions_pfsense_ca }}"
+        src: "{{ 'opnsense-web-ca.pem' if node_exporter_software_versions_router_api == 'opnsense' else 'pfsense-webconfigurator.pem' }}"
+        dest: >-
+          {{ node_exporter_software_versions_opnsense_ca if node_exporter_software_versions_router_api == 'opnsense'
+             else node_exporter_software_versions_pfsense_ca }}
         owner: root
         group: root
         mode: '0644'

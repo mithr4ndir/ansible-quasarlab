@@ -1,5 +1,5 @@
 [Unit]
-Description=Write the pfSense version for node_exporter
+Description=Write the router (pfSense or OPNsense) version for node_exporter
 Documentation=https://github.com/mithr4ndir/ansible-quasarlab
 After=network-online.target
 Wants=network-online.target
@@ -13,8 +13,10 @@ ExecStart={{ node_exporter_software_versions_script }}-pfsense
 Environment=LAB_SW_OP_CACHE_LIB={{ node_exporter_software_versions_pfsense_op_cache_lib }}
 Environment=LAB_SW_COLLECTOR={{ node_exporter_software_versions_script }}
 Environment=LAB_SW_PFSENSE_OUTPUT={{ node_exporter_textfile_dir }}/lab_software_version_pfsense.prom
-Environment=LAB_SW_PFSENSE_CA={{ node_exporter_software_versions_pfsense_ca }}
-Environment=LAB_SW_PFSENSE_API_NAME={{ node_exporter_software_versions_pfsense_api_name }}
+{% set opn = node_exporter_software_versions_router_api == 'opnsense' %}
+Environment=LAB_SW_ROUTER_API={{ node_exporter_software_versions_router_api }}
+Environment=LAB_SW_PFSENSE_CA={{ node_exporter_software_versions_opnsense_ca if opn else node_exporter_software_versions_pfsense_ca }}
+Environment=LAB_SW_PFSENSE_API_NAME={{ node_exporter_software_versions_opnsense_api_name if opn else node_exporter_software_versions_pfsense_api_name }}
 Environment=LAB_SW_PFSENSE_API_ADDRESS={{ node_exporter_software_versions_pfsense_api_address }}
 Environment=LAB_SW_PFSENSE_HOST={{ node_exporter_software_versions_pfsense_host }}
 TimeoutStartSec=120

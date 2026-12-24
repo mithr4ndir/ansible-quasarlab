@@ -105,6 +105,12 @@ and brings them back after the host passes its gates. Planned by
 `playbooks/filter_plugins/mw_evacuation.py`, settings `maintenance_evacuate_*` in
 `group_vars/all/maintenance_windows.yml`.
 
+Only a Proxmox window plans anything. In every other window (standalone, k8s, lb, pbs) the
+plan is empty, and the two localhost evacuation plays end at their first task, a `meta:
+end_play`. That task has to come first because ansible-core templates `delegate_to` before
+it evaluates `when`. Without it, a task that `when` skips still fails with "Empty hostname
+produced from delegate_to", which is how the standalone window failed on 2026-12-15.
+
 Order: shut down sheddable guests on the target if memory is short, move command-center1,
 move each control-plane member (`serial: 1`), patch and reboot, then the members back
 (`serial: 1`), command-center1 back, and the shed guests started.
@@ -113,15 +119,27 @@ Per control-plane move: gates from `k8s_reboot_gates.yml`, then a soak of
 `maintenance_evacuate_soak_seconds` (300) in which `/readyz` through the VIP must answer
 every 10 seconds without a single miss.
 
-**Live or offline.** pve is an Intel Xeon E5-2678 v3, pve2 an AMD Ryzen 9 5950X, and the VMs
-use cpu type `host`. Proxmox: "Live migrations between Intel and AMD host CPUs have no
-guarantee to work", and QEMU stops a guest whose CPU flags vanish. So a VM moves live only
-between same-vendor hosts, or when its cpu type is in `maintenance_evacuate_cross_vendor_cpu_types`
-and `maintenance_evacuate_cross_vendor_live` is true. Otherwise:
+**Live or offline.** pve is an Intel Xeon E5-2678 v3, pve2 an AMD Ryzen 9 5950X. A VM moves
+live only between same-vendor hosts, which this cluster does not have. So every move across
+the two is offline, whatever the cpu type.
+
+**x86-64-v3 does not change that** (2026-12-16, `docs/upgrades/pve9.md` 0.0):
+- Every guest runs x86-64-v3, and five of six moved live from pve2 to pve still
+  kernel-panicked within 1 to 3 minutes (`kvm_kick_cpu`).
+- A guest patches its KVM hypercalls at boot to VMMCALL (AMD) or VMCALL (Intel), and on
+  the other vendor that faults.
+- `maintenance_evacuate_cross_vendor_cpu_types` is empty and `maintenance_evacuate_cross_vendor_live`
+  is false, and `tests/test_maintenance_evacuation.py` keeps them so.
+- Never use HA node maintenance mode for these hosts either, because it live-migrates.
+
+So:
 - a control-plane member moves offline: cordon, SQLite apps off, drain, shut down, migrate,
   start, gates with the boot-ID proof, uncordon, soak. One etcd member is down for a few
   minutes, as in a rolling reboot.
 - command-center1 cannot, because shutting it down kills the run: the window refuses.
+  Move it offline by hand from a laptop before the window (`qm shutdown 105`,
+  `qm migrate 105 <target>`, `qm start 105`), with its disk parked on `truenas-plugin`
+  first (online `qm disk move`), so the migrate moves only the config.
 
 **Disks.** Disks on `maintenance_evacuate_shared_storages` stay put. Node-local disks move with
 `--with-local-disks --targetstorage`, mapped by `maintenance_evacuate_local_storage_map`, and
@@ -143,10 +161,8 @@ reads low and the plan errs toward shedding or refusing, never toward overcommit
 **command-center1 moving itself.** The migration runs with `async` on the source Proxmox host
 and is polled from there, so the `qm migrate` process does not depend on the SSH session that
 started it. A live migration keeps the VM running and its TCP connections survive the
-switchover pause. The remaining risk: a poll that lands in the pause and fails after the
-SSH retries stops the run. The migration still finishes on the Proxmox side; the silences
-stay until the window ends, and the operator finishes by hand. Not tested on this cluster yet,
-because it has never been live-migrated across vendors.
+switchover pause. This applies only to a same-vendor pair, which this cluster does not have.
+Across pve and pve2 the window refuses on command-center1 (above).
 
 **Failure.** A failed move stops the run and says where the VM is and whether the node is
 cordoned. The VM is not moved back automatically. The SQLite apps follow the rolling reboot's
@@ -179,16 +195,17 @@ host fails its gates, the moved guests stay running on the other host.
 Checked read-only on 2026-12-13:
 
 - **pve2 window refuses on command-center1.** k8cluster3 would move offline, but
-  command-center1 has cpu type `host` and would have to move live from AMD to Intel. Either
-  move it to pve by hand before the window (it stays down a few minutes), or give it a portable
-  cpu type (terraform-quasarlab, cold reboot), test a cross-vendor live migration on a throwaway
-  VM with the same type, and only then set `maintenance_evacuate_cross_vendor_live: true`.
+  command-center1 would have to move live from AMD to Intel, which is never safe
+  (`docs/upgrades/pve9.md` 0.0: x86-64-v3 does not fix it). Move it to pve offline, by hand
+  from a laptop, before the window. It is down a few minutes each way.
   With command-center1 out of the way, pve2's plan is: k8cluster3 offline to pve (its etcd disk
   ssd_2 to SSD1), and back after.
-- **k8s window stops at the placement check** in `k8s_rolling_reboot.yml`, for the same
-  reason. Rebooting the guests one at a time is still safe, so the operator can run it by
-  hand with `-e k8s_rolling_reboot_ack_shared_host=pve2`, as #266 designed. The timer does
-  not pass that flag.
+- **k8s window stopped at the placement check** in `k8s_rolling_reboot.yml`, for the same
+  reason, and failed that way on 2026-12-16. Rebooting the guests one at a time is still
+  safe, so the window now imports the playbook with `k8s_rolling_reboot_guests_only: true`
+  and the check passes there. A hand run of `k8s_rolling_reboot.yml` still stops until the
+  operator passes `-e k8s_rolling_reboot_ack_shared_host=pve2`, as #266 designed. Proxmox
+  host windows never import it and refuse a shared host on their own.
 - No host has `/var/run/reboot-required` right now (k8s nodes, LBs, PBS), and both Proxmox
   hosts run their newest kernel, so the first run should patch and reboot nothing.
 

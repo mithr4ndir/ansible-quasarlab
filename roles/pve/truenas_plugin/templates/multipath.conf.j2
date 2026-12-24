@@ -1,0 +1,19 @@
+# Managed by ansible-quasarlab roles/pve/truenas_plugin. Do not edit by hand.
+#
+# multipathd runs on every node (roles/pve/common) but nothing here is
+# multipathed: the NAS has one portal on one 10G link, and the TrueNAS plugin
+# storage sets tn_use_multipath 0, so it hands QEMU the plain SCSI device.
+# If multipathd claimed that device instead, QEMU would find it busy. strict is
+# the packaged default today; it is written out so a package change cannot flip
+# it, and the TrueNAS LUNs are blacklisted outright as the second guard.
+defaults {
+    find_multipaths strict
+    user_friendly_names no
+}
+
+blacklist {
+    device {
+        vendor "TrueNAS"
+        product ".*"
+    }
+}

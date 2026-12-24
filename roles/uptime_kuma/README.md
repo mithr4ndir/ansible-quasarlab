@@ -18,7 +18,7 @@ disk is not on NFS, and alerts straight to Discord.
 | `autokuma` container | `ghcr.io/bigboot/autokuma:2.1.0-rc.2`, digest-pinned (a deliberate release-candidate pin, see below), uid 65532. Reconciles the files in `/opt/uptime-kuma/monitors` into Kuma every 60s. No Docker socket. |
 | `kuma-proxy` container | `nginxinc/nginx-unprivileged:1.30.5-alpine`, digest-pinned, uid 101. The only published port: TLS on 3001. Kuma itself publishes nothing. |
 | `kuma-gate` container | Same image as Kuma, uid 1000. Answers the proxy's `auth_request`: open only while Kuma holds our admin account. |
-| `kuma-nfs-probe.timer` | Every 60s, a real NFS read of a sentinel file on `192.168.1.15:/mnt/tank/k8s`, pushed to a Kuma push monitor over TLS. |
+| `kuma-nfs-probe.timer` | Every 60s, a real NFS read of a sentinel file on `192.168.1.15:/mnt/flash/k8s`, pushed to a Kuma push monitor over TLS. |
 
 ## Monitors (defined in `defaults/main.yml`)
 
@@ -29,7 +29,7 @@ disk is not on NFS, and alerts straight to Discord.
 | Grafana | `http://192.168.1.229/api/health` |
 | Loki | `http://192.168.1.231:3100/ready` |
 | Kubernetes API k8cluster1/2/3 | `https://<node>:6443/readyz` (includes etcd; anonymous by kubeadm default) |
-| NFS read 192.168.1.15:/mnt/tank/k8s | push monitor fed by `kuma-nfs-probe` |
+| NFS read 192.168.1.15:/mnt/flash/k8s | push monitor fed by `kuma-nfs-probe` |
 
 Every monitor notifies **Discord #alerts directly**, not through
 `discord-alert-proxy`, which runs in the cluster being watched. HTTP monitors

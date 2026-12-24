@@ -111,6 +111,51 @@ transforms:
         name: qemu_iscsi_get_lba_status_failed_total
         tags:
           host: "{{ inventory_hostname }}"
+
+  # Kernel-side storage errors, as a counter per kind. Since the TrueNAS plugin
+  # swap the VM disks go through the host's own open-iscsi, so a lost
+  # connection or a failed I/O is logged by this kernel. The format strings
+  # are the 6.8 kernel's and iscsid's own (checked in the shipped
+  # scsi_transport_iscsi.ko, libiscsi.ko and /usr/sbin/iscsid). Matches are
+  # unanchored because dev_printk may prefix the device's class name. The
+  # lines themselves still go to Loki for detail. Ratelimited printk means the
+  # counter can undercount a storm; it never counts a line twice.
+  storage_kernel_errors:
+    type: remap
+    inputs:
+      - journald
+    drop_on_abort: true
+    source: |
+      msg = string(.message) ?? ""
+      ident = string(.SYSLOG_IDENTIFIER) ?? ""
+      kind = ""
+      if ident == "kernel" {
+        if match(msg, r'(?:^|\s)(?:[A-Za-z][A-Za-z/ ]* error, dev \S+, sector \d+|Buffer I/O error on dev )') {
+          kind = "io_error"
+        } else if match(msg, r'connection\d+:\d+: (?:detected conn error \(\d+\)|ping timeout of \d+ secs expired)') {
+          kind = "conn_error"
+        } else if match(msg, r'session\d+: session recovery timed out after \d+ secs') {
+          kind = "session_recovery_timeout"
+        } else if contains(msg, "rejecting I/O to offline device") {
+          kind = "offline_device"
+        }
+      } else if ident == "iscsid" && match(msg, r'^Kernel reported iSCSI connection \d+:\d+ error \(') {
+        kind = "conn_error"
+      }
+      if kind == "" { abort }
+      .kind = kind
+
+  storage_kernel_errors_metric:
+    type: log_to_metric
+    inputs:
+      - storage_kernel_errors
+    metrics:
+      - type: counter
+        field: message
+        name: host_storage_kernel_errors_total
+        tags:
+          host: "{{ inventory_hostname }}"
+          kind: "{% raw %}{{ kind }}{% endraw %}"
 {% endif %}
 
   remap:
@@ -328,6 +373,7 @@ sinks:
     type: prometheus_exporter
     inputs:
       - iscsi_lba_status_metric
+      - storage_kernel_errors_metric
     address: "0.0.0.0:{{ vector_metrics_port }}"
     suppress_timestamp: true
     flush_period_secs: 86400

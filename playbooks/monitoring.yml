@@ -16,6 +16,19 @@
     # read-only appliance root could not host anyway.
     - role: truenas
       when: "'nas' in group_names"
+    # PVE hosts only: iSCSI sessions, LUNs, node records, multipath maps and
+    # guest disks per storage, which the pve exporter does not report.
+    - role: monitoring/pve_storage_metrics
+      when: "'proxmox' in group_names"
+    # PVE hosts only: what each guest is configured as (CPU type, cores,
+    # memory, machine, BIOS, boot order, bridge, disks, pending changes), for
+    # Platform / Proxmox guest configuration. The pve exporter has none of it.
+    - role: monitoring/pve_guest_config
+      when: "'proxmox' in group_names"
+    # NAS and PVE hosts: SSD wear (NVMe percentage used, spare, writes, media
+    # errors; SATA writes and erase counts), which no other collector reports.
+    - role: monitoring/drive_wear
+      when: "'nas' in group_names or 'proxmox' in group_names"
 
 - name: Sync Prometheus targets from inventory
   hosts: localhost

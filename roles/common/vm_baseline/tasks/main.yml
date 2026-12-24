@@ -31,6 +31,24 @@
     state: started
     daemon_reload: true
 
+# The tcp_bbr module autoloads when the sysctl names it, but systemd-sysctl
+# can run before that works on some boots. Loading it explicitly makes the
+# congestion control setting stick across reboots.
+- name: Load tcp_bbr at boot where a host selects BBR
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/tcp_bbr.conf
+    content: "tcp_bbr\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: (vm_baseline_sysctl | combine(vm_baseline_sysctl_host)).get('net.ipv4.tcp_congestion_control') == 'bbr'
+
+- name: Load tcp_bbr now where a host selects BBR
+  community.general.modprobe:
+    name: tcp_bbr
+    state: present
+  when: (vm_baseline_sysctl | combine(vm_baseline_sysctl_host)).get('net.ipv4.tcp_congestion_control') == 'bbr'
+
 - name: Apply sysctl tuning
   ansible.posix.sysctl:
     name: "{{ item.key }}"
@@ -38,7 +56,7 @@
     sysctl_set: true
     reload: true
     state: present
-  loop: "{{ vm_baseline_sysctl | dict2items }}"
+  loop: "{{ vm_baseline_sysctl | combine(vm_baseline_sysctl_host) | dict2items }}"
 
 # Kept out of vm_baseline_sysctl because the value is computed per host from
 # the RAM the VM actually has, not a constant shared by the whole fleet.

@@ -1,0 +1,23 @@
+---
+# tank-split, NAS side: create the `flash` NVMe pool and its objects, then
+# hand tank's SLOG to it. Operator-run only, one step per run, never on a
+# timer. Runbook: docs/upgrades/tank-split.md.
+#
+#   ansible-playbook -i inventory.static.ini playbooks/tank-split.yml \
+#       -e truenas_tank_split_step=<plan|pool|objects|seed_k8s|remove_log|attach|retire_tank_k8s> [--check]
+#
+# Merging this changes nothing: the play ends at once while
+# tank_split_enabled is false (group_vars/all/tank_split.yml), and the default
+# step, plan, only reads.
+
+- name: Tank-split, NAS side
+  hosts: nas
+  gather_facts: false
+  tasks:
+    - name: Stop unless tank-split is enabled
+      ansible.builtin.meta: end_play
+      when: not tank_split_enabled | default(false) | bool
+
+    - name: Run the tank-split step
+      ansible.builtin.include_role:
+        name: truenas_tank_split

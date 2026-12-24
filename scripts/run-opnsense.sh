@@ -16,6 +16,8 @@
 #   OPNSENSE_API_KEY         op://Infrastructure/OPNsense API/key
 #   OPNSENSE_API_SECRET      op://Infrastructure/OPNsense API/secret
 #   OPNSENSE_WG_PRIVATE_KEY  op://Infrastructure/OPNsense WireGuard/private_key
+#   OPNSENSE_OVPN_SERVER_KEY_B64  op://Infrastructure/OPNsense OpenVPN/server_key_b64
+#   OPNSENSE_OVPN_TLS_KEY_B64     op://Infrastructure/OPNsense OpenVPN/tls_key_b64
 #
 # Exit status: the ansible-playbook exit code; 0 when the kill switch or the
 # quota pre-flight skipped the run (both say so on stderr); 1 on a setup
@@ -79,6 +81,8 @@ load_cached_secrets <<'SECRETS'
 OPNSENSE_API_KEY          opnsense_api_key          op://Infrastructure/OPNsense API/key
 OPNSENSE_API_SECRET       opnsense_api_secret       op://Infrastructure/OPNsense API/secret
 OPNSENSE_WG_PRIVATE_KEY   opnsense_wg_private_key   op://Infrastructure/OPNsense WireGuard/private_key
+OPNSENSE_OVPN_SERVER_KEY_B64 opnsense_ovpn_server_key_b64 op://Infrastructure/OPNsense OpenVPN/server_key_b64
+OPNSENSE_OVPN_TLS_KEY_B64    opnsense_ovpn_tls_key_b64    op://Infrastructure/OPNsense OpenVPN/tls_key_b64
 SECRETS
 
 if [[ -f "$ARA_ENV_FILE" ]]; then

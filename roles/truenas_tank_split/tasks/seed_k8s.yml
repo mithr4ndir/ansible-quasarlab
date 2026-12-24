@@ -1,0 +1,66 @@
+---
+# Step seed_k8s: copy tank/k8s, with its snapshots and properties, onto the
+# empty flash/k8s that the objects step created, through a one-time LOCAL
+# replication (the API form of `zfs send -R | zfs recv`). The data is as of
+# tank's latest daily snapshot; each app's final copy is k8s-core's per-app
+# rsync with the writer stopped (docs/upgrades/tank-split.md section 9).
+#
+# allow_from_scratch replaces the target, so this refuses unless flash/k8s is
+# still empty: no snapshots and less than truenas_tank_split_seed_max_used
+# bytes. Run once; after the first app has moved, never again.
+
+- name: Read flash/k8s and its snapshots
+  ansible.builtin.command:
+    argv: [midclt, call, "{{ item.method }}", "{{ item.filter | to_json }}"]
+  become: true
+  loop:
+    - {method: pool.dataset.query, filter: [[id, "=", "{{ truenas_tank_split_seed.target }}"]]}
+    - {method: pool.snapshot.query, filter: [[dataset, "=", "{{ truenas_tank_split_seed.target }}"]]}
+  loop_control:
+    label: "{{ item.method }}"
+  register: ts_seed_target
+  changed_when: false
+  check_mode: false
+
+- name: Record the seed target state
+  ansible.builtin.set_fact:
+    ts_seed_dataset: "{{ ts_seed_target.results[0].stdout | from_json | first | default({}) }}"
+    ts_seed_snapshots: "{{ ts_seed_target.results[1].stdout | from_json | length }}"
+
+- name: Refuse unless flash/k8s exists and is still empty
+  ansible.builtin.assert:
+    that:
+      - ts_seed_dataset | length > 0
+      - ts_seed_snapshots | int == 0
+      - ts_seed_dataset.used.parsed | int < truenas_tank_split_seed_max_used
+    fail_msg: >-
+      Not seeding {{ truenas_tank_split_seed.target }}: exists={{ ts_seed_dataset | length > 0 }},
+      snapshots={{ ts_seed_snapshots }}, used={{ ts_seed_dataset.used.parsed | default('n/a') }} bytes.
+      It is already seeded or in use; a seed would replace it.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Report the seed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      would seed {{ truenas_tank_split_seed.source }} onto {{ truenas_tank_split_seed.target }}
+      (target exists={{ ts_seed_dataset | length > 0 }}, snapshots={{ ts_seed_snapshots }})
+  when: ansible_check_mode
+
+- name: Seed flash/k8s from tank/k8s
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - --job
+      - replication.run_onetime
+      - "{{ {'direction': 'PUSH', 'transport': 'LOCAL',
+             'source_datasets': [truenas_tank_split_seed.source],
+             'target_dataset': truenas_tank_split_seed.target,
+             'recursive': true, 'properties': true, 'exclude_mountpoint_property': true,
+             'also_include_naming_schema': [truenas_tank_split_seed.naming_schema],
+             'allow_from_scratch': true, 'readonly': 'IGNORE',
+             'retention_policy': 'NONE'} | to_json }}"
+  become: true
+  when: not ansible_check_mode
+  changed_when: true

@@ -495,3 +495,17 @@
       or truenas_node_exporter_postinit[0].timeout | default(0) | int != truenas_node_exporter_postinit_timeout | int
       or truenas_node_exporter_postinit[0].comment | default('') != truenas_node_exporter_postinit_comment
   changed_when: true
+
+# ---------------------------------------------------------------------------
+# Backup share lockdown: see files_share.yml.
+# ---------------------------------------------------------------------------
+- name: Lock down the backup share
+  ansible.builtin.include_tasks: files_share.yml
+  when: truenas_files_share_lockdown_enabled | bool
+
+# ---------------------------------------------------------------------------
+# tank/media refquota: see media_quota.yml.
+# ---------------------------------------------------------------------------
+- name: Bound the media library
+  ansible.builtin.include_tasks: media_quota.yml
+  when: truenas_media_refquota_enabled | bool

@@ -1,0 +1,58 @@
+---
+# Keep the node kernel off every iSCSI target but the plugin's own at boot.
+#
+# The plugin's sendtargets discovery records a node for EVERY target the
+# portal advertises, the old shared `proxmox-cluster` target included, with the
+# iscsid.conf default `node.startup = automatic`. open-iscsi.service runs
+# `iscsiadm -m node --loginall=automatic` at boot, so the next host reboot
+# would log the host kernel into all of the old guest LUNs, outside the LVM
+# filter in lvmlocal.conf. pve already had such a record from 2026-12-14,
+# before the plugin existed there; pve2 got one at gate 2 on 2026-12-15.
+#
+# Runs on every PVE host, plugin enabled or not, because the record exists
+# without the plugin. The plugin sets its own record to automatic explicitly
+# on every login, so a manual default does not affect it.
+
+- name: Read the iscsid configuration
+  ansible.builtin.stat:
+    path: /etc/iscsi/iscsid.conf
+  register: pve_truenas_plugin_iscsid_conf
+
+- name: Make discovered iSCSI node records manual by default
+  ansible.builtin.lineinfile:
+    path: /etc/iscsi/iscsid.conf
+    regexp: '^\s*node\.startup\s*='
+    line: node.startup = manual
+  when: pve_truenas_plugin_iscsid_conf.stat.exists
+
+# command, not a module: community.general.open_iscsi lists only target names
+# (show_nodes), not the portal of each record. rc 21 means no records at all.
+- name: Read the kernel iSCSI node records
+  ansible.builtin.command: iscsiadm -m node
+  register: pve_truenas_plugin_iscsi_nodes
+  changed_when: false
+  check_mode: false
+  failed_when: pve_truenas_plugin_iscsi_nodes.rc not in [0, 21]
+  when: pve_truenas_plugin_iscsid_conf.stat.exists
+
+# Lines read "10.10.12.2:3260,1 iqn...:proxmox-cluster"; the result is a list
+# of [iqn, portal] for every target except the declared plugin storages'
+# (all of them: a storage left out here would stop logging in at boot). No backslashes in the
+# regex: see the Jinja escaping landmine in AGENTS.md.
+- name: Select the node records that are not a plugin storage's target
+  ansible.builtin.set_fact:
+    pve_truenas_plugin_foreign_nodes: >-
+      {{ (pve_truenas_plugin_iscsi_nodes.stdout | default('')).splitlines()
+         | map('regex_findall', '^([^, ]+),[0-9]+ +([^ ]+)$')
+         | select
+         | map('first')
+         | map('reverse')
+         | map('list')
+         | rejectattr('0', 'in', pve_truenas_plugin_storages | map(attribute='target_iqn') | list)
+         | list }}
+
+- name: Stop the kernel logging into other targets at boot
+  community.general.open_iscsi:
+    target: "{{ item }}"
+    auto_node_startup: false
+  loop: "{{ pve_truenas_plugin_foreign_nodes | map('first') | unique | list }}"

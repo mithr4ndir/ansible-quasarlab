@@ -202,6 +202,24 @@
          | list | first | default({}) }}
   run_once: true
 
+# One drift decision, used three times: to gate the update, to report what
+# --check would change, and to skip the end-state assert under --check when
+# the update did not really run. `prune-backups` being present at all counts
+# as drift, since PBS owns retention.
+- name: Decide whether the live backup job has drifted from the role
+  ansible.builtin.set_fact:
+    pbs_job_drift: >-
+      {{ pbs_job_live.storage | default('') != pbs_storage_id
+      or (pbs_job_live.enabled | default(0) | int) != 1
+      or pbs_job_live.schedule | default('') != pbs_backup_schedule
+      or pbs_job_live.mode | default('') != pbs_backup_mode
+      or (pbs_job_live.exclude | default('')) != pbs_backup_exclude_computed
+      or (pbs_job_live.bwlimit | default(0) | int) != (pbs_backup_bwlimit | int)
+      or pbs_job_live.compress | default('') != pbs_backup_compress
+      or pbs_job_live['notes-template'] | default('') != pbs_backup_notes_template
+      or ('prune-backups' in pbs_job_live) }}
+  run_once: true
+
 - name: Point the existing backup job at PBS and enable it
   ansible.builtin.command:
     argv:
@@ -218,6 +236,12 @@
       - "1"
       - --exclude
       - "{{ pbs_backup_exclude_computed }}"
+      - --bwlimit
+      - "{{ pbs_backup_bwlimit }}"
+      - --compress
+      - "{{ pbs_backup_compress }}"
+      - --notes-template
+      - "{{ pbs_backup_notes_template }}"
       - --enabled
       - "1"
       # Deleting, not merely omitting. The pre-existing job carried
@@ -234,17 +258,10 @@
   run_once: true
   # Only when something actually differs. This previously carried
   # `changed_when: true`, so it reported a change on every single run and the
-  # role could never honestly claim convergence. `prune-backups` being present
-  # at all counts as drift, since PBS owns retention.
+  # role could never honestly claim convergence.
   when:
     - pbs_job_live | length > 0
-    - >-
-      pbs_job_live.storage | default('') != pbs_storage_id
-      or (pbs_job_live.enabled | default(0) | int) != 1
-      or pbs_job_live.schedule | default('') != pbs_backup_schedule
-      or pbs_job_live.mode | default('') != pbs_backup_mode
-      or (pbs_job_live.exclude | default('')) != pbs_backup_exclude_computed
-      or ('prune-backups' in pbs_job_live)
+    - pbs_job_drift | bool
   register: pbs_job_updated
 
 - name: Re-read the backup job to confirm it points at PBS and is enabled
@@ -254,16 +271,43 @@
   run_once: true
   register: pbs_job_after
 
+# Under --check the `pvesh set` above does not run, so with drift the re-read
+# still shows the OLD job and the assert below would fail on exactly the
+# change the check is there to preview (the false negative #317 and #320 fixed
+# elsewhere). Report expected against live instead, and leave the assert to
+# real runs and to check runs with nothing to change.
+- name: Report what --check would change on the backup job
+  run_once: true
+  ansible.builtin.debug:
+    msg:
+      - "check mode: backup job {{ pbs_backup_job_id }} would be updated"
+      - "storage  live={{ pbs_job_live.storage | default('') }} expected={{ pbs_storage_id }}"
+      - "enabled  live={{ pbs_job_live.enabled | default(0) }} expected=1"
+      - "schedule live={{ pbs_job_live.schedule | default('') }} expected={{ pbs_backup_schedule }}"
+      - "mode     live={{ pbs_job_live.mode | default('') }} expected={{ pbs_backup_mode }}"
+      - "exclude  live={{ pbs_job_live.exclude | default('') }} expected={{ pbs_backup_exclude_computed }}"
+      - "bwlimit  live={{ pbs_job_live.bwlimit | default('') }} expected={{ pbs_backup_bwlimit }}"
+      - "compress live={{ pbs_job_live.compress | default('') }} expected={{ pbs_backup_compress }}"
+      - "prune-backups present={{ 'prune-backups' in pbs_job_live }} expected=False"
+  when:
+    - ansible_check_mode
+    - pbs_job_live | length > 0
+    - pbs_job_drift | bool
+
 # A job that exists but is disabled, or points at a storage that does not
 # exist, is exactly the state this role was written to end. Assert the end
 # state rather than trusting that the set command returned 0.
 - name: Assert the backup job is enabled and targets the PBS storage
   run_once: true
+  when: not (ansible_check_mode and (pbs_job_drift | bool))
   ansible.builtin.assert:
     that:
       - (pbs_job_after.stdout | from_json).storage == pbs_storage_id
       - (pbs_job_after.stdout | from_json).enabled | int == 1
       - (pbs_job_after.stdout | from_json).schedule == pbs_backup_schedule
+      - ((pbs_job_after.stdout | from_json).bwlimit | default(0) | int) == (pbs_backup_bwlimit | int)
+      - (pbs_job_after.stdout | from_json).compress | default('') == pbs_backup_compress
+      - (pbs_job_after.stdout | from_json)['notes-template'] | default('') == pbs_backup_notes_template
     fail_msg: >-
       Backup job {{ pbs_backup_job_id }} is not in the expected state:
       {{ pbs_job_after.stdout }}

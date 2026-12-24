@@ -1,0 +1,62 @@
+---
+# Every middleware call is `command: midclt call ...`: no collection manages
+# TrueNAS SCALE 25.10 pools, iSCSI or replication tasks, and REST is gone in
+# 27 (same reasoning as roles/truenas_plugin_nas). Reads run in check mode;
+# writes never do. argv, not cmd, so JSON is not split on its spaces.
+
+- name: Refuse an unknown step
+  ansible.builtin.assert:
+    that: truenas_tank_split_step in truenas_tank_split_steps
+    fail_msg: "truenas_tank_split_step must be one of {{ truenas_tank_split_steps | join(', ') }}, got {{ truenas_tank_split_step }}."
+    quiet: true
+
+# ---------------------------------------------------------------------------
+# Reads, every step. The plan step stops after the report.
+# ---------------------------------------------------------------------------
+- name: Read the pools
+  ansible.builtin.command:
+    argv: [midclt, call, pool.query]
+  become: true
+  register: ts_pools_raw
+  changed_when: false
+  check_mode: false
+
+- name: Read the disks as the middleware sees them
+  ansible.builtin.command:
+    argv: [midclt, call, disk.details]
+  become: true
+  register: ts_disks_raw
+  changed_when: false
+  check_mode: false
+
+- name: Read the NAS load
+  ansible.builtin.slurp:
+    src: /proc/loadavg
+  register: ts_loadavg
+
+- name: Record the current state
+  ansible.builtin.set_fact:
+    ts_pools: "{{ ts_pools_raw.stdout | from_json }}"
+    ts_flash: "{{ ts_pools_raw.stdout | from_json | selectattr('name', 'equalto', truenas_tank_split_pool) | first | default({}) }}"
+    ts_source: "{{ ts_pools_raw.stdout | from_json | selectattr('name', 'equalto', truenas_tank_split_source_pool) | first | default({}) }}"
+    ts_unused: "{{ (ts_disks_raw.stdout | from_json).unused | default([]) }}"
+    ts_load1: "{{ (ts_loadavg.content | b64decode).split()[0] | float }}"
+
+- name: Record what tank's log vdev is
+  ansible.builtin.set_fact:
+    ts_log_vdev: >-
+      {{ ts_source.topology.log | default([])
+         | selectattr('path', 'search', truenas_tank_split_log_partuuid) | first | default({}) }}
+
+- name: Report the plan state
+  ansible.builtin.debug:
+    msg:
+      - "step={{ truenas_tank_split_step }} flash={{ 'present' if ts_flash else 'absent' }}
+        flash_vdevs={{ ts_flash.topology.data | default([]) | map(attribute='type') | list }}"
+      - "tank log vdev {{ truenas_tank_split_log_partuuid }}: {{ 'present' if ts_log_vdev else 'absent' }}"
+      - "unused disks: {{ ts_unused | map(attribute='name') | list }}"
+      - "load1={{ ts_load1 }}"
+
+- name: Run the requested step
+  ansible.builtin.include_tasks: "{{ truenas_tank_split_step }}.yml"
+  when: truenas_tank_split_step != 'plan'

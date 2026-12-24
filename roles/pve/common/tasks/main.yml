@@ -77,6 +77,43 @@
     state: absent
   when: pve_apt_ceph_repo | length == 0
 
+# Microsoft's repo, same suite as the node's release on both nodes. See
+# pve_apt_microsoft_* in defaults.
+- name: Configure the Microsoft repo
+  when: pve_apt_microsoft_suite | length > 0
+  tags: [pve_apt_microsoft]
+  block:
+    - name: Check that the Microsoft signing key is in place
+      ansible.builtin.stat:
+        path: "{{ pve_apt_microsoft_keyring }}"
+      register: pve_apt_microsoft_key
+
+    - name: Stop when the Microsoft signing key is missing
+      ansible.builtin.assert:
+        that: pve_apt_microsoft_key.stat.exists
+        fail_msg: >-
+          {{ pve_apt_microsoft_keyring }} is missing on {{ inventory_hostname }}, so a Microsoft repo
+          line would fail every apt update. Install the key or set pve_apt_microsoft_suites to {}.
+        quiet: true
+
+    - name: Write the Microsoft repo for this release
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/microsoft.list
+        content: |
+          deb [arch=amd64 signed-by={{ pve_apt_microsoft_keyring }}] {{ _url }} {{ pve_apt_microsoft_suite }} main
+        owner: root
+        group: root
+        mode: '0644'
+      vars:
+        _url: "https://packages.microsoft.com/repos/microsoft-debian-{{ pve_apt_microsoft_suite }}-prod"
+
+- name: Remove the Microsoft repo on a release without a suite for it
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/microsoft.list
+    state: absent
+  when: pve_apt_microsoft_suite | length == 0
+  tags: [pve_apt_microsoft]
+
 # Takes effect at the next boot, which for both nodes is the upgrade reboot.
 - name: Install CPU microcode
   ansible.builtin.apt:
@@ -86,6 +123,110 @@
   when:
     - pve_install_microcode
     - ansible_facts['processor'] is search('GenuineIntel|AuthenticAMD')
+
+# Not installed on pve2 at all, so this is a no-op there. Removal stops and
+# deletes the units; nothing else depends on the daemon packages (checked with
+# apt-get -s remove on pve on 2026-12-16: exactly these packages go).
+- name: Remove the unused libvirt daemon side
+  ansible.builtin.apt:
+    name: "{{ pve_libvirt_daemon_packages }}"
+    state: absent
+    autoremove: false
+  tags: [pve_libvirt]
+
+# Tear down the unused Ceph monitor and manager and purge the server packages.
+# Operator only: tag never, plus pve_ceph_purge_enabled. pveceph purge refuses
+# by itself when a pool, a local OSD or MDS, or another monitor exists; the
+# asserts below refuse first, in check mode too, with the numbers.
+- name: Tear down the unused Ceph cluster on this node
+  when: pve_ceph_purge_enabled | bool
+  tags: [never, pve_ceph_purge]
+  block:
+    - name: Find a local Ceph monitor
+      ansible.builtin.find:
+        paths: /var/lib/ceph/mon
+        file_type: directory
+        patterns: "ceph-*"
+      register: pve_ceph_local_mon
+
+    - name: Say that this node has no Ceph monitor and nothing to tear down
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: no local Ceph monitor, nothing to tear down."
+      when: pve_ceph_local_mon.matched == 0
+
+    - name: Read the Ceph cluster before tearing it down
+      when: pve_ceph_local_mon.matched > 0
+      block:
+        - name: Read the OSDs, pools and monitors
+          ansible.builtin.command: "ceph {{ pve_ceph_query }} --format json"
+          loop: [osd ls, osd pool ls, mon dump]
+          loop_control:
+            loop_var: pve_ceph_query
+          register: pve_ceph_state
+          changed_when: false
+          check_mode: false
+
+        - name: Read the storage definitions
+          ansible.builtin.command: cat /etc/pve/storage.cfg
+          register: pve_ceph_storage_cfg
+          changed_when: false
+          check_mode: false
+
+        - name: Refuse unless the Ceph cluster is empty and this node holds its only monitor
+          ansible.builtin.assert:
+            that:
+              - _osds | length == 0
+              - _pools | length == 0
+              - _mons == ['' ~ inventory_hostname]
+              - pve_ceph_storage_cfg.stdout is not search('(?m)^(rbd|cephfs):')
+            fail_msg: >-
+              Not tearing down Ceph on {{ inventory_hostname }}: OSDs {{ _osds }}, pools {{ _pools }},
+              monitors {{ _mons }}, rbd/cephfs storage
+              {{ pve_ceph_storage_cfg.stdout | regex_findall('(?m)^(?:rbd|cephfs): *\S+') }}.
+              Only an empty cluster with this node as its sole monitor is torn down here.
+            success_msg: >-
+              {{ inventory_hostname }}: 0 OSDs, 0 pools, monitors {{ _mons }}, no rbd or cephfs storage.
+              Tearing down the monitor and manager, then purging {{ pve_ceph_purge_packages | join(' ') }}.
+          vars:
+            _results: "{{ pve_ceph_state.results | items2dict(key_name='pve_ceph_query', value_name='stdout') }}"
+            _osds: "{{ _results['osd ls'] | from_json }}"
+            _pools: "{{ _results['osd pool ls'] | from_json }}"
+            _mons: "{{ (_results['mon dump'] | from_json).mons | map(attribute='name') | list }}"
+
+        # Stops and disables the mon, mgr and crash units and removes
+        # /var/lib/ceph, /etc/ceph and the cluster-wide /etc/pve/ceph.conf.
+        - name: Purge the Ceph services and their data
+          ansible.builtin.command: pveceph purge --crash --logs
+          changed_when: true
+
+        # sudo is auto-installed on pve, and ceph-osd is the only package
+        # that holds it (2026-12-15). After the purge, the maintenance
+        # window's autoremove would take sudo, which become uses.
+        - name: Read whether sudo is only auto-installed
+          ansible.builtin.command: apt-mark showauto sudo
+          register: pve_ceph_sudo_auto
+          changed_when: false
+          check_mode: false
+
+        - name: Mark sudo as manually installed before the purge
+          ansible.builtin.command: apt-mark manual sudo
+          changed_when: true
+          when: pve_ceph_sudo_auto.stdout | trim == 'sudo'
+
+        - name: Purge the Ceph server packages
+          ansible.builtin.apt:
+            name: "{{ pve_ceph_purge_packages }}"
+            state: absent
+            purge: true
+
+        - name: Check that no Ceph daemon is left running
+          ansible.builtin.command: systemctl list-units --state=active --no-legend "ceph-mon@*" "ceph-mgr@*" "ceph-osd@*" "ceph-mds@*"
+          register: pve_ceph_units_left
+          changed_when: false
+          check_mode: false
+          failed_when: >-
+            pve_ceph_units_left.rc != 0
+            or (not ansible_check_mode and pve_ceph_units_left.stdout | trim | length > 0)
 
 # The Elastic 8.x repo used to be created here. Its removal now lives in
 # roles/unattended_upgrades/tasks/decommissioned_apt_sources.yml, which reaches
@@ -181,3 +322,136 @@
     state: stopped
     masked: true
   when: "'fancontrol.service' in fancontrol_unit.stdout"
+
+# Root on each node must reach every other node over ssh without a prompt, by
+# name, management IP and storage/migration IP. On 2026-12-16 `ssh -o
+# BatchMode=yes 192.168.1.11 true` from pve failed with "Host key verification
+# failed" because nothing knew pve2 under that name at all.
+#
+# Why root's own file and not the cluster one: /etc/ssh/ssh_known_hosts links to
+# /etc/pve/priv/known_hosts, the cluster-shared file PVE manages, and PVE 9 uses
+# its own /etc/pve/nodes/<node>/ssh_known_hosts with HostKeyAlias for migration.
+# Both belong to PVE and are left alone. A plain `ssh <ip>` typed by an operator
+# as root reads /root/.ssh/known_hosts (ssh -G: userknownhostsfile), so that is
+# the file managed here. Entries are only added, never removed.
+#
+# Each key is read from the node itself, not from facts, so a --limit pve run
+# still knows pve2's key. A node that is unreachable or has no ed25519 key is
+# skipped, and its entries are left as they are.
+- name: Keep the other cluster nodes in root's known_hosts
+  tags: [pve_known_hosts]
+  block:
+    - name: Read each cluster node's ed25519 host key
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      delegate_to: "{{ pve_known_hosts_node }}"
+      loop: "{{ groups[pve_cluster_known_hosts_group] | default([]) }}"
+      loop_control:
+        loop_var: pve_known_hosts_node
+      run_once: true
+      ignore_unreachable: true
+      failed_when: false
+      register: pve_known_hosts_keys
+
+    - name: Add the other nodes to root's known_hosts
+      ansible.builtin.known_hosts:
+        path: "{{ pve_cluster_known_hosts_path }}"
+        name: "{{ item.name }}"
+        key: "{{ item.name }} {{ item.key }}"
+        state: present
+      loop: "{{ pve_known_hosts_entries }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.node }})"
+      vars:
+        # One entry per peer name: its inventory name, the address part of
+        # pve_mgmt_address and of each pve_vmbr1_addresses entry. This node
+        # itself is never listed.
+        pve_known_hosts_entries: >-
+          {%- set out = [] -%}
+          {%- for r in pve_known_hosts_keys.results | default([]) -%}
+          {%- if r.pve_known_hosts_node != inventory_hostname and r.content is defined
+                and not (r.failed | default(false)) and not (r.unreachable | default(false)) -%}
+          {%- set fields = (r.content | b64decode).split() -%}
+          {%- if fields | length >= 2 and fields[0] == 'ssh-ed25519' -%}
+          {%- set peer = hostvars[r.pve_known_hosts_node] | default({}) -%}
+          {%- set addrs = [peer.pve_mgmt_address | default('')] + (peer.pve_vmbr1_addresses | default([])) -%}
+          {%- for name in [r.pve_known_hosts_node] + (addrs | select | map('split', '/') | map('first') | list) -%}
+          {%- set _ = out.append({'node': r.pve_known_hosts_node, 'name': name, 'key': fields[0] ~ ' ' ~ fields[1]}) -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+
+# Privileges of the inventory token's role. See pve_inventory_role_* in
+# defaults. Cluster-wide, so once per run. pveum, not community.proxmox: its
+# modules need an API token of their own, a 1Password read per run, while this
+# play already runs as root on the node.
+- name: Keep the inventory role's privileges right for the cluster's PVE version
+  run_once: true
+  when: pve_inventory_role_manage | bool
+  tags: [pve_inventory_role]
+  block:
+    - name: List the cluster's nodes
+      ansible.builtin.command: pvesh get /nodes --output-format json
+      register: pve_inventory_role_nodes
+      changed_when: false
+      check_mode: false
+
+    - name: Read each node's PVE version
+      ansible.builtin.command: "pvesh get /nodes/{{ pve_inventory_role_node }}/version --output-format json"
+      loop: "{{ pve_inventory_role_nodes.stdout | from_json | map(attribute='node') | sort }}"
+      loop_control:
+        loop_var: pve_inventory_role_node
+      register: pve_inventory_role_versions
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the roles
+      ansible.builtin.command: pveum role list --output-format json
+      register: pve_inventory_role_list
+      changed_when: false
+      check_mode: false
+
+    - name: Work out the privileges the role should hold
+      ansible.builtin.set_fact:
+        pve_inventory_role_majors: "{{ _majors }}"
+        pve_inventory_role_current: "{{ _current }}"
+        pve_inventory_role_wanted: >-
+          {{ (pve_inventory_role_base_privs
+              + [pve_inventory_role_agent_priv[_majors | min] | default('') if _majors else '']) | select | sort }}
+        # A node whose version could not be read (offline mid-upgrade) leaves
+        # the role alone: changing it on a guess could lock the inventory out.
+        pve_inventory_role_known: >-
+          {{ pve_inventory_role_versions.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+             and _majors | length > 0 and (_majors | min) in pve_inventory_role_agent_priv }}
+      vars:
+        _majors: >-
+          {{ pve_inventory_role_versions.results | selectattr('rc', 'equalto', 0) | map(attribute='stdout')
+             | map('from_json') | map(attribute='release') | map('regex_search', '^[0-9]+') | map('int') | list }}
+        _current: >-
+          {{ (pve_inventory_role_list.stdout | from_json | selectattr('roleid', 'equalto', pve_inventory_role_name)
+              | map(attribute='privs') | first | default('', true)).split(',') | select | sort }}
+
+    - name: Say what the inventory role holds and should hold
+      ansible.builtin.debug:
+        msg: >-
+          {{ pve_inventory_role_name }}: PVE majors {{ pve_inventory_role_majors | sort | unique }},
+          holds {{ pve_inventory_role_current | join(',') or 'nothing (missing)' }},
+          wants {{ pve_inventory_role_wanted | join(',') }}{% if not pve_inventory_role_known %},
+          NOT CHANGED: a node's version could not be read{% endif %}.
+
+    - name: Set the inventory role's privileges
+      ansible.builtin.command:
+        argv:
+          - pveum
+          - role
+          - "{{ 'modify' if pve_inventory_role_current | length > 0 else 'add' }}"
+          - "{{ pve_inventory_role_name }}"
+          - --privs
+          - "{{ pve_inventory_role_wanted | join(',') }}"
+      changed_when: true
+      when:
+        - pve_inventory_role_known | bool
+        - pve_inventory_role_current != pve_inventory_role_wanted

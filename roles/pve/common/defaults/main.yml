@@ -7,16 +7,52 @@ pve_apt_debian_components: "main contrib non-free-firmware"
 # Proxmox's Ceph repo for this release, or "" for no Ceph repo at all. Reef has
 # no trixie suite, so a PVE 9 node needs Squid or nothing.
 pve_apt_ceph_repo: "{{ 'ceph-reef' if pve_apt_release == 'bookworm' else 'ceph-squid' }}"
+# Microsoft's repo, for the PowerShell installed on both nodes (pve 7.5.0,
+# pve2 7.7.1). It was added by hand: pve2 had the bullseye suite live, which
+# pve8to9 fails as "mixed old and new package repository suites", and pve had
+# the same line commented out. The suite follows the node's release, from this
+# map; a release with no entry removes the file. trixie has no entry yet: its
+# suite is signed with Microsoft's newer key EE4D7792F748182B, which
+# /usr/share/keyrings/microsoft.gpg (BC52 8686 ... BE12 29CF) does not hold.
+pve_apt_microsoft_suites:
+  bookworm: bookworm
+pve_apt_microsoft_suite: "{{ pve_apt_microsoft_suites[pve_apt_release] | default('') }}"
+pve_apt_microsoft_keyring: /usr/share/keyrings/microsoft.gpg
 # intel-microcode or amd64-microcode, from non-free-firmware. pve8to9 warns
 # when it is missing.
 pve_install_microcode: true
+
+# Ceph teardown on a node that still runs the empty Ceph cluster created on pve
+# in 2024 (one mon, one mgr, 0 OSDs, 0 pools, no rbd/cephfs storage). pve8to9
+# fails on it ("Hyper-converged Ceph 18 Reef is to old"). Runs ONLY with both
+# --tags pve_ceph_purge and -e pve_ceph_purge_enabled=true; the hourly run
+# never does (tag never). See docs/upgrades/pve9.md.
+pve_ceph_purge_enabled: false
+# The Ceph server packages. Client libraries stay: pve-manager depends on
+# ceph-common, ceph-fuse, librados2 and librbd1. apt-get -s purge of exactly
+# this list on pve, 2026-12-15: 8 removed, nothing else, proxmox-ve kept.
+pve_ceph_purge_packages:
+  - ceph
+  - ceph-base
+  - ceph-mds
+  - ceph-mgr
+  - ceph-mgr-modules-core
+  - ceph-mon
+  - ceph-osd
+  - ceph-volume
 
 # Host timezone. UTC like every VM, so logs and schedules line up across the lab.
 pve_timezone: UTC
 
 # iSCSI tuning
 pve_iscsi_startup: "/bin/systemctl start iscsid.socket"
-pve_iscsi_node_startup: "automatic"
+# manual, the same value roles/pve/truenas_plugin enforces with lineinfile on
+# every PVE host (tasks/iscsi_boot.yml). It is the default for newly discovered
+# node records only; existing records keep their own node.startup.
+# With automatic here the two roles rewrote iscsid.conf on every hourly run and
+# the "Restart iSCSI" handler restarted iscsid on both nodes each time
+# (2026-12-15 to 2026-12-17). tests/test_iscsid_node_startup.py keeps them equal.
+pve_iscsi_node_startup: "manual"
 pve_iscsi_leading_login: "Yes"
 pve_iscsi_replacement_timeout: 260
 pve_iscsi_cmds_max: 128
@@ -35,3 +71,60 @@ pve_iscsi_services:
   - iscsid
   - open-iscsi
   - multipathd
+
+# The role the dynamic inventory's API token (ansible@pve!inventory, ACL on /)
+# holds. It was created by hand; this role now owns its privileges.
+# network-get-interfaces, which gives every guest its ansible_host, needs
+# VM.Monitor on PVE 8 and VM.GuestAgent.Audit on PVE 9: libpve-access-control
+# 9.0.2 dropped VM.Monitor with no migration, and 8.4 does not know the new
+# privilege (pveum rejects both ways). Privileges are cluster-wide, so the
+# agent privilege follows the LOWEST PVE major among the cluster's nodes, and
+# changes only once every node runs PVE 9. Until then, guests on an upgraded
+# node lose their agent address in a fresh inventory read and fall back to the
+# cached one (scripts/resolve-inventory.sh).
+pve_inventory_role_manage: true
+pve_inventory_role_name: AnsibleInventory
+pve_inventory_role_base_privs: [Datastore.Audit, Sys.Audit, VM.Audit]
+pve_inventory_role_agent_priv:
+  8: VM.Monitor
+  9: VM.GuestAgent.Audit
+
+# The libvirt daemon side, unused on both nodes (Proxmox runs QEMU itself). It
+# was installed by hand on pve long ago; on PVE 9 its systemd units fail at
+# every boot because libvirt-daemon-system-systemd was kept back at 9.0 while
+# the rest went to 11.3. The client side stays: libvirt0 and libvirt-clients
+# are what guestfs-tools (virt-customize, used for templates), libguestfs0t64,
+# virt-viewer and libsys-virt-perl depend on. libvirt-daemon-common is part
+# of the daemon side (only the daemons and drivers need it).
+pve_libvirt_daemon_packages:
+  - libvirt-daemon
+  - libvirt-daemon-common
+  - libvirt-daemon-config-network
+  - libvirt-daemon-config-nwfilter
+  - libvirt-daemon-driver-interface
+  - libvirt-daemon-driver-lxc
+  - libvirt-daemon-driver-network
+  - libvirt-daemon-driver-nodedev
+  - libvirt-daemon-driver-nwfilter
+  - libvirt-daemon-driver-qemu
+  - libvirt-daemon-driver-secret
+  - libvirt-daemon-driver-storage
+  - libvirt-daemon-driver-storage-disk
+  - libvirt-daemon-driver-storage-iscsi
+  - libvirt-daemon-driver-storage-logical
+  - libvirt-daemon-driver-storage-mpath
+  - libvirt-daemon-driver-storage-scsi
+  - libvirt-daemon-driver-vbox
+  - libvirt-daemon-driver-xen
+  - libvirt-daemon-lock
+  - libvirt-daemon-log
+  - libvirt-daemon-plugin-lockd
+  - libvirt-daemon-system
+  - libvirt-daemon-system-systemd
+
+# Cluster known_hosts for root. Every other node in this group is added to
+# root's own known_hosts by inventory name, management IP and vmbr1 IPs (the
+# 10.10.12.0/24 migration network included), so `ssh 192.168.1.11` from pve
+# works in BatchMode. See the task in tasks/main.yml for why this file.
+pve_cluster_known_hosts_group: proxmox
+pve_cluster_known_hosts_path: /root/.ssh/known_hosts

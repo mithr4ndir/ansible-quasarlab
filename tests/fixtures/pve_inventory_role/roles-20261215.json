@@ -1,0 +1,1 @@
+[{"privs": "Datastore.Audit,Mapping.Audit,Pool.Audit,SDN.Audit,Sys.Audit,VM.Audit", "roleid": "PVEAuditor", "special": 1}, {"privs": "Datastore.Audit,Sys.Audit,VM.Audit,VM.Monitor", "roleid": "AnsibleInventory", "special": 0}]

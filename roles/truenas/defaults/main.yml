@@ -5,6 +5,16 @@
 truenas_textfile_dir: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}"
 truenas_exporter_dir: "{{ node_exporter_install_dir | default('/var/lib/node_exporter') }}"
 
+# Datasets whose capacity, quota, snapshots and zvol count the textfile
+# exporter reports. Since the tank-split (2026-12-17) the VM disks are on
+# flash/proxmox_plugin (storage truenas-flash) and the k8s NFS share on
+# flash/k8s; tank/proxmox_plugin (storage truenas-plugin) still exists.
+# A missing dataset just emits nothing.
+truenas_dataset_metrics:
+  - flash/proxmox_plugin
+  - flash/k8s
+  - tank/proxmox_plugin
+
 # How often pool/SMART metrics are refreshed.
 truenas_metrics_interval: 60s
 
@@ -139,3 +149,32 @@ truenas_node_exporter_postinit_command: >-
   then systemctl reset-failed node_exporter; systemctl --no-block restart node_exporter;
   else echo 'node_exporter: no unit in this boot environment yet, the hourly Ansible run installs it';
   fi
+
+# Backup share lockdown (tasks/files_share.yml). The writers are VM 119
+# (postgres dumps) and the three k8s nodes (etcd snapshots); nothing uses SMB.
+truenas_files_share_lockdown_enabled: true
+truenas_files_share:
+  path: /mnt/tank/files
+  dump_dir: postgresql
+  nfs_hosts:
+    - 192.168.1.123   # VM 119 postgresql, pg_backup
+    - 192.168.1.90    # k8cluster1, etcd snapshot
+    - 192.168.1.89    # k8cluster2, etcd snapshot
+    - 192.168.1.91    # k8cluster3, etcd snapshot
+# Inherited by everything below: the owning writer and the NAS admins only.
+truenas_files_share_acl_inherited:
+  - {tag: owner@, id: -1, type: ALLOW, perms: {BASIC: FULL_CONTROL}, flags: {BASIC: INHERIT}}
+  - {tag: GROUP, id: 544, type: ALLOW, perms: {BASIC: FULL_CONTROL}, flags: {BASIC: INHERIT}}   # builtin_administrators
+# Only on the share root and dump_dir, never inherited: lets a root-squashed
+# NFS mount reach its directory without listing or reading anything.
+truenas_files_share_acl_traverse:
+  {tag: everyone@, id: -1, type: ALLOW, perms: {BASIC: TRAVERSE}, flags: {BASIC: NOINHERIT}}
+
+# tank/media refquota (tasks/media_quota.yml). 5.5 TiB on a 7.25 TiB tank
+# after the 2026-12-18 shrink: media used 4077.7 GiB then, so about 1.5 TiB
+# of growth, and about 1.2 TiB stays for replicas, backups and ISOs. The
+# previous hand-set value was 7 TiB, which no longer guarded anything.
+truenas_media_refquota_enabled: true
+truenas_media_dataset: tank/media
+truenas_media_refquota: 6047313952768        # 5.5 TiB
+truenas_media_refquota_min_headroom: 214748364800  # 200 GiB

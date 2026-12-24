@@ -28,3 +28,8 @@ pve_static_routes:
   - "10.10.10.0/24 via 10.10.11.2 dev vmbr1"
 pve_wireless_interface: "wlp5s0"
 pve_extra_source: true
+
+# TrueNAS plugin swap, gate 1 (docs/upgrades/truenas-plugin-swap.md). The hourly
+# run lays down the pinned apt repo, multipath.conf and lvmlocal.conf only; the
+# package is installed by scripts/run-truenas-plugin-swap.sh --tags hosts.
+pve_truenas_plugin_enabled: true

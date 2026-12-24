@@ -161,3 +161,133 @@ def test_output_is_xml_with_declaration(tmp_path, secrets):
     assert text.startswith("<?xml")
     assert re.search(r"<hostname>core</hostname>", text)
     assert re.search(r"<domain>home.arpa</domain>", text)
+
+
+DEFAULTS = REPO / "roles" / "opnsense" / "defaults" / "main.yml"
+WG_PRIV = "c" * 43 + "="
+WG_PUB = "d" * 43 + "="
+
+
+@pytest.fixture
+def wg_secrets(secrets: Path) -> Path:
+    (secrets / "wg.key").write_text(WG_PRIV + "\n")
+    (secrets / "wg.pub").write_text(WG_PUB + "\n")
+    return secrets
+
+
+def test_wan_mac_is_cloned_on_wan_only(tmp_path, secrets):
+    # AT&T IP passthrough hands the public address to pfSense igb0's MAC.
+    build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254", "--wan-mac", "00:E0:97:1D:49:56")
+    m = ifmap(load(tmp_path))
+    assert m["wan"]["spoofmac"] == "00:e0:97:1d:49:56"
+    assert all("spoofmac" not in m[i] for i in ("lan", "opt1", "opt2"))
+
+
+def test_no_wan_mac_means_no_spoofmac(tmp_path, secrets):
+    build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254")
+    assert "spoofmac" not in ifmap(load(tmp_path))["wan"]
+
+
+@pytest.mark.parametrize("mac", ["00:e0:97:1d:49", "00-e0-97-1d-49-56", "01:00:5e:00:00:01", "zz:e0:97:1d:49:56"])
+def test_bad_wan_mac_is_refused(tmp_path, secrets, mac):
+    r = build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254", "--wan-mac", mac, check=False)
+    assert r.returncode != 0 and not (tmp_path / "config.xml").exists()
+
+
+def test_wireguard_matches_the_role_defaults(tmp_path, wg_secrets):
+    import yaml
+
+    r = build(tmp_path, wg_secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+              "--wireguard-defaults", str(DEFAULTS))
+    d = yaml.safe_load(DEFAULTS.read_text())
+    wg = load(tmp_path).find("OPNsense/wireguard")
+    assert wg.findtext("general/enabled") == "1"
+    servers = wg.findall("server/servers/server")
+    assert len(servers) == 1
+    s = servers[0]
+    srv = d["opnsense_wireguard_server"]
+    assert (s.findtext("name"), s.findtext("port"), s.findtext("mtu"), s.findtext("tunneladdress")) == (
+        srv["name"], str(srv["port"]), str(srv["mtu"]), srv["address"])
+    assert (s.findtext("privkey"), s.findtext("pubkey"), s.findtext("enabled")) == (WG_PRIV, WG_PUB, "1")
+    clients = wg.findall("client/clients/client")
+    assert [c.findtext("name") for c in clients] == [p["name"] for p in d["opnsense_wireguard_peers"]]
+    for c, p in zip(clients, d["opnsense_wireguard_peers"]):
+        assert c.findtext("pubkey") == p["public_key"]
+        assert c.findtext("tunneladdress") == ",".join(p["allowed_ips"])
+    # The server links every peer by uuid, as the 26.7 model stores it.
+    assert s.findtext("peers").split(",") == [c.get("uuid") for c in clients]
+    # A throwaway key is flagged, and the private key is never printed.
+    assert "replaces it" in r.stdout and WG_PRIV not in r.stdout + r.stderr
+
+
+def test_wireguard_with_the_pfsense_key_is_not_flagged(tmp_path, wg_secrets):
+    import yaml
+
+    pub = yaml.safe_load(DEFAULTS.read_text())["opnsense_wireguard_server"]["public_key"]
+    (wg_secrets / "wg.pub").write_text(pub)
+    r = build(tmp_path, wg_secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+              "--wireguard-defaults", str(DEFAULTS))
+    assert "replaces it" not in r.stdout
+
+
+def test_malformed_wireguard_key_is_refused(tmp_path, wg_secrets):
+    (wg_secrets / "wg.key").write_text("not-a-key")
+    r = build(tmp_path, wg_secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+              "--wireguard-defaults", str(DEFAULTS), check=False)
+    assert r.returncode != 0 and "malformed" in r.stderr
+
+
+def test_no_wireguard_option_leaves_the_base_alone(tmp_path, secrets):
+    base_wg = ET.tostring(ET.parse(BASE).getroot().find("OPNsense/wireguard"))
+    build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254")
+    assert ET.tostring(load(tmp_path).find("OPNsense/wireguard")) == base_wg
+
+
+# --- Local users carried from pfSense (OpenVPN local auth) -----------------
+# Synthetic hashes: a fixed bcrypt-shaped string, not anyone's password.
+FAKE_HASH = "$2y$10$" + "A" * 53
+
+
+def pf_config(tmp_path: Path, users: list[tuple[str, str, str]]) -> Path:
+    p = tmp_path / "pf.xml"
+    body = "".join(
+        f"<user><scope>user</scope><name>{n}</name><descr>{n} desc</descr><uid>{uid}</uid>"
+        f"<groupname>admins</groupname><bcrypt-hash>{h}</bcrypt-hash></user>"
+        for n, uid, h in users)
+    p.write_text(f"<pfsense><system><user><name>admin</name><uid>0</uid></user>{body}</system></pfsense>")
+    return p
+
+
+def test_pfsense_users_keep_their_hash_but_not_admin(tmp_path, secrets):
+    pf = pf_config(tmp_path, [("ladino", "2000", FAKE_HASH), ("damian", "2001", FAKE_HASH)])
+    build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+          "--pfsense-config", str(pf), "--users", "ladino,damian")
+    system = load(tmp_path).find("system")
+    users = {u.findtext("name"): u for u in system.findall("user")}
+    assert set(users) == {"root", "ladino", "damian"}
+    for name, uid in (("ladino", "2000"), ("damian", "2001")):
+        u = users[name]
+        assert u.findtext("password") == FAKE_HASH and u.findtext("uid") == uid
+        assert u.findtext("scope") == "user" and u.findtext("disabled") == "0"
+        assert u.findtext("apikeys") == "" and u.findtext("authorizedkeys") == ""
+    admins = next(g for g in system.findall("group") if g.findtext("name") == "admins")
+    assert [m.text for m in admins.findall("member")] == ["0"]
+
+
+@pytest.mark.parametrize("users,hash_,err", [
+    ("root", FAKE_HASH, "refusing"),
+    ("admin", FAKE_HASH, "refusing"),
+    ("Bad Name", FAKE_HASH, "refusing"),
+    ("ghost", FAKE_HASH, "not in"),
+    ("ladino", "$6$sha512crypt", "no bcrypt hash"),
+])
+def test_pfsense_user_carry_refuses_bad_input(tmp_path, secrets, users, hash_, err):
+    pf = pf_config(tmp_path, [("ladino", "2000", hash_)])
+    r = build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254",
+              "--pfsense-config", str(pf), "--users", users, check=False)
+    assert r.returncode != 0 and err in r.stderr
+
+
+def test_users_need_the_pfsense_config(tmp_path, secrets):
+    r = build(tmp_path, secrets, "--nic", "igb", "--lan-ip", "192.168.1.254", "--users", "ladino", check=False)
+    assert r.returncode != 0 and "--pfsense-config" in r.stderr

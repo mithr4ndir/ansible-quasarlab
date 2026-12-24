@@ -1,0 +1,198 @@
+---
+# Upstream containerd and runc, pinned by version and sha256 in defaults.
+# A version change restarts containerd and kubelet, so on a node that is
+# already in the cluster the role refuses to go ahead unless the node is
+# cordoned (drain it first; docs/runbooks.md, "Upgrading containerd").
+
+- name: Read the containerd version the daemon is running
+  ansible.builtin.command: ctr version
+  register: k8s_containerd_ctr_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Work out whether the running daemon is the pinned version
+  ansible.builtin.set_fact:
+    k8s_containerd_running: >-
+      {{ ((k8s_containerd_ctr_version.stdout | default('')).split('Server:') | last
+          | regex_search('[0-9]+[.][0-9]+[.][0-9]+')) or '' }}
+
+- name: Look for a kubelet that is already joined
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: k8s_containerd_kubelet_conf
+
+- name: Read whether this node is cordoned
+  # kubelet's own credentials can read its Node object, and the node itself is
+  # the one place this answer has to be true. No module reads a Node through a
+  # kubeconfig on the target without adding the kubernetes Python client there.
+  ansible.builtin.command: >-
+    kubectl --kubeconfig /etc/kubernetes/kubelet.conf --request-timeout=20s
+    get node {{ inventory_hostname }} -o jsonpath={.spec.unschedulable}
+  register: k8s_containerd_cordoned
+  changed_when: false
+  check_mode: false
+  when:
+    - k8s_containerd_running != k8s_containerd_version
+    - k8s_containerd_kubelet_conf.stat.exists
+
+- name: Refuse to restart containerd under pods that are still scheduled here
+  ansible.builtin.assert:
+    that:
+      - k8s_containerd_cordoned.stdout == 'true'
+    fail_msg: >-
+      {{ inventory_hostname }} runs containerd {{ k8s_containerd_running or 'unknown' }}
+      and would be moved to {{ k8s_containerd_version }}, which restarts containerd and
+      kubelet. Drain the node first (kubectl drain), then run this again.
+    quiet: true
+  when:
+    - k8s_containerd_cordoned is not skipped
+    - not ansible_check_mode
+
+- name: Note what a real run would refuse
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: {{ inventory_hostname }} is not cordoned, so a real run would stop
+      here before changing anything.
+  when:
+    - k8s_containerd_cordoned is not skipped
+    - k8s_containerd_cordoned.stdout != 'true'
+    - ansible_check_mode
+
+- name: Create the version directories and the download cache
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ k8s_containerd_prefix }}/{{ k8s_containerd_version }}"
+    - "{{ k8s_containerd_runc_prefix }}/{{ k8s_containerd_runc_version }}"
+    - /var/cache/k8s-containerd
+  register: k8s_containerd_dirs
+
+- name: Download the containerd release
+  ansible.builtin.get_url:
+    url: "{{ k8s_containerd_url }}"
+    dest: "/var/cache/k8s-containerd/containerd-{{ k8s_containerd_version }}-linux-amd64.tar.gz"
+    checksum: "sha256:{{ k8s_containerd_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: k8s_containerd_tarball
+  # In check mode a new version's directory was not created, and get_url
+  # fails on a missing destination directory (k8cluster1, 2026-12-15).
+  when: not (ansible_check_mode and k8s_containerd_dirs is changed)
+
+- name: Unpack containerd into its version directory
+  ansible.builtin.unarchive:
+    src: "/var/cache/k8s-containerd/containerd-{{ k8s_containerd_version }}-linux-amd64.tar.gz"
+    dest: "{{ k8s_containerd_prefix }}/{{ k8s_containerd_version }}"
+    remote_src: true
+    creates: "{{ k8s_containerd_prefix }}/{{ k8s_containerd_version }}/bin/containerd"
+    owner: root
+    group: root
+  # In check mode the download above did not happen, or its directory does
+  # not exist yet, so there is nothing to unpack into.
+  when: not (ansible_check_mode and (k8s_containerd_dirs is changed or k8s_containerd_tarball is changed))
+
+- name: Download runc
+  ansible.builtin.get_url:
+    url: "{{ k8s_containerd_runc_url }}"
+    dest: "{{ k8s_containerd_runc_prefix }}/{{ k8s_containerd_runc_version }}/runc"
+    checksum: "sha256:{{ k8s_containerd_runc_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+  # In check mode a new version's directory was not created, and get_url
+  # fails on a missing destination directory (k8cluster1, 2026-12-15).
+  when: not (ansible_check_mode and k8s_containerd_dirs is changed)
+
+- name: Point /usr/local/bin at the pinned containerd
+  ansible.builtin.file:
+    src: "{{ k8s_containerd_prefix }}/{{ k8s_containerd_version }}/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: true
+  loop: "{{ k8s_containerd_binaries }}"
+  register: k8s_containerd_links
+
+- name: Point /usr/local/sbin/runc at the pinned runc
+  # containerd finds runc on its PATH, where /usr/local/sbin comes before the
+  # /usr/sbin/runc that Ubuntu's package still ships.
+  ansible.builtin.file:
+    src: "{{ k8s_containerd_runc_prefix }}/{{ k8s_containerd_runc_version }}/runc"
+    dest: /usr/local/sbin/runc
+    state: link
+    force: true
+  register: k8s_containerd_runc_link
+
+- name: Create the containerd unit drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/containerd.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Run the upstream binary from the packaged unit
+  ansible.builtin.template:
+    src: 10-upstream.conf.j2
+    dest: /etc/systemd/system/containerd.service.d/10-upstream.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: k8s_containerd_dropin
+
+- name: Keep Ubuntu's containerd and runc installed for the unit file
+  # The drop-in below only overrides ExecStart, so the packaged unit has to
+  # exist. On the running nodes this is a no-op; on a new node it is what puts
+  # the unit there (nothing else in k8s_init.yml installs it before this role).
+  ansible.builtin.apt:
+    name: "{{ k8s_containerd_held_packages }}"
+    state: present
+
+- name: Hold Ubuntu's containerd and runc packages
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ k8s_containerd_held_packages }}"
+
+- name: Restart containerd onto the pinned version
+  ansible.builtin.systemd_service:
+    name: containerd
+    state: restarted
+    daemon_reload: true
+  register: k8s_containerd_restarted
+  when: >-
+    k8s_containerd_running != k8s_containerd_version
+    or k8s_containerd_links is changed
+    or k8s_containerd_runc_link is changed
+    or k8s_containerd_dropin is changed
+
+- name: Restart kubelet so it reconnects to the new runtime
+  ansible.builtin.systemd_service:
+    name: kubelet
+    state: restarted
+  when:
+    - k8s_containerd_restarted is changed
+    - k8s_containerd_kubelet_conf.stat.exists
+
+- name: Read the containerd version the daemon runs now
+  ansible.builtin.command: ctr version
+  register: k8s_containerd_after
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: k8s_containerd_after.rc == 0
+  when: not ansible_check_mode
+
+- name: Confirm the daemon, not just the binary, is the pinned version
+  ansible.builtin.assert:
+    that:
+      - (k8s_containerd_after.stdout.split('Server:') | last
+         | regex_search('[0-9]+[.][0-9]+[.][0-9]+')) == k8s_containerd_version
+    fail_msg: "containerd server is not {{ k8s_containerd_version }}: {{ k8s_containerd_after.stdout }}"
+    quiet: true
+  when: not ansible_check_mode

@@ -296,6 +296,38 @@ def test_placement_message_names_the_host_and_its_nodes():
     assert "-e k8s_rolling_reboot_ack_shared_host=pve2" in text
 
 
+def test_guests_only_lets_the_k8s_window_past_a_shared_host():
+    # The k8s window failed here on 2026-12-16 11:30Z with exactly this placement.
+    def shared_host_check(**extra) -> bool:
+        item = task("Check that no Proxmox host runs")
+        return passes(item["ansible.builtin.assert"]["that"], item, k8s_qm_list=TODAY, **extra)
+
+    assert shared_host_check() is False
+    assert shared_host_check(k8s_rolling_reboot_guests_only=True) is True
+    assert shared_host_check(k8s_rolling_reboot_guests_only=False) is False
+
+
+def rolling_reboot_play_vars(playbook: str) -> dict:
+    """Load a playbook the way ansible-playbook does and return the rolling reboot play's vars."""
+    from ansible.playbook import Playbook
+    from ansible.vars.manager import VariableManager
+
+    loader = DataLoader()
+    book = Playbook.load(str(REPO / "playbooks" / playbook), variable_manager=VariableManager(loader=loader), loader=loader)
+    plays = [p for p in book.get_plays() if p.get_name() == PLAY["name"]]
+    assert len(plays) == 1
+    return plays[0].vars
+
+
+def test_the_k8s_window_runs_the_rolling_reboot_guests_only():
+    # The import's vars must win over the play's own default of false.
+    assert rolling_reboot_play_vars("maintenance-window.yml")["k8s_rolling_reboot_guests_only"] is True
+
+
+def test_a_hand_run_keeps_the_shared_host_check():
+    assert rolling_reboot_play_vars("k8s_rolling_reboot.yml")["k8s_rolling_reboot_guests_only"] is False
+
+
 def test_spread_placement_passes():
     assert placement(qm(pve=up(NODES[0]), pve2=up(NODES[1]), pve3=up(NODES[2]))) == (True, True)
 

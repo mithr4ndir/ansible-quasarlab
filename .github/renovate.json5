@@ -103,7 +103,7 @@
       // so the PR that takes the cluster to the next minor also moves the cap.
       description: 'Kubernetes packages: patches grouped, a minor only on approval, never past the next minor, never a major',
       matchDepNames: ['kubernetes/kubernetes'],
-      allowedVersions: '<1.37.0',
+      allowedVersions: '<1.39.0',
       separateMultipleMinor: true,
       groupName: 'kubernetes packages',
       addLabels: ['area/k8s'],

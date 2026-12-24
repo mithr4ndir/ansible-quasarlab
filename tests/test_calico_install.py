@@ -51,6 +51,20 @@ def test_version_is_tested_on_kubernetes_1_36():
     assert (major, minor) >= (3, 32)
 
 
+def test_version_is_tested_on_kubernetes_1_37():
+    # Kubernetes 1.37 needs Calico 3.33 or later (tested on 1.35 to 1.37);
+    # 3.32 stops at 1.36. The cluster goes to 1.37.4 next.
+    major, minor, _ = (int(x) for x in group_vars()["calico_version"][1:].split("."))
+    assert (major, minor) >= (3, 33)
+
+
+def test_pin_is_the_manifest_that_was_verified():
+    # sha256 of manifests/calico.yaml at v3.33.1, downloaded 2026-12-15.
+    assert group_vars()["calico_version"] == "v3.33.1"
+    assert group_vars()["calico_manifest_sha256"] == (
+        "3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495")
+
+
 def test_manifest_checksum_is_a_sha256():
     assert re.fullmatch(r"[0-9a-f]{64}", group_vars()["calico_manifest_sha256"])
 

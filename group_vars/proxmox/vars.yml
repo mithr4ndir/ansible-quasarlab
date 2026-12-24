@@ -14,6 +14,12 @@ node_exporter_systemd_units:
   - pvedaemon.service
   - pveproxy.service
   - pve-cluster.service
+  # The TrueNAS plugin path (docs/upgrades/truenas-plugin-swap.md). Without
+  # these in the allowlist the collector has no series for them and any alert
+  # on them is vacuous.
+  - truenas-plugin-broker.service
+  - iscsid.service
+  - multipathd.service
 
 # Unattended upgrades — block kernel and PVE packages
 unattended_upgrades_blacklist:
@@ -41,3 +47,27 @@ unattended_upgrades_auto_reboot: false
 sshd_root_key_only: true
 # Root keeps a key on the local disk for when /etc/pve is empty.
 sshd_root_break_glass_keys: true
+
+# TrueNAS plugin swap, gate 4: the truenas-plugin storage serves both nodes.
+# pve2 stays first: the storage play manages the cluster-wide entry from the
+# first node in this list, the one that has had the plugin longest.
+pve_truenas_plugin_storage_nodes:
+  - pve2
+  - pve
+
+# The TrueNAS plugin storages (roles/pve/truenas_plugin). truenas-plugin is the
+# role default's one entry, repeated here; truenas-flash joins only once
+# tank_split_enabled (group_vars/all/tank_split.yml) is true. Names agreed with
+# expert-truenas, 2026-12-16: pool flash, target proxmox-flash, same portal,
+# initiator group, API user and key.
+pve_truenas_plugin_storage_tank:
+  id: truenas-plugin
+  dataset: tank/proxmox_plugin
+  target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-plugin
+pve_truenas_plugin_storage_flash:
+  id: truenas-flash
+  dataset: flash/proxmox_plugin
+  target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-flash
+pve_truenas_plugin_storages: >-
+  {{ [pve_truenas_plugin_storage_tank]
+     + ([pve_truenas_plugin_storage_flash] if tank_split_enabled | default(false) | bool else []) }}

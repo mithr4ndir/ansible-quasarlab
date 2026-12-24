@@ -1,0 +1,42 @@
+{
+  "smartctl": {
+    "exit_status": 0
+  },
+  "device": {
+    "name": "/dev/nvme1n1",
+    "info_name": "/dev/nvme1n1",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "model_name": "WD_BLACK SN850X 4000GB",
+  "serial_number": "23524A803293",
+  "smart_status": {
+    "passed": true,
+    "nvme": {
+      "value": 0
+    }
+  },
+  "power_on_time": {
+    "hours": 16437
+  },
+  "ata_smart_attributes": null,
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0,
+    "temperature": 44,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 0,
+    "data_units_read": 9281761,
+    "data_units_written": 22063298,
+    "host_reads": 92365829,
+    "host_writes": 66357206,
+    "controller_busy_time": 224,
+    "power_cycles": 24,
+    "power_on_hours": 16437,
+    "unsafe_shutdowns": 3,
+    "media_errors": 0,
+    "num_err_log_entries": 0,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0
+  }
+}

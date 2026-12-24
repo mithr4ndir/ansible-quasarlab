@@ -33,7 +33,23 @@ REPO = Path(__file__).resolve().parents[1]
 SCHEDULE = yaml.safe_load((REPO / "group_vars/all/maintenance_windows.yml").read_text())
 PLAYBOOK = yaml.safe_load((REPO / "playbooks/maintenance-window.yml").read_text())
 TASKS = REPO / "playbooks/tasks"
-FIXTURE = json.loads((REPO / "tests/fixtures/maintenance_evacuation_2026-12-13.json").read_text())
+# Captured 2026-12-13, when guest disks were on truenas-iscsi. That storage
+# was retired at the plugin swap's gate 8 (2026-12-15) and every such volume
+# now lives on truenas-plugin, so the tests plan against the fixture with
+# that one substitution: the capture as the lab is today.
+FIXTURE_2026_12_13 = json.loads((REPO / "tests/fixtures/maintenance_evacuation_2026-12-13.json").read_text())
+
+
+def _on_storage(fixture: dict, storage: str) -> dict:
+    moved = copy.deepcopy(fixture)
+    for conf in moved["configs"].values():
+        for key, value in conf.items():
+            if isinstance(value, str) and value.startswith("truenas-iscsi:"):
+                conf[key] = storage + value[len("truenas-iscsi"):]
+    return moved
+
+
+FIXTURE = _on_storage(FIXTURE_2026_12_13, "truenas-plugin")
 
 _spec = importlib.util.spec_from_file_location(
     "mw_evacuation", REPO / "playbooks/filter_plugins/mw_evacuation.py")
@@ -52,6 +68,12 @@ def plan(host: str, fixture: dict | None = None, **overrides) -> dict:
         fixture["resources"], fixture["configs"], fixture["node_models"], host, settings,
         SCHEDULE["maintenance_clusters"], SCHEDULE["maintenance_control_node"], INVENTORY,
         fixture["ha_resources"])
+
+
+# The planner can still model a live cross-vendor move, which these tests use to
+# exercise its memory, storage and delegation logic. The shipped settings
+# forbid it (test_no_cpu_type_may_move_live_across_vendors): it is never safe.
+HYPOTHETICAL_CROSS_VENDOR = {"cross_vendor_live": True, "cross_vendor_cpu_types": ["x86-64-v3"]}
 
 
 def with_cpu(vmid: int, cpu: str) -> dict:
@@ -116,7 +138,7 @@ def test_pve2_without_the_control_node_moves_k8cluster3_offline_with_its_etcd_di
 
 
 def test_pve2_once_the_control_node_is_portable_and_opted_in():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True)
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR)
     assert result["refuse"] == ""
     assert [(m["name"], m["mode"], m["targetstorage"], m["return_targetstorage"]) for m in result["moves"]] == [
         ("k8cluster3", "offline", "ssd_2:SSD1", "SSD1:ssd_2"),
@@ -127,13 +149,13 @@ def test_pve2_once_the_control_node_is_portable_and_opted_in():
     assert result["shed"] == [{"name": "llm1", "vmid": 121, "mem_gib": 45.2}]
     assert result["staying"] == ["k8cluster2", "nginx2", "wazuh", "authentik", "pbs2"]
     # command-center1's 250G root disk counts at full size on SSD2, the
-    # cloud-init drive on shared truenas-iscsi not at all.
+    # cloud-init drive on shared truenas-plugin not at all.
     assert result["storage"] == {"SSD1": {"need_gib": 20.0, "free_gib": 897.8},
                                  "SSD2": {"need_gib": 250.0, "free_gib": 431.1}}
 
 
 def test_a_portable_type_alone_is_not_enough_without_the_opt_in():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"))
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_cpu_types=["x86-64-v3"])
     assert "cross_vendor_live is false" in result["refuse"]
     assert "not in cross_vendor_cpu_types" not in result["refuse"]
 
@@ -149,7 +171,7 @@ def test_same_vendor_hosts_move_live():
 # --- memory ---------------------------------------------------------------------
 
 def test_no_sheddable_guest_means_refuse_with_the_numbers():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True, sheddable=[])
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR, sheddable=[])
     assert result["moves"] == [] and result["shed"] == []
     assert result["refuse"] == (
         "pve has 35.9 GiB free, the guests leaving pve2 need 32.0 GiB and 8 GiB must stay free. "
@@ -157,7 +179,7 @@ def test_no_sheddable_guest_means_refuse_with_the_numbers():
 
 
 def test_only_as_many_guests_are_shed_as_needed():
-    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), cross_vendor_live=True,
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR,
                   sheddable=["llm1", "jellyfin"])
     assert [s["name"] for s in result["shed"]] == ["llm1"]
 
@@ -166,7 +188,7 @@ def test_shedding_that_still_falls_short_refuses():
     fixture = with_cpu(105, "x86-64-v3")
     llm = next(r for r in fixture["resources"] if r.get("name") == "llm1")
     llm["mem"] = 2 * 1024 ** 3
-    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    result = plan("pve2", fixture=fixture, **HYPOTHETICAL_CROSS_VENDOR)
     assert result["moves"] == [] and result["shed"] == []
     assert "Shutting down llm1 gives back 2.0 GiB, which is not enough" in result["refuse"]
 
@@ -174,7 +196,7 @@ def test_shedding_that_still_falls_short_refuses():
 def test_enough_memory_sheds_nothing():
     fixture = with_cpu(105, "x86-64-v3")
     node(fixture, "pve")["mem"] = 40 * 1024 ** 3
-    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    result = plan("pve2", fixture=fixture, **HYPOTHETICAL_CROSS_VENDOR)
     assert result["refuse"] == "" and result["shed"] == []
 
 
@@ -189,7 +211,7 @@ def test_too_little_room_on_the_target_storage_refuses_before_shedding():
     fixture = with_cpu(105, "x86-64-v3")
     row = storage_row(fixture, "pve", "SSD2")
     row["disk"] = row["maxdisk"] - 100 * 1024 ** 3
-    result = plan("pve2", fixture=fixture, cross_vendor_live=True)
+    result = plan("pve2", fixture=fixture, **HYPOTHETICAL_CROSS_VENDOR)
     assert result["refuse"] == ("SSD2 on pve has 100.0 GiB free and the disks moving onto it are 250.0 GiB. "
                                 "Nothing was changed.")
     assert result["moves"] == [] and result["shed"] == []
@@ -257,6 +279,22 @@ def test_the_shipped_settings_are_the_ones_these_tests_assume():
     assert SETTINGS["soak_seconds"] == 300
     assert SETTINGS["bwlimit_kib"] == 512000
     assert "host" not in SETTINGS["cross_vendor_cpu_types"]
+
+
+def test_no_cpu_type_may_move_live_across_vendors():
+    # 2026-12-16: every guest on x86-64-v3, five of six moved live from pve2
+    # (AMD) to pve (Intel) panicked within 1 to 3 minutes (kvm_kick_cpu, the
+    # boot-time VMMCALL/VMCALL patch). A common cpu model makes the migration
+    # start, not survive, in both directions. Turning either setting back on
+    # brings that back.
+    assert SETTINGS["cross_vendor_cpu_types"] == []
+    assert SETTINGS["cross_vendor_live"] is False
+
+
+def test_with_the_shipped_settings_a_cross_vendor_move_is_never_live():
+    result = plan("pve2", fixture=with_cpu(105, "x86-64-v3"))
+    assert result["moves"] == [] or all(m["mode"] != "live" for m in result["moves"])
+    assert "offline by hand" in result["refuse"]
 
 
 # --- the playbook ---------------------------------------------------------------
@@ -381,7 +419,8 @@ def test_the_way_back_uses_the_return_storage_map():
     assert v["mw_move_from"] == "{{ mw_evac.target }}" and v["mw_move_to"] == "{{ mw_evac.host }}"
     assert v["mw_move_storage"] == "{{ mw_move.return_targetstorage }}"
     ctl = next(p for p in PLAYBOOK if p.get("name") == "Bring the control node back and start the guests shut down for room")
-    assert ctl["tasks"][0]["vars"]["mw_mig_storage"] == "{{ mw_control_move.return_targetstorage }}"
+    assert task(ctl["tasks"], "Move the control node back to its host")["vars"]["mw_mig_storage"] == (
+        "{{ mw_control_move.return_targetstorage }}")
     # Shed guests start last, after the moved guests freed the memory.
     assert [t["name"] for t in ctl["tasks"]][-1] == "Start the guests that were shut down for room"
 
@@ -519,3 +558,116 @@ def test_the_plan_reads_the_running_config_not_the_pending_one():
     # VM has been cold booted onto it.
     read = task(load("maintenance_evacuate_plan.yml"), "Read the configs of the guests running on the host")
     assert "--current 1" in read["ansible.builtin.command"]
+
+
+# --- windows that are not a Proxmox host (2026-12-15) ---------------------------
+#
+# The standalone window failed at "Shut down for an offline move: command-center1"
+# with "Empty hostname produced from delegate_to". ansible-core templates
+# delegate_to before it evaluates when (TaskExecutor._calculate_delegate_to runs
+# ahead of the conditional), so a task that its when skips still fails when its
+# delegate_to comes out empty. Outside a Proxmox window mw_evac is the empty plan,
+# whose host and target are "". The localhost evacuation plays must end before
+# any such task.
+
+EVAC_PLAYS = ("Make room on the target, then move the control node",
+              "Bring the control node back and start the guests shut down for room")
+
+
+def empty_plan_vars() -> dict:
+    start = task(PLAYBOOK[0]["tasks"], "Start with an empty evacuation plan")["ansible.builtin.set_fact"]
+    return {**start, "maintenance_control_node": SCHEDULE["maintenance_control_node"], "ansible_check_mode": False}
+
+
+def delegated_tasks(tasks: list[dict], inherited: dict | None = None):
+    """(task, vars) for every task with delegate_to, following import_tasks with
+    the vars set on the import, as Ansible passes them down."""
+    for t in tasks:
+        own = {**(inherited or {}), **t.get("vars", {})}
+        if "delegate_to" in t:
+            yield t, own
+        imported = t.get("ansible.builtin.import_tasks")
+        if imported:
+            yield from delegated_tasks(yaml.safe_load((REPO / "playbooks" / imported).read_text()), own)
+
+
+def resolve(value, variables: dict):
+    """Template a value whose vars refer to each other, as Ansible's lazy vars do."""
+    for _ in range(5):
+        value = template(value, variables)
+    return value
+
+
+@pytest.mark.parametrize("name", EVAC_PLAYS)
+def test_without_a_plan_a_skipped_task_would_still_fail_on_delegate_to(name):
+    # The defect itself: with the empty plan, these delegate_to come out empty.
+    play = next(p for p in PLAYBOOK if p.get("name") == name)
+    base = empty_plan_vars()
+    empty = []
+    for t, own in delegated_tasks(play["tasks"]):
+        if resolve(t["delegate_to"], {**base, **own}) == "":
+            empty.append(t["name"])
+    assert empty, "the guard below would be vacuous"
+
+
+@pytest.mark.parametrize("name", EVAC_PLAYS)
+def test_without_a_plan_the_play_ends_before_any_delegated_task(name):
+    play = next(p for p in PLAYBOOK if p.get("name") == name)
+    first = play["tasks"][0]
+    assert first.get("ansible.builtin.meta") == "end_play", first["name"]
+    assert "delegate_to" not in first and "loop" not in first
+
+    def ends(variables: dict) -> bool:
+        return all(evaluate(c, variables) for c in first["when"])
+
+    base = empty_plan_vars()
+    cc1 = SCHEDULE["maintenance_control_node"]
+    assert ends(base)
+    # A plan that only moves a control-plane member leaves the control node and
+    # the shed list alone, so these plays have nothing to do either.
+    assert ends({**base, "mw_evac_moved": ["k8cluster3"]})
+    assert not ends({**base, "mw_evac_moved": ["k8cluster3", cc1]})
+    assert not ends({**base, "mw_evac": {**base["mw_evac"], "shed": [{"name": "llm1", "vmid": 121}]}})
+
+
+def test_with_the_control_node_moving_every_delegate_to_has_a_host():
+    # The other side: when the play does not end, the plan always names both
+    # hosts, so delegate_to is never empty on a real move.
+    moving = plan("pve2", fixture=with_cpu(105, "x86-64-v3"), **HYPOTHETICAL_CROSS_VENDOR)
+    assert moving["refuse"] == "" and moving["host"] == "pve2" and moving["target"] == "pve"
+    for name in EVAC_PLAYS:
+        play = next(p for p in PLAYBOOK if p.get("name") == name)
+        for t, own in delegated_tasks(play["tasks"][1:]):
+            scope = {**empty_plan_vars(), "mw_evac": moving,
+                     "mw_evac_moved": [m["name"] for m in moving["moves"]], **own}
+            assert resolve(t["delegate_to"], scope) in ("pve", "pve2"), t["name"]
+
+
+# --- shared storage after the TrueNAS plugin swap (2026-12-15) ------------------
+
+def test_the_fixture_has_no_disk_left_on_the_retired_storage():
+    # Guards the substitution above: every truenas-iscsi volume moved.
+    assert any(str(v).startswith("truenas-plugin:") for c in FIXTURE["configs"].values() for v in c.values())
+    assert not any(str(v).startswith("truenas-iscsi:") for c in FIXTURE["configs"].values() for v in c.values())
+
+
+def test_the_retired_storage_is_no_longer_listed_as_shared():
+    # truenas-iscsi was removed from storage.cfg at gate 8 (2026-12-15). Listed,
+    # a disk somehow still naming it would be planned as shared and left
+    # behind on a host going down, instead of being copied or refused.
+    assert "truenas-iscsi" not in SETTINGS["shared_storages"]
+    assert SETTINGS["shared_storages"] == ["truenas-plugin", "truenas-flash", "NAS"]
+
+
+@pytest.mark.parametrize("host", ["pve", "pve2"])
+def test_disks_on_the_plugin_storage_count_as_shared(host):
+    # The guests plan as they did on truenas-iscsi before the swap: nothing to
+    # copy, no local storage needed.
+    before = plan(host, fixture=FIXTURE_2026_12_13, shared_storages=["truenas-iscsi", "NAS"])
+    assert plan(host) == before
+
+
+def test_an_unlisted_storage_would_be_copied():
+    # Guards the test above: without the entry the plan does change.
+    shared = [s for s in SETTINGS["shared_storages"] if s != "truenas-plugin"]
+    assert plan("pve2", shared_storages=shared) != plan("pve2")

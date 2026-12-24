@@ -1,0 +1,17 @@
+[Unit]
+Description=Write PVE storage path metrics for the node_exporter textfile collector
+
+[Service]
+Type=oneshot
+Environment=TEXTFILE_DIR={{ monitoring_pve_storage_textfile_dir }}
+Environment="PSM_EXPECTED_TARGETS={{ monitoring_pve_storage_expected_targets | join(' ') }}"
+ExecStart=/usr/bin/python3 /usr/local/bin/pve-storage-metrics.py
+# A timer-driven oneshot that hangs stays `activating`, and systemd never
+# fires the timer again while it does (AGENTS.md landmines).
+TimeoutStartSec=50
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ monitoring_pve_storage_textfile_dir }}

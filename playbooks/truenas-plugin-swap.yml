@@ -1,0 +1,349 @@
+---
+# Storage plugin swap: freenas-proxmox 2.4.0 (REST, dies with TrueNAS 27) to
+# the official TrueNAS plugin (WebSocket). Operator-run only, through
+# scripts/run-truenas-plugin-swap.sh, which loads the plugin key with
+# cached_op_read and pins the static inventory. Never on a timer.
+# Runbook: docs/upgrades/truenas-plugin-swap.md.
+#
+# Plays, each tagged so a gate can run one at a time:
+#   nas      dataset, target, least-privilege user and key on the NAS
+#   hosts    plugin install on each enabled node, one at a time, silenced
+#   storage  the cluster-wide storage entry, nodes from
+#            pve_truenas_plugin_storage_nodes
+#   move     one batch of guest disks (only when asked)
+#   retire   gate 8 only, only when asked: remove truenas-iscsi, purge
+#            freenas-proxmox on both nodes together, delete the old target and destroy
+#            tank/proxmox_zfs_vms. No other play touches the old side.
+
+- name: Read the nodes' iSCSI initiator names
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Read the initiator name
+      ansible.builtin.slurp:
+        src: /etc/iscsi/initiatorname.iscsi
+      register: tnp_initiatorname
+
+    - name: Record the initiator IQN
+      ansible.builtin.set_fact:
+        tnp_iqn: >-
+          {{ (tnp_initiatorname.content | b64decode).splitlines()
+             | select('match', '^InitiatorName=') | first | regex_replace('^InitiatorName=', '') }}
+
+- name: Prepare the NAS side
+  hosts: nas
+  gather_facts: false
+  tags: [nas]
+  vars:
+    truenas_plugin_nas_initiator_iqns: >-
+      {{ groups['proxmox'] | map('extract', hostvars, 'tnp_iqn') | list }}
+  roles:
+    - truenas_plugin_nas
+
+- name: Install the plugin on each enabled node, one at a time
+  hosts: proxmox
+  become: true
+  serial: 1
+  tags: [hosts]
+  vars:
+    pve_truenas_plugin_install: true
+  pre_tasks:
+    - name: Skip nodes where the plugin is not enabled yet
+      ansible.builtin.meta: end_host
+      when: not pve_truenas_plugin_enabled | default(false) | bool
+
+    - name: Read the clock for the silence
+      ansible.builtin.command: date +%s
+      register: tnp_clock
+      changed_when: false
+      check_mode: false
+      delegate_to: localhost
+      become: false
+
+    # Scoped to this node only and expired in post_tasks. Same matchers as
+    # maintenance-window.yml: Alertmanager ANDs the matchers of one silence,
+    # so each label is its own silence. lab_health owns standing silences and
+    # is told before the run (runbook, gate 1).
+    - name: Silence this node for the daemon restarts
+      ansible.builtin.uri:
+        url: "{{ alertmanager_url }}/api/v2/silences"
+        method: POST
+        body_format: json
+        body:
+          matchers: "{{ item }}"
+          startsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_clock.stdout | int, utc=true) }}"
+          endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_clock.stdout | int + pve_truenas_plugin_silence_minutes * 60, utc=true) }}"
+          createdBy: truenas-plugin-swap.yml
+          comment: "TrueNAS plugin install on {{ inventory_hostname }}: PVE daemon restarts"
+        status_code: 200
+        timeout: 15
+      loop:
+        - [{name: instance, value: "{{ inventory_hostname }}(:[0-9]+)?", isRegex: true, isEqual: true}]
+        - [{name: instance, value: "{{ ansible_host | regex_escape }}:[0-9]+", isRegex: true, isEqual: true}]
+        - [{name: node, value: "{{ inventory_hostname }}", isRegex: false, isEqual: true}]
+      loop_control:
+        label: "{{ item | map(attribute='value') | join(' ') }}"
+      register: tnp_silences
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+  roles:
+    - pve/truenas_plugin
+  post_tasks:
+    - name: Expire this node's silences
+      ansible.builtin.uri:
+        url: "{{ alertmanager_url }}/api/v2/silence/{{ item.json.silenceID }}"
+        method: DELETE
+        status_code: 200
+        timeout: 15
+      loop: "{{ tnp_silences.results | default([]) | selectattr('json', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.json.silenceID }}"
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+
+- name: Register or reconcile the cluster-wide storage entry
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tags: [storage]
+  tasks:
+    - name: Manage the storage entry once, from a storage node
+      # import_role, not include_role: a static import loads the role
+      # defaults at parse time, so the `when` below can see them. This play
+      # does not inherit defaults loaded by an earlier play.
+      ansible.builtin.import_role:
+        name: pve/truenas_plugin
+        tasks_from: storage.yml
+      when: inventory_hostname == pve_truenas_plugin_storage_nodes | first
+
+# Disk moves, one batch per run: -e '{"pve_truenas_plugin_move_batch": [106]}'.
+# Never part of a plain run: the batch defaults to empty, and the tag is
+# `never` plus `move`, so only `--tags move` reaches it.
+- name: Move one batch of guest disks between plugin storages
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tags: [never, move]
+  tasks:
+    - name: Silence, move and unsilence the batch
+      when:
+        - inventory_hostname == pve_truenas_plugin_storage_nodes | first
+        - pve_truenas_plugin_move_batch | length > 0
+      block:
+        # command, not a module: community.proxmox has no cluster-resources
+        # query. Read only; the names scope the silences to the batch.
+        - name: Read the batch's guest names
+          ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+          register: tnp_move_resources
+          changed_when: false
+          check_mode: false
+
+        - name: Read the clock for the batch silences
+          ansible.builtin.command: date +%s
+          register: tnp_move_clock
+          changed_when: false
+          check_mode: false
+          delegate_to: localhost
+          become: false
+
+        # Scoped to the guests in this batch, by the instance label their
+        # exporters use (the guest name, e.g. instance="wazuh"), and expired
+        # in `always` below even when a move fails. lab_health owns standing
+        # silences and is told before each batch (runbook, gate 5).
+        - name: Silence each guest in the batch for the move
+          ansible.builtin.uri:
+            url: "{{ alertmanager_url }}/api/v2/silences"
+            method: POST
+            body_format: json
+            body:
+              matchers:
+                - {name: instance, value: "{{ item | regex_escape }}(:[0-9]+)?", isRegex: true, isEqual: true}
+              startsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_move_clock.stdout | int, utc=true) }}"
+              endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_move_clock.stdout | int + pve_truenas_plugin_move_silence_minutes * 60, utc=true) }}"
+              createdBy: truenas-plugin-swap.yml
+              comment: "Online disk move of {{ item }}, {{ pve_truenas_plugin_move_source }} to {{ pve_truenas_plugin_move_target }}"
+            status_code: 200
+            timeout: 15
+          loop: >-
+            {{ (tnp_move_resources.stdout | from_json)
+               | selectattr('vmid', 'in', pve_truenas_plugin_move_batch | map('int') | list)
+               | map(attribute='name') | list }}
+          register: tnp_move_silences
+          delegate_to: localhost
+          become: false
+          when: not ansible_check_mode
+
+        # import_role, not include_role: a static import loads the role
+        # defaults at parse time, so the `when` above can see them. This play
+        # does not inherit defaults loaded by an earlier play.
+        - name: Move the batch once, from a storage node
+          ansible.builtin.import_role:
+            name: pve/truenas_plugin
+            tasks_from: move.yml
+      always:
+        - name: Expire the batch silences
+          ansible.builtin.uri:
+            url: "{{ alertmanager_url }}/api/v2/silence/{{ item.json.silenceID }}"
+            method: DELETE
+            status_code: 200
+            timeout: 15
+          loop: "{{ tnp_move_silences.results | default([]) | selectattr('json', 'defined') | list }}"
+          loop_control:
+            label: "{{ item.json.silenceID }}"
+          delegate_to: localhost
+          become: false
+          when: not ansible_check_mode
+
+# Gate 8. Operator-run only, after gates 5 to 7 and a PBS backup of every
+# moved guest from its new disk. One-way: after this there is no freenas-proxmox
+# and no truenas-iscsi to go back to.
+- name: Refuse the retirement while anything still uses truenas-iscsi, then remove the entry
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tags: [never, retire]
+  # A failed guard on one node must stop every node, not just that one: the
+  # other node would otherwise go on to the purge.
+  any_errors_fatal: true
+  tasks:
+    # This play loads no role, so it cannot see the role defaults. Load them
+    # under their own name: include_vars outranks group_vars, and loaded
+    # bare they would put pve_truenas_plugin_storage_nodes back to [pve2].
+    - name: Load the plugin role's defaults for the guard
+      ansible.builtin.include_vars:
+        file: ../roles/pve/truenas_plugin/defaults/main.yml
+        name: tnp_role_defaults
+
+    - name: Name the old storage for the guard
+      ansible.builtin.set_fact:
+        tnp_old_storage: "{{ tnp_role_defaults.pve_truenas_plugin_retired_storage }}"
+
+    - name: Guard and remove, once, from the first storage node
+      when: inventory_hostname == pve_truenas_plugin_storage_nodes | first
+      block:
+        # /etc/pve is the cluster filesystem, so one node sees every guest of
+        # both. Snapshots and pending sections included: any mention counts.
+        - name: Find guest configs that still name the old storage
+          ansible.builtin.find:
+            paths: /etc/pve/nodes
+            recurse: true
+            patterns: "*.conf"
+            contains: ".*{{ tnp_old_storage }}:.*"
+          register: tnp_old_users
+
+        - name: Assert no guest config names the old storage
+          ansible.builtin.assert:
+            that: tnp_old_users.files | length == 0
+            fail_msg: >-
+              Still on {{ tnp_old_storage }}:
+              {{ tnp_old_users.files | map(attribute='path') | list }}. Move them first.
+            quiet: true
+
+        # command, not a module: as in the role's storage.yml. Read only.
+        - name: Read the storages
+          ansible.builtin.command: pvesm status
+          register: tnp_storages
+          changed_when: false
+          check_mode: false
+
+        # This takes the TrueNAS root password out of storage.cfg.
+        - name: Remove the old storage entry
+          ansible.builtin.command: pvesm remove {{ tnp_old_storage }}
+          changed_when: true
+          when: tnp_storages.stdout is search('(?m)^' ~ tnp_old_storage ~ '\\s')
+
+# Both nodes at once (user decision, 2026-12-15): no guest uses the old
+# storage any more and HA has nothing to move. Each node still restarts its
+# own daemons in order, between its own HA checks.
+- name: Retire freenas-proxmox on both nodes together
+  hosts: proxmox
+  become: true
+  tags: [never, retire]
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Read the clock for the silence
+      ansible.builtin.command: date +%s
+      register: tnp_clock
+      changed_when: false
+      check_mode: false
+      delegate_to: localhost
+      become: false
+
+    # Scoped to this node only and expired in post_tasks. Same matchers as
+    # maintenance-window.yml: Alertmanager ANDs the matchers of one silence,
+    # so each label is its own silence. lab_health owns standing silences and
+    # is told before the run (runbook, gate 1).
+    - name: Silence this node for the daemon restarts
+      ansible.builtin.uri:
+        url: "{{ alertmanager_url }}/api/v2/silences"
+        method: POST
+        body_format: json
+        body:
+          matchers: "{{ item }}"
+          startsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_clock.stdout | int, utc=true) }}"
+          endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(tnp_clock.stdout | int + pve_truenas_plugin_silence_minutes * 60, utc=true) }}"
+          createdBy: truenas-plugin-swap.yml
+          comment: "TrueNAS plugin swap gate 8 on {{ inventory_hostname }}: freenas-proxmox purge, PVE daemon restarts"
+        status_code: 200
+        timeout: 15
+      loop:
+        - [{name: instance, value: "{{ inventory_hostname }}(:[0-9]+)?", isRegex: true, isEqual: true}]
+        - [{name: instance, value: "{{ ansible_host | regex_escape }}:[0-9]+", isRegex: true, isEqual: true}]
+        - [{name: node, value: "{{ inventory_hostname }}", isRegex: false, isEqual: true}]
+      loop_control:
+        label: "{{ item | map(attribute='value') | join(' ') }}"
+      register: tnp_silences
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+  tasks:
+    # import_role: a static import loads the role defaults at parse time.
+    - name: Retire the old plugin on this node
+      ansible.builtin.import_role:
+        name: pve/truenas_plugin
+        tasks_from: retire_old.yml
+  post_tasks:
+    - name: Expire this node's silences
+      ansible.builtin.uri:
+        url: "{{ alertmanager_url }}/api/v2/silence/{{ item.json.silenceID }}"
+        method: DELETE
+        status_code: 200
+        timeout: 15
+      loop: "{{ tnp_silences.results | default([]) | selectattr('json', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.json.silenceID }}"
+      delegate_to: localhost
+      become: false
+      when: not ansible_check_mode
+
+- name: Retire the old dataset and target on the NAS
+  hosts: nas
+  gather_facts: false
+  tags: [never, retire]
+  any_errors_fatal: true
+  tasks:
+    # The NAS side only goes once no node can reach the old storage any more.
+    # In a check run the entry is still there, so this only reports.
+    - name: Read the storages on the first storage node
+      ansible.builtin.command: pvesm status
+      register: tnp_storages_before_nas
+      changed_when: false
+      check_mode: false
+      delegate_to: "{{ hostvars[groups['proxmox'][0]].pve_truenas_plugin_storage_nodes | default(['pve2']) | first }}"
+      become: true
+
+    - name: Assert the old storage entry is gone before touching the NAS
+      ansible.builtin.assert:
+        that: tnp_storages_before_nas.stdout is not search('(?m)^truenas-iscsi\\s')
+        fail_msg: truenas-iscsi is still configured in Proxmox; the NAS side waits for it.
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Delete what served freenas-proxmox
+      ansible.builtin.import_role:
+        name: truenas_plugin_nas
+        tasks_from: retire_old.yml

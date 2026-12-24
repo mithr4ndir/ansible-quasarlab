@@ -532,6 +532,47 @@ Note: as of 2026-08-24 no VM on pve2 has a `hostpci` entry, consistent with the
 2026-05-31 move to CPU transcoding. See "GPU Passthrough (pve2)" above, which is
 marked historical for that reason.
 
+### Patching etcd
+
+kubeadm picks the etcd image at each Kubernetes upgrade. Between upgrades,
+`playbooks/k8s_etcd_image.yml` moves the members to the patch pinned in
+`roles/k8s/etcd_image/defaults/main.yml` by editing the image in the static
+pod manifest. It does not set `etcd.local.imageTag` in kubeadm-config, because
+a pinned imageTag stops kubeadm from upgrading etcd at the next minor, and
+kubeadm never downgrades etcd, so a later `kubeadm upgrade node` on the same
+minor leaves the newer patch alone.
+
+Before Kubernetes 1.37 every member must be on 3.6.11 or later: kubeadm
+v1.37.4 moves etcd to 3.7.0-0, and etcd supports a rolling 3.6 to 3.7 upgrade
+only from 3.6.11.
+
+For each member the role checks that all members are healthy, runs
+`etcd-snapshot.service` (the encrypted snapshot, `roles/k8s/etcd_snapshot`)
+and stops unless it succeeded, pulls the new image, copies the manifest to
+`/root/k8s-upgrade-backup/etcd.yaml.<old tag>`, edits the image, and waits up
+to 5 minutes for the member to report the new version and for every member to
+be healthy. It refuses a downgrade and a manifest whose image it does not
+recognise. No drain is needed: the API server keeps serving through the other
+two members.
+
+One member at a time, the etcd leader last, as ladino from
+`/var/lib/ansible-quasarlab/repo` at `origin/main`:
+
+```bash
+# Who leads:
+kubectl -n kube-system exec etcd-k8cluster1 -- etcdctl --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key \
+  endpoint status --cluster -w table
+ansible-playbook playbooks/k8s_etcd_image.yml -i inventory-cache.ini --limit k8cluster1 --check --diff
+ansible-playbook playbooks/k8s_etcd_image.yml -i inventory-cache.ini --limit k8cluster1
+# then the next follower, then the leader; gates (nodes Ready, Argo CD healthy,
+# VIP /readyz) between members.
+```
+
+Rollback of one member: copy the backup over
+`/etc/kubernetes/manifests/etcd.yaml`. Patch releases within 3.6 share the
+storage format.
+
 ### Rebooting the Kubernetes nodes
 
 The nodes never reboot themselves. When `RebootRequired` fires for one, run
@@ -642,8 +683,16 @@ replace list.
 Verify:
 
 - `kubectl -n kube-system get ds calico-node -o jsonpath='{.spec.template.spec.initContainers[*].name}'`
-  lists exactly `upgrade-ipam install-cni ebpf-bootstrap`, and every image is
-  the new tag (`quay.io/calico/...` from 3.32 on; it was `docker.io` before).
+  lists exactly `upgrade-ipam cni-plugins install-cni ebpf-bootstrap` (3.33 added
+  `cni-plugins`; 3.32 had the other three), and every image is the new tag. From
+  3.33 most components share one image, `quay.io/calico/calico`, next to
+  `quay.io/calico/node` and `quay.io/calico/third-party-cni-plugins` (3.32 used
+  `quay.io/calico/cni`, `kube-controllers` and `node`; `docker.io` before that).
+- From 3.33 Felix, not BIRD, programs the IPIP cluster routes (FelixConfiguration
+  `programClusterRoutes`, default `EnabledIPIPOnly`; our pool is `ipipMode: Always`).
+  On each node `ip route show dev tunl0` still lists a route to every other
+  node's pod block, now without `proto bird`, and pods on different nodes reach
+  each other. BIRD-programmed IPIP routes are deprecated and go in 3.35.
 - calico-node 3/3 Ready and calico-kube-controllers 1/1 Ready, no restarts
   after the rollout.
 - On each node `/etc/cni/net.d/10-calico.conflist` has `"cniVersion": "1.0.0"`
@@ -654,7 +703,8 @@ Verify:
 - All Argo CD apps Healthy, MetalLB LoadBalancer IPs unchanged.
 
 Rollback: set `calico_version` back to the previous tag and its manifest sha256
-(v3.30.2 is `76f763d9d6ae4d3f13552a67cf805883831e5a6a40f1a0cbf3693798d90a0854`)
+(v3.32.4 is `9c85665dd77049c4dcb43f02a71d3b96e6fbf4b2e1a24fe7d9ff81ac491b076b`,
+v3.30.2 is `76f763d9d6ae4d3f13552a67cf805883831e5a6a40f1a0cbf3693798d90a0854`)
 and rerun steps 2 and 4. The replace restores the old objects exactly. A CRD the new
 version added stays behind, empty and harmless. Upstream does not document
 downgrades, so prefer fixing forward once pods have been scheduled on the new
@@ -701,6 +751,49 @@ Verify:
   change), and all calico-node pods are Ready.
 
 Rollback: `ansible-playbook playbooks/k8s_kube_proxy_mode.yml -i inventory-cache.ini -e k8s_kube_proxy_mode=ipvs`.
+
+### Upgrading containerd
+
+containerd and runc come from the upstream release artifacts, pinned by
+version and sha256 in `roles/k8s/containerd/defaults/main.yml`, not from
+Ubuntu (noble ships 2.2.1, and Kubernetes 1.35 and 1.36 list containerd 2.3.0+
+as supported). Ubuntu's `containerd` and `runc` packages stay installed and
+held, because `docker.io` depends on them; a systemd drop-in
+(`/etc/systemd/system/containerd.service.d/10-upstream.conf`) makes the
+packaged unit run `/usr/local/bin/containerd`, and `/usr/local/sbin/runc`
+comes first on its PATH. Each version unpacks into `/opt/k8s-containerd/<version>`
+and `/opt/k8s-runc/<version>`, with `/usr/local` symlinks into them.
+
+The config file is not rewritten. containerd 2.3 migrates the `version = 2`
+file in memory at every start and leaves it alone, so a rollback still reads
+it. Checked against the live files on 2026-12-15: default runtime, cgroup
+driver and sandbox image are the same as under 2.2.1.
+
+No timer runs the playbook. One node at a time, the etcd leader last, as ladino
+from `/var/lib/ansible-quasarlab/repo` at `origin/main`:
+
+```bash
+# 1. Gates as for a Kubernetes upgrade: 3 nodes Ready, etcd 3/3 healthy,
+#    Argo CD all Healthy, no critical alerts.
+# 2. Dry run. On a node that is still schedulable it reports that a real run
+#    would refuse, and changes nothing.
+ansible-playbook playbooks/k8s_containerd.yml -i inventory-cache.ini --limit k8cluster1 --check --diff
+# 3. Drain without evicting the SQLite apps on NFS (see "Rebooting the Kubernetes nodes" above).
+#    Their containers keep running across the restart: the unit has
+#    KillMode=process, so the shims outlive containerd.
+kubectl drain k8cluster1 --ignore-daemonsets --delete-emptydir-data --timeout=600s \
+  --pod-selector='app.kubernetes.io/name notin (sonarr,radarr,prowlarr,bazarr,jellyseerr,qbittorrent)'
+# 4. For real: unpacks, links, restarts containerd and kubelet, and checks the
+#    daemon reports the pinned version.
+ansible-playbook playbooks/k8s_containerd.yml -i inventory-cache.ini --limit k8cluster1
+kubectl uncordon k8cluster1
+# 5. Node Ready, every pod back, Argo CD healthy, before the next node.
+```
+
+Rollback on one node: run it again with the previous version and sha256 in
+`-e`, or remove the drop-in and point `/usr/local/sbin/runc` back at
+`/usr/sbin/runc`, then `systemctl daemon-reload` and restart containerd and
+kubelet on a drained node.
 
 ### Rebooting a Proxmox node
 

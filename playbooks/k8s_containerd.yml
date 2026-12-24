@@ -1,0 +1,22 @@
+---
+# Move the k8s nodes to the containerd and runc pinned in
+# roles/k8s/containerd/defaults/main.yml. No timer runs this; run it by hand
+# from command-center1, one node at a time, after draining that node. The role
+# refuses a version change on a node that is not cordoned. Steps:
+# docs/runbooks.md, "Upgrading containerd".
+#
+#   ansible-playbook playbooks/k8s_containerd.yml -i inventory-cache.ini --limit k8cluster1 --check --diff
+#   kubectl drain k8cluster1 ...   (the arr-safe drain in the runbook)
+#   ansible-playbook playbooks/k8s_containerd.yml -i inventory-cache.ini --limit k8cluster1
+#   kubectl uncordon k8cluster1, then Ready, all pods back and Argo CD healthy before the next node
+#
+# Rollback: -e k8s_containerd_version=<old> with its sha256, or remove the
+# drop-in in /etc/systemd/system/containerd.service.d to go back to Ubuntu's
+# /usr/bin/containerd (and the /usr/local/sbin/runc link to Ubuntu's runc).
+- name: Upgrade containerd and runc, one node at a time
+  hosts: k8s
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - k8s/containerd

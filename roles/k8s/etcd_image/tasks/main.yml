@@ -1,0 +1,161 @@
+---
+# Move this node's etcd member to k8s_etcd_image_tag: snapshot first, then
+# edit the image in the static pod manifest and wait until the member runs the
+# new version and every member is healthy. Run one node at a time
+# (playbooks/k8s_etcd_image.yml has serial: 1).
+
+- name: Read the etcd static pod manifest
+  ansible.builtin.slurp:
+    src: "{{ k8s_etcd_image_manifest }}"
+  register: k8s_etcd_image_manifest_raw
+
+- name: Work out the running etcd image tag
+  ansible.builtin.set_fact:
+    k8s_etcd_image_current: >-
+      {{ (k8s_etcd_image_manifest_raw.content | b64decode)
+         | regex_search('(?<=image: ' ~ (k8s_etcd_image_repository | regex_escape) ~ ':)[0-9][0-9A-Za-z.-]*')
+         | default('', true) }}
+
+- name: Work out whether this member needs the new image
+  ansible.builtin.set_fact:
+    k8s_etcd_image_pending: "{{ k8s_etcd_image_current != k8s_etcd_image_tag }}"
+
+- name: Refuse a manifest this role does not understand, or a downgrade
+  ansible.builtin.assert:
+    that:
+      - k8s_etcd_image_current | length > 0
+      - (k8s_etcd_image_current | regex_replace('-[0-9]+$', ''))
+        is version(k8s_etcd_image_tag | regex_replace('-[0-9]+$', ''), '<=')
+    fail_msg: >-
+      {{ k8s_etcd_image_manifest }} runs '{{ k8s_etcd_image_current }}', which is
+      not an image from {{ k8s_etcd_image_repository }} or is newer than
+      {{ k8s_etcd_image_tag }}. etcd does not support downgrades this way.
+    quiet: true
+
+- name: Read the health of every etcd member before touching this one
+  # The node's own admin kubeconfig, and etcdctl from the running etcd pod, so
+  # nothing extra is installed. No module runs etcdctl.
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ k8s_etcd_image_kubeconfig }} --request-timeout=30s
+    -n kube-system exec etcd-{{ inventory_hostname }} --
+    etcdctl --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+    --command-timeout=10s endpoint health --cluster -w json
+  register: k8s_etcd_image_health_before
+  changed_when: false
+  check_mode: false
+  when: k8s_etcd_image_pending | bool
+
+- name: Refuse to restart a member unless every member is healthy
+  ansible.builtin.assert:
+    that:
+      - (k8s_etcd_image_health_before.stdout | from_json | length) >= 3
+      - (k8s_etcd_image_health_before.stdout | from_json | rejectattr('health') | list | length) == 0
+    fail_msg: "etcd is not healthy, not touching it: {{ k8s_etcd_image_health_before.stdout }}"
+    quiet: true
+  when: k8s_etcd_image_pending | bool
+
+- name: Take an encrypted etcd snapshot from this member first
+  # The oneshot from roles/k8s/etcd_snapshot; restarted runs it once more and
+  # waits for it to finish.
+  ansible.builtin.systemd_service:
+    name: etcd-snapshot.service
+    state: restarted
+  when: k8s_etcd_image_pending | bool
+
+- name: Read how the snapshot ended
+  ansible.builtin.systemd_service:
+    name: etcd-snapshot.service
+  register: k8s_etcd_image_snapshot_result
+  when:
+    - k8s_etcd_image_pending | bool
+    - not ansible_check_mode
+
+- name: Stop unless the snapshot succeeded
+  ansible.builtin.assert:
+    that:
+      - k8s_etcd_image_snapshot_result.status.Result == 'success'
+    fail_msg: "etcd-snapshot.service ended with '{{ k8s_etcd_image_snapshot_result.status.Result }}'; manifest left alone"
+    quiet: true
+  when:
+    - k8s_etcd_image_pending | bool
+    - not ansible_check_mode
+
+- name: Pull the new etcd image before the member stops
+  # So the member is down for a container start, not an image pull. No module
+  # pulls through the CRI.
+  ansible.builtin.command: crictl pull {{ k8s_etcd_image_repository }}:{{ k8s_etcd_image_tag }}
+  changed_when: true
+  when: k8s_etcd_image_pending | bool
+
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: "{{ k8s_etcd_image_backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Keep the current manifest outside the manifests directory
+  # kubelet runs every file in /etc/kubernetes/manifests, so the backup must
+  # not land there.
+  ansible.builtin.copy:
+    src: "{{ k8s_etcd_image_manifest }}"
+    dest: "{{ k8s_etcd_image_backup_dir }}/etcd.yaml.{{ k8s_etcd_image_current }}"
+    remote_src: true
+    force: false
+    owner: root
+    group: root
+    mode: "0600"
+  when: k8s_etcd_image_pending | bool
+
+- name: Point the static pod at the new etcd image
+  ansible.builtin.replace:
+    path: "{{ k8s_etcd_image_manifest }}"
+    regexp: '(?<=image: ){{ k8s_etcd_image_repository | regex_escape }}:{{ k8s_etcd_image_current | regex_escape }}$'
+    replace: "{{ k8s_etcd_image_repository }}:{{ k8s_etcd_image_tag }}"
+  register: k8s_etcd_image_edited
+
+- name: Wait until this member runs the new version  # noqa: no-handler
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ k8s_etcd_image_kubeconfig }} --request-timeout=20s
+    -n kube-system exec etcd-{{ inventory_hostname }} --
+    etcdctl --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+    --endpoints=https://127.0.0.1:2379 --command-timeout=10s endpoint status -w json
+  register: k8s_etcd_image_status
+  changed_when: false
+  retries: "{{ k8s_etcd_image_wait_retries }}"
+  delay: "{{ k8s_etcd_image_wait_delay }}"
+  until: >-
+    k8s_etcd_image_status.rc == 0
+    and (k8s_etcd_image_status.stdout | from_json | first).Status.version
+        == (k8s_etcd_image_tag | regex_replace('-[0-9]+$', ''))
+  # Not a handler: serial: 1 must not move to the next member before this
+  # one is back, and handlers would run at the end of the batch anyway.
+  # Under --check the edit only reports, so there is nothing to wait for.
+  when:
+    - k8s_etcd_image_edited is changed
+    - not ansible_check_mode
+
+- name: Wait until every member is healthy again  # noqa: no-handler
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ k8s_etcd_image_kubeconfig }} --request-timeout=20s
+    -n kube-system exec etcd-{{ inventory_hostname }} --
+    etcdctl --cacert=/etc/kubernetes/pki/etcd/ca.crt
+    --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+    --command-timeout=10s endpoint health --cluster -w json
+  register: k8s_etcd_image_health_after
+  changed_when: false
+  retries: "{{ k8s_etcd_image_wait_retries }}"
+  delay: "{{ k8s_etcd_image_wait_delay }}"
+  until: >-
+    k8s_etcd_image_health_after.rc == 0
+    and (k8s_etcd_image_health_after.stdout | from_json | length) >= 3
+    and (k8s_etcd_image_health_after.stdout | from_json | rejectattr('health') | list | length) == 0
+  # Not a handler: serial: 1 must not move to the next member before this
+  # one is back, and handlers would run at the end of the batch anyway.
+  # Under --check the edit only reports, so there is nothing to wait for.
+  when:
+    - k8s_etcd_image_edited is changed
+    - not ansible_check_mode

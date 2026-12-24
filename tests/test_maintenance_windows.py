@@ -157,7 +157,7 @@ def test_the_proxmox_hosts_are_never_patched_in_the_same_week():
 
 @needs_systemd_analyze
 def test_windows_stay_clear_of_the_daily_backups():
-    # PBS backups start at 10:00 UTC (pbs_backup_schedule in roles/pve/pbs_storage). A window opening
+    # PBS backups start at 10:10 UTC (pbs_backup_schedule in roles/pve/pbs_storage). A window opening
     # while vzdump runs would stop a guest mid-backup.
     for window in WINDOWS:
         for start, _ in spans(window):
@@ -166,7 +166,7 @@ def test_windows_stay_clear_of_the_daily_backups():
 
 def test_the_backup_schedule_is_the_one_the_previous_test_assumes():
     defaults = yaml.safe_load((REPO / "roles/pve/pbs_storage/defaults/main.yml").read_text())
-    assert defaults["pbs_backup_schedule"] == "10:00 UTC"
+    assert defaults["pbs_backup_schedule"] == "10:10 UTC"
 
 
 @needs_systemd_analyze

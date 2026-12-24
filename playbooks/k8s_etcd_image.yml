@@ -1,0 +1,20 @@
+---
+# Move the etcd members to the image in roles/k8s/etcd_image/defaults/main.yml,
+# one member at a time, the etcd leader last. No timer runs this; run it by
+# hand from command-center1. Each member: health gate, encrypted snapshot,
+# image pre-pull, manifest backup, image edit, wait for the new version and
+# for every member healthy. Steps: docs/runbooks.md, "Patching etcd".
+#
+#   ansible-playbook playbooks/k8s_etcd_image.yml -i inventory-cache.ini --limit k8cluster1 --check --diff
+#   ansible-playbook playbooks/k8s_etcd_image.yml -i inventory-cache.ini --limit k8cluster1
+#
+# Rollback of one member: copy /root/k8s-upgrade-backup/etcd.yaml.<old tag>
+# back over /etc/kubernetes/manifests/etcd.yaml (patch versions within 3.6
+# share the storage format).
+- name: Patch etcd, one member at a time
+  hosts: k8s
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - k8s/etcd_image

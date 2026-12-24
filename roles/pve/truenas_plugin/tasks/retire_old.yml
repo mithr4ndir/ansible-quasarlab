@@ -1,0 +1,166 @@
+---
+# Gate 8: retire freenas-proxmox and the truenas-iscsi storage on one node.
+# Only the `retire` play of playbooks/truenas-plugin-swap.yml reaches this
+# file, one host at a time, inside a host-scoped silence, after the play has
+# asserted that no guest config anywhere still names the old storage.
+# Runbook: docs/upgrades/truenas-plugin-swap.md, gate 8.
+
+- name: Check cluster and HA before retiring the old plugin
+  ansible.builtin.include_tasks: ha_check.yml
+  vars:
+    ha_check_when: before
+
+- name: Read the installed packages
+  ansible.builtin.package_facts:
+    manager: apt
+
+# Held since #313, so apt would refuse to remove it. Only when installed:
+# dpkg_selections cannot select a package dpkg does not know.
+- name: Release the hold on freenas-proxmox
+  ansible.builtin.dpkg_selections:
+    name: freenas-proxmox
+    selection: install
+  when: "'freenas-proxmox' in ansible_facts.packages"
+
+# The postrm restores ZFSPlugin.pm, pvemanagerlib.js and apidoc.js from the
+# .orig copies its patch step left, removes LunCmd/FreeNAS.pm, and restarts
+# pvedaemon, pveproxy, pvestatd and pvescheduler itself. The ordered restart
+# below follows anyway, HA included. truenas-proxmox 3.0.0 is only config
+# left in state `rc` by an earlier removal.
+- name: Purge freenas-proxmox and the leftover truenas-proxmox config
+  ansible.builtin.apt:
+    name: [freenas-proxmox, truenas-proxmox]
+    state: absent
+    purge: true
+    # A check run cannot pretend the hold release above, so apt would refuse.
+    allow_change_held_packages: true
+  register: pve_truenas_plugin_old_purged
+
+- name: Remove the KSATechnologies apt source and keyring
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/apt/sources.list.d/ksatechnologies-repo.list
+    - /usr/share/keyrings/ksatechnologies-truenas-proxmox-keyring.gpg
+  register: pve_truenas_plugin_old_repo
+
+- name: Refresh the apt cache without the old repository  # noqa: no-handler
+  ansible.builtin.apt:
+    update_cache: true
+  when: pve_truenas_plugin_old_repo is changed
+
+- name: Remove the freenas-proxmox git checkout the patch step used
+  ansible.builtin.file:
+    path: /usr/local/src/freenas-proxmox
+    state: absent
+
+# command, not a module: nothing else reports dpkg's own file checksums.
+# Read only. rc 1 is "some file differs", which is the answer, not a failure.
+- name: Verify the files the old plugin patched against their packages
+  ansible.builtin.command: dpkg --verify libpve-storage-perl pve-manager pve-docs
+  register: pve_truenas_plugin_dpkg_verify
+  changed_when: false
+  check_mode: false
+  failed_when: pve_truenas_plugin_dpkg_verify.rc not in [0, 1]
+
+# Only when the postrm could not restore a file. 'c' lines are conffiles
+# (pve-enterprise.list is edited on purpose) and do not count.
+- name: Decide whether the core PVE packages need a reinstall
+  ansible.builtin.set_fact:
+    pve_truenas_plugin_core_dirty: >-
+      {{ pve_truenas_plugin_dpkg_verify.stdout_lines
+         | reject('search', ' c /')
+         | select('search', 'ZFSPlugin[.]pm|pvemanagerlib[.]js|apidoc[.]js')
+         | list }}
+
+# command, not ansible.builtin.apt: the apt module has no --reinstall, and
+# state: latest would upgrade rather than restore the installed version.
+- name: Reinstall the core PVE packages a patched file came from
+  ansible.builtin.command: apt-get install --reinstall -y libpve-storage-perl pve-manager pve-docs  # noqa: command-instead-of-module
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  changed_when: true
+  when: pve_truenas_plugin_core_dirty | length > 0
+
+# command, not community.general.open_iscsi: that module cannot delete a node
+# record, only log in, out or set startup.
+- name: Read whether the old target's node record exists
+  ansible.builtin.stat:
+    path: /etc/iscsi/nodes/{{ pve_truenas_plugin_old_target_iqn }}
+  register: pve_truenas_plugin_old_record
+
+- name: Delete the old target's iSCSI node record
+  ansible.builtin.command: iscsiadm -m node -T {{ pve_truenas_plugin_old_target_iqn }} -o delete
+  changed_when: true
+  when: pve_truenas_plugin_old_record.stat.exists
+
+- name: Decide whether the PVE daemons need a restart after the retirement
+  ansible.builtin.set_fact:
+    pve_truenas_plugin_restart_needed: >-
+      {{ pve_truenas_plugin_old_purged is changed
+         or pve_truenas_plugin_core_dirty | length > 0 }}
+
+- name: Restart the storage-loading PVE daemons, one at a time
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - pvedaemon
+    - pvestatd
+    - pvescheduler
+    - pveproxy
+  when: pve_truenas_plugin_restart_needed | bool
+
+# LRM before CRM, as in install.yml.
+- name: Restart the local HA resource manager after the retirement
+  ansible.builtin.systemd:
+    name: pve-ha-lrm
+    state: restarted
+  when: pve_truenas_plugin_restart_needed | bool
+
+- name: Restart the HA cluster resource manager after the retirement
+  ansible.builtin.systemd:
+    name: pve-ha-crm
+    state: restarted
+  when: pve_truenas_plugin_restart_needed | bool
+
+- name: Wait for this node's LRM to report in after the retirement
+  ansible.builtin.command: ha-manager status
+  register: pve_truenas_plugin_lrm
+  changed_when: false
+  check_mode: false
+  until: pve_truenas_plugin_lrm.stdout is search('lrm ' ~ inventory_hostname ~ ' \\((active|idle)')
+  retries: 12
+  delay: 10
+  when: pve_truenas_plugin_restart_needed | bool
+
+- name: Check cluster and HA after retiring the old plugin
+  ansible.builtin.include_tasks: ha_check.yml
+  vars:
+    ha_check_when: after
+
+- name: Read the old plugin's module file
+  ansible.builtin.stat:
+    path: /usr/share/perl5/PVE/Storage/LunCmd/FreeNAS.pm
+  register: pve_truenas_plugin_old_module
+
+# command, not a module: as in storage.yml. Read only, no credential in it.
+- name: Read the storage status after the retirement
+  ansible.builtin.command: pvesm status
+  register: pve_truenas_plugin_status_after
+  changed_when: false
+  check_mode: false
+
+- name: Assert the old plugin is gone and the new storage still serves
+  ansible.builtin.assert:
+    that:
+      - not pve_truenas_plugin_old_module.stat.exists
+      - pve_truenas_plugin_status_after.stdout is not search(pve_truenas_plugin_retired_storage ~ '\\s')
+      - pve_truenas_plugin_status_after.stdout is search((pve_truenas_plugin_storages | first).id ~ '\\s+truenasplugin\\s+active')
+    fail_msg: >-
+      After retiring the old plugin on {{ inventory_hostname }}: FreeNAS.pm
+      present {{ pve_truenas_plugin_old_module.stat.exists }}, storage status
+      {{ pve_truenas_plugin_status_after.stdout }}
+    quiet: true
+  when: not ansible_check_mode

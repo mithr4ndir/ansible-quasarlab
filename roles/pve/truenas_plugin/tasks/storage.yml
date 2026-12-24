@@ -1,0 +1,35 @@
+---
+# The cluster-wide storage entries, one per item of pve_truenas_plugin_storages.
+# Included once (run_once) by playbooks/truenas-plugin-swap.yml after the
+# plugin is installed on every node in pve_truenas_plugin_storage_nodes.
+
+# Checked before any entry is touched. A dataset inside another storage's
+# dataset would let two storages see the same zvols, and PVE frees every
+# volume a VMID owns on every storage when the guest is destroyed.
+- name: Assert the declared storages are distinct and never nested
+  ansible.builtin.assert:
+    that:
+      - pve_truenas_plugin_storages | length > 0
+      - pve_truenas_plugin_storages | map(attribute='id') | unique | length == pve_truenas_plugin_storages | length
+      - pve_truenas_plugin_storages | map(attribute='dataset') | unique | length == pve_truenas_plugin_storages | length
+      - pve_truenas_plugin_storages | map(attribute='target_iqn') | unique | length == pve_truenas_plugin_storages | length
+    fail_msg: >-
+      pve_truenas_plugin_storages must have unique ids, datasets and targets, and
+      no dataset inside another: {{ pve_truenas_plugin_storages }}
+    quiet: true
+
+- name: Assert no storage dataset sits inside another
+  ansible.builtin.assert:
+    that: not item.1.startswith(item.0 ~ '/')
+    fail_msg: "{{ item.1 }} is inside {{ item.0 }}: two storages would see the same zvols."
+    quiet: true
+  loop: >-
+    {{ pve_truenas_plugin_storages | map(attribute='dataset')
+       | product(pve_truenas_plugin_storages | map(attribute='dataset')) | list }}
+
+- name: Register or reconcile each storage entry
+  ansible.builtin.include_tasks: storage_entry.yml
+  loop: "{{ pve_truenas_plugin_storages }}"
+  loop_control:
+    loop_var: tnp_storage
+    label: "{{ tnp_storage.id }}"

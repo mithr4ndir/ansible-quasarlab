@@ -203,8 +203,10 @@ def test_guard_and_include(release: str, enabled: bool, passes: bool, includes: 
     assert evaluate(task(FREENAS_MAIN, INCLUDE)["when"], vars_) is includes
 
 
-def test_default_keeps_the_plugin_on_pve8() -> None:
-    assert FREENAS_DEFAULTS["pve_freenas_v2_plugin"] is True
+def test_default_no_longer_installs_the_old_plugin() -> None:
+    # Gate 8 of the TrueNAS plugin swap retired freenas-proxmox; true would
+    # make the hourly run reinstall what the retire play purged.
+    assert FREENAS_DEFAULTS["pve_freenas_v2_plugin"] is False
 
 
 def test_guard_runs_before_the_include_and_the_boot_gate_stays_unconditional() -> None:
@@ -255,3 +257,94 @@ def test_jellyfin_add_uses_groups_only_where_they_exist(groups: dict, flag: str)
     assert cmd.startswith("ha-manager add vm:115 --state started")
     assert cmd.endswith(flag)
     assert ("--group" in cmd) is (flag == "--group gpu-vms")
+
+
+# --- the Microsoft repo (pve8to9 FAIL on pve2, 2026-12-15) ----------------------
+#
+# pve2 had microsoft.list with the bullseye suite, which pve8to9 --full fails as
+# "mixed old and new package repository suites"; pve had the same line commented
+# out. Both nodes have PowerShell from it. The live files, read 2026-12-15:
+PVE2_MICROSOFT_LIST = ("deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] "
+                       "https://packages.microsoft.com/repos/microsoft-debian-bullseye-prod bullseye main\n")
+MICROSOFT_BLOCK = task(COMMON, "Configure the Microsoft repo")
+
+
+def microsoft_task(name: str) -> dict:
+    return task(MICROSOFT_BLOCK["block"], name)
+
+
+def test_microsoft_repo_on_bookworm_is_the_bookworm_suite_on_both_nodes() -> None:
+    content = microsoft_task("Write the Microsoft repo for this release")["ansible.builtin.copy"]["content"]
+    write = microsoft_task("Write the Microsoft repo for this release")
+    pve = render(content, {**variables("bookworm", processor=PVE_CPU), **write["vars"]})
+    pve2 = render(content, {**variables("bookworm", processor=PVE2_CPU), **write["vars"]})
+    assert pve == pve2 == ("deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] "
+                           "https://packages.microsoft.com/repos/microsoft-debian-bookworm-prod bookworm main\n")
+    assert deb_suites(pve.replace("[arch=amd64 signed-by=/usr/share/keyrings/microsoft.gpg] ", "")) == ["bookworm"]
+    assert pve != PVE2_MICROSOFT_LIST  # pve2 changes from bullseye
+    assert evaluate(MICROSOFT_BLOCK["when"], variables("bookworm"))
+    assert not evaluate(task(COMMON, "Remove the Microsoft repo on a release without a suite for it")["when"],
+                        variables("bookworm"))
+
+
+def test_microsoft_repo_is_removed_on_trixie_until_its_key_is_managed() -> None:
+    vars_ = variables("trixie")
+    assert render("{{ pve_apt_microsoft_suite }}", vars_) == ""
+    assert not evaluate(MICROSOFT_BLOCK["when"], vars_)
+    assert evaluate(task(COMMON, "Remove the Microsoft repo on a release without a suite for it")["when"], vars_)
+
+
+def test_microsoft_repo_never_renders_a_suite_other_than_the_release() -> None:
+    for release, suite in COMMON_DEFAULTS["pve_apt_microsoft_suites"].items():
+        assert suite == release
+
+
+def test_a_missing_microsoft_key_stops_the_play() -> None:
+    check = microsoft_task("Stop when the Microsoft signing key is missing")
+    vars_ = variables("bookworm", inventory_hostname="pve2")
+    assert not evaluate(check["ansible.builtin.assert"]["that"], {**vars_, "pve_apt_microsoft_key": {"stat": {"exists": False}}})
+    assert evaluate(check["ansible.builtin.assert"]["that"], {**vars_, "pve_apt_microsoft_key": {"stat": {"exists": True}}})
+    names = [t["name"] for t in MICROSOFT_BLOCK["block"]]
+    assert names.index("Stop when the Microsoft signing key is missing") < names.index(
+        "Write the Microsoft repo for this release")
+
+
+# --- libvirt: daemon side removed, client side kept --------------------------
+
+DEFAULTS = yaml.safe_load((PVE / "common" / "defaults" / "main.yml").read_text())
+
+# Installed on pve on 2026-12-16 (dpkg -l), the set the operator asked to remove.
+PVE_DAEMON_PACKAGES_SEEN = {
+    "libvirt-daemon", "libvirt-daemon-common", "libvirt-daemon-config-network",
+    "libvirt-daemon-config-nwfilter", "libvirt-daemon-driver-interface",
+    "libvirt-daemon-driver-lxc", "libvirt-daemon-driver-network",
+    "libvirt-daemon-driver-nodedev", "libvirt-daemon-driver-nwfilter",
+    "libvirt-daemon-driver-secret", "libvirt-daemon-driver-storage",
+    "libvirt-daemon-driver-storage-disk", "libvirt-daemon-driver-storage-iscsi",
+    "libvirt-daemon-driver-storage-logical", "libvirt-daemon-driver-storage-mpath",
+    "libvirt-daemon-driver-storage-scsi", "libvirt-daemon-driver-vbox",
+    "libvirt-daemon-driver-xen", "libvirt-daemon-lock", "libvirt-daemon-log",
+    "libvirt-daemon-plugin-lockd", "libvirt-daemon-system-systemd",
+}
+# What guestfs-tools, libguestfs0t64, virt-viewer and libsys-virt-perl need.
+CLIENT_SIDE = {"libvirt0", "libvirt-clients", "libvirt-common", "libvirt-l10n",
+               "python3-libvirt", "libvirt-glib-1.0-0", "libvirt-glib-1.0-data"}
+
+
+def test_libvirt_daemon_packages_are_removed_on_every_node() -> None:
+    t = task(COMMON, "Remove the unused libvirt daemon side")
+    args = t["ansible.builtin.apt"]
+    assert args["state"] == "absent"
+    assert args.get("autoremove") is False
+    assert args["name"] == "{{ pve_libvirt_daemon_packages }}"
+    assert "when" not in t  # both nodes; a no-op where nothing is installed
+
+
+def test_every_daemon_package_seen_on_pve_is_in_the_list() -> None:
+    assert PVE_DAEMON_PACKAGES_SEEN <= set(DEFAULTS["pve_libvirt_daemon_packages"])
+
+
+def test_the_client_side_is_never_removed() -> None:
+    listed = set(DEFAULTS["pve_libvirt_daemon_packages"])
+    assert not listed & CLIENT_SIDE
+    assert all(p.startswith("libvirt-daemon") for p in listed)

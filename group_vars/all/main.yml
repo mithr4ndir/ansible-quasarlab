@@ -19,7 +19,7 @@ nginx_lb_key:  "/etc/nginx/certs/tls.key"
 # Renovate tracks this line (its own customManager in .github/renovate.json5):
 # patches open a PR, a minor only on Dependency Dashboard approval, and never
 # more than one minor past the cluster. Keep the "<x.y.z>-<revision>" shape.
-kube_version: "1.35.12-1.1"
+kube_version: "1.37.4-1.1"
 
 # Alertmanager base URL, the single source for everything that posts to it or
 # probes it: the Wazuh integration (wazuh_alertmanager_url), PVE notifications
@@ -54,7 +54,7 @@ node_exporter_textfile_dir_mode: "1755"
 # 1.34 to 1.36, 3.33 covers 1.35 to 1.37 and accepts upgrades only from 3.31 or
 # 3.32. The sha256 is of the upstream manifests/calico.yaml at that tag.
 # renovate: datasource=github-releases depName=projectcalico/calico
-calico_version: "v3.32.4"
-calico_manifest_sha256: "9c85665dd77049c4dcb43f02a71d3b96e6fbf4b2e1a24fe7d9ff81ac491b076b"
+calico_version: "v3.33.1"
+calico_manifest_sha256: "3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495"
 
 kubeconfig_path: "/home/{{ ansible_user }}/.kube/config"

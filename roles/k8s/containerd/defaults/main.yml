@@ -1,0 +1,37 @@
+---
+# containerd and runc from the upstream release artifacts, not Ubuntu's
+# packages. Kubernetes 1.35 and 1.36 list containerd 2.3.0+ as supported
+# (containerd RELEASES.md); Ubuntu noble ships 2.2.1, whose upstream branch
+# went EOL on 2026-11-06. 2.3 is the LTS branch (supported to 2028-04-30).
+# The Docker apt repo tops out at 2.3.6, which misses the 2.3.7 CVE fixes.
+#
+# To move to a new patch: bump the version and its sha256 together, from the
+# release's own .sha256sum file (containerd) and runc.sha256sum (runc). runc
+# follows what the containerd release is tested with: script/setup/runc-version
+# at the containerd tag.
+k8s_containerd_version: "2.3.8"
+k8s_containerd_sha256: "71ff9e76ddf3091f3e8a19dac67a13ebdaa2c3c6d1202b582d30321208fe6597"
+k8s_containerd_release_base: https://github.com/containerd/containerd/releases/download
+k8s_containerd_url: "{{ k8s_containerd_release_base }}/v{{ k8s_containerd_version }}/containerd-{{ k8s_containerd_version }}-linux-amd64.tar.gz"
+
+k8s_containerd_runc_version: "1.5.3"
+k8s_containerd_runc_sha256: "50dcc0b257d724fe07f3852c2dda52340223f038227c7572644eec870741223e"
+k8s_containerd_runc_url: "https://github.com/opencontainers/runc/releases/download/v{{ k8s_containerd_runc_version }}/runc.amd64"
+
+# Every version lives in its own directory, and /usr/local/{bin,sbin} hold
+# symlinks into it, so a rollback is the old version number and one more run.
+# Not /opt/containerd: that is containerd's own opt plugin directory
+# ([plugins."io.containerd.internal.v1.opt"] path), already on every node.
+k8s_containerd_prefix: /opt/k8s-containerd
+k8s_containerd_runc_prefix: /opt/k8s-runc
+k8s_containerd_binaries:
+  - containerd
+  - containerd-shim-runc-v2
+  - ctr
+  - containerd-stress
+
+# Ubuntu's packages stay installed (docker.io depends on containerd) but held,
+# so no apt run replaces /usr/bin/containerd or restarts the service under us.
+k8s_containerd_held_packages:
+  - containerd
+  - runc

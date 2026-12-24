@@ -45,9 +45,11 @@ def walk(tasks: list[dict]):
 class PinnedVersionTests(unittest.TestCase):
     def test_kube_version_matches_the_cluster_exactly(self) -> None:
         kube_version = yaml.safe_load(GROUP_VARS.read_text())["kube_version"]
-        # The nodes run v1.35.12 (kubectl get nodes, 2026-12-14). kubectl
-        # supports one minor of skew; 1.33.11 against 1.35.12 was two.
-        self.assertEqual(kube_version, "1.35.12-1.1")
+        # 1.37.4 is merged with the 1.36.8 to 1.37.4 upgrade
+        # (docs/upgrades/k8s-1.37.md), not before: kube_pkg would otherwise
+        # put a 1.37 kubelet next to a 1.36 API server. kubectl supports one
+        # minor of skew; 1.33.11 against 1.35.12 was two.
+        self.assertEqual(kube_version, "1.37.4-1.1")
         self.assertRegex(kube_version, r"^\d+\.\d+\.\d+-\d+\.\d+$")
 
     def test_both_roles_take_the_apt_channel_from_kube_version(self) -> None:

@@ -1,7 +1,7 @@
 # {{ ansible_managed }}
-# Drop-in for pve-guests.service that blocks VM autostart until the
-# TrueNAS API is reachable. Closes the freenas-proxmox boot race
-# (see 2026-04-13 incident).
+# Drop-in for pve-guests.service that blocks VM autostart until TrueNAS can
+# serve VM disks (WebSocket API and iSCSI portal). Closes the boot race of the
+# 2026-04-13 incident.
 [Service]
 # Explicitly keep the start timeout unbounded, matching pve-guests.service's
 # upstream `TimeoutSec=infinity`. This drop-in must not introduce a finite
@@ -9,7 +9,8 @@
 # minutes (observed ~35s per VM in 2026-04-14 testing), and the script's
 # own TRUENAS_API_TIMEOUT already bounds the probe itself.
 TimeoutStartSec=infinity
-Environment=TRUENAS_API_URL={{ freenas_api_wait_url }}
+Environment=TRUENAS_WS_URL={{ freenas_api_wait_ws_url }}
+Environment=TRUENAS_ISCSI_PORTAL={{ freenas_api_wait_iscsi_portal }}
 Environment=TRUENAS_API_TIMEOUT={{ freenas_api_wait_timeout_secs }}
 Environment=TRUENAS_API_INTERVAL={{ freenas_api_wait_interval_secs }}
 ExecStartPre=/usr/local/sbin/wait-truenas-api.sh

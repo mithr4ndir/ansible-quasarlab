@@ -56,7 +56,7 @@ password: treat it as a secret. Take a fresh one at the start of the window
 
 | pfSense | NIC | MAC | Address | Notes |
 |---|---|---|---|---|
-| WAN | igb0 | 00:e0:97:1d:49:56 | DHCP, 23.121.22.36 (AT&T) | blockpriv and blockbogons on, DHCPv6 on |
+| WAN | igb0 | 00:e0:97:1d:49:56 | DHCP, 23.121.22.36 (AT&T) | blockpriv and blockbogons on, DHCPv6 on. DHCP server identifier 192.168.1.254 (the AT&T gateway, IP passthrough), so pfSense routes 192.168.1.254 to igb0 |
 | LAN | igb1 | 00:e0:97:1d:49:57 | 192.168.1.1/24 | IPv6 track6 from WAN, prefix id 0 |
 | OPT1 | igb2 | 00:e0:97:1d:49:58 | DHCP, 73.179.126.153 (Comcast) | blockpriv and blockbogons on |
 | OPT2 | igb3 | 00:e0:97:1d:49:59 | none | disabled, cable unplugged |
@@ -75,7 +75,7 @@ Dynamic DNS: no-ip free host `frijoles.ddns.net` on the group.
 | DNS | Unbound, all interfaces, recursion, DNSSEC off, 4 host overrides (chair, graphy, jelly, jellysee under herro.me), ACL for 192.168.3.0/24 | Unbound, same, ACLs for both VPN nets (role) |
 | DHCP | ISC on LAN, pool .50 to .220, 2 static leases (lab-sw01 .2, qdevice .16), 10 active dynamic leases, no DNS registration | Dnsmasq DHCP only, same pool, same two leases (role) |
 | WireGuard | tun_wg0 "WG-REMOTE" 192.168.3.1/24, port 51820, MTU 1500, one peer "Laptop" 192.168.3.2/32, keepalive 25, no PSK | Same keys and addresses, MTU 1420 (role) |
-| OpenVPN | ovpns1, UDP4 1194 on the gateway group, TLS plus local user auth, CA "Nebulis-CA", server cert "openvpn_real", user certs ladino and Damians Cert, tunnel 192.168.2.0/24, pushes 192.168.1.0/24, DNS 192.168.2.1, AES-256-GCM, inactive 3600 s | Same, certificates imported from config.xml, by hand in the GUI (bootstrap B8). The role does not manage it: the collection's openvpn_server module cannot import certificates. |
+| OpenVPN | ovpns1, UDP4 1194 on the gateway group, TLS plus local user auth, CA "Nebulis-CA", server cert "openvpn_real", user certs ladino and Damians Cert, tunnel 192.168.2.0/24, pushes 192.168.1.0/24, DNS 192.168.2.1, AES-256-GCM, inactive 3600 s | Same server, managed by the role since 2026-12-15 (`openvpn.yml`): CA certificate and server certificate from role files, server key and tls-crypt key from 1Password "OPNsense OpenVPN", certificates imported through the trust API. Users ladino and damian are pre-seeded with their pfSense hashes. Details and the forced differences: opnsense-parity.md. |
 | Remote syslog | UDP 192.168.1.232:5514, RFC 5424, everything | syslog-ng TCP 192.168.1.232:5514, RFC 5424 (role). The TCP listener already exists in vector-aggregator. |
 | SNMP | community configured, bsnmpd not running | not carried over |
 | node_exporter | none, pfSense had no Prometheus target | os-node_exporter on 192.168.1.1:9100 (role) plus a scrape job (k8s-argocd PR, merge after cut-over) |
@@ -126,7 +126,7 @@ allow all. OpenVPN: DNS (logged), several overlapping allows, then allow
 | D2 | DHCP server | Dnsmasq, same pool | Dnsmasq pings before offering, like ISC on pfSense. Kea does not by default, and the pool contains about 20 static cloud-init addresses, so with an empty lease table Kea could hand one out. Better still, later: move the pool to a range with no static hosts. |
 | D3 | UPnP / NAT-PMP | not installed | open port mapping for any LAN device. Install os-upnp only if a game or console needs it. |
 | D4 | Forward to 192.168.1.167 | dropped | dead host. |
-| D5 | labctl | not ported | it calls the pfSense API; it needs an OPNsense backend (Kea or Dnsmasq host API) before it can assign addresses again. |
+| D5 | pfSense API consumers | split | In this repo: the version reader has an OPNsense path behind `node_exporter_software_versions_router_api`, and the syslogd heal is removed when turned off (spare runbook, after a kept cut-over). labctl itself is not in any repository on command-center1 or GitHub (Windows workstation only): it calls the pfSense API and needs an OPNsense backend (Kea or Dnsmasq host API) or retirement. |
 | D6 | User damian | not created | create in the GUI if still needed; OpenVPN cert "Damians Cert" is imported either way. |
 | D7 | Redundant rules | dropped | LAN DNS-to-self, ssh, LAN to OpenVPN net and LAN to LAN 5045 are covered by the LAN allow; OpenVPN overlapping allows collapse to DNS plus allow-all from 192.168.2.0/24. |
 | D8 | WireGuard MTU | 1420 | the laptop already uses 1420. |
@@ -255,7 +255,7 @@ DNS and DHCP outage. LAN switching, storage and the Proxmox cluster stay up.
 | B5 | Interfaces, WAN: MAC address `00:e0:97:1d:49:56` (the pfSense igb0 MAC; it is igb0's own MAC on the same box, so this only matters if the NIC order differs), DHCP, IPv6 DHCPv6; block private and bogon networks. LAN: IPv6 track WAN, prefix id 0. | WAN gets 23.121.22.36 |
 | B6 | System, Trust: web cert with SAN core.home.arpa, 192.168.1.1. Export its CA to cmd-center1 `/var/lib/ansible-quasarlab/opnsense/web-ca.pem` | `openssl s_client -connect 192.168.1.1:443 -CAfile ...` verifies |
 | B7 | API key for an `ansible` user with only the privileges the role needs; store in "OPNsense API" (P2), then `scripts/op-secret-refresh.sh opnsense_api_key opnsense_api_secret` | |
-| B8 | OpenVPN: import Nebulis-CA (with key) and the certs openvpn_real, ladino, Damians Cert from the config.xml backup; recreate the server from the inventory above (UDP4 1194 on WAN, TLS key, tunnel 192.168.2.0/24, local networks 192.168.1.0/24 and 192.168.2.0/24, DNS 192.168.2.1, inactive 3600, AES-256-GCM, AES-128-GCM, CHACHA20-POLY1305) | phone connects |
+| B8 | OpenVPN: nothing by hand. The role creates it (needs 1Password "OPNsense OpenVPN"); users come from the image or, for a fresh install, are created in the GUI with their old passwords | phone connects |
 | B9 | Update the firmware to the latest 26.7.x (System, Firmware, Updates); the role refuses anything older than 26.7.11. Then `scripts/run-opnsense.sh --diff`, then once more | second run `changed=0` |
 | V | Verification table below, every line | |
 | W5 | Expire the silence from W1 | |
@@ -520,6 +520,11 @@ Still unproven on the real box:
 Each of these can be rehearsed on a two-disk OVMF VM first.
 
 ### Recommendation
+
+**Superseded on 2026-12-14** by the spare-FW4B plan with a helper on site:
+[opnsense-spare-cutover.md](opnsense-spare-cutover.md) (operator runbook)
+and [opnsense-helper-sheet.md](opnsense-helper-sheet.md) (the helper's
+page). The text below is kept for the record.
 
 On site is still the plan. The pre-seeded image changes what a remote
 cut-over needs. Install, interface assignment and first boot no longer need a
