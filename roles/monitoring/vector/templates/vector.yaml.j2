@@ -88,6 +88,11 @@ transforms:
       noise = noise || msg == "syslogin_perform_logout: logout() returned an error"
       noise = noise || match(msg, r'^ERROR:Failed to get interface "cali[0-9a-f]+" status: Command ')
       noise = noise || match(msg, r'level=error msg="ContainerStatus for \\"[0-9a-f]{64}\\" failed" error="rpc error: code = NotFound desc = ')
+{% if vector_authentik_container %}
+      # SECURITY: these lines hold one-time login and invite links, and everybody
+      # who can query Loki could use them. See authentik_events.
+      noise = noise || .CONTAINER_NAME == "{{ vector_authentik_container }}"
+{% endif %}
       !noise
 
 {% if 'proxmox' in group_names %}
@@ -158,6 +163,34 @@ transforms:
           kind: "{% raw %}{{ kind }}{% endraw %}"
 {% endif %}
 
+{% if vector_authentik_container %}
+  # Logins and failed logins, for the alerts in k8s-argocd (Loki, authentik).
+  # SECURITY: builds a new event from a few named fields. The user name of a
+  # failed login is left out: people type their password there by mistake.
+  authentik_events:
+    type: remap
+    inputs:
+      - journald
+    drop_on_abort: true
+    source: |
+      if .CONTAINER_NAME != "{{ vector_authentik_container }}" { abort }
+      ev = object(parse_json(string(.message) ?? "") ?? {}) ?? {}
+      if ev.logger != "authentik.events.models" { abort }
+      action = string(ev.action) ?? ""
+      if action != "login" && action != "login_failed" { abort }
+      read_at = timestamp(.timestamp) ?? now()
+      . = {}
+      .timestamp = read_at
+      .action = action
+      .client = string(ev.client_ip) ?? "unknown"
+      .country = string(ev.context.geo.country) ?? "unknown"
+      .network = string(ev.context.asn.as_org) ?? "unknown"
+      .job = "varlogs"
+      .host = "{{ inventory_hostname }}"
+      .log_type = "application"
+      .app = "authentik-events"
+
+{% endif %}
   remap:
     type: remap
     inputs:
@@ -349,6 +382,9 @@ sinks:
       enabled: false
     inputs:
       - remap
+{% if vector_authentik_container %}
+      - authentik_events
+{% endif %}
 {% if 'security' in group_names %}
       - wazuh_remap
 {% endif %}

@@ -45,6 +45,10 @@ vector_metrics_port: 9598
 vector_npm_log_dir: ""
 vector_crowdsec_metrics_endpoints: []
 
+# Set on the authentik host only (host_vars/authentik). Name of the container
+# whose login events go to Loki. Everything else it logs stays on the host.
+vector_authentik_container: ""
+
 # Datadog rotated the apt.vector.dev signing key on 2026-12-08. The file below
 # holds primary key FBC83025C7F26E39DBCCDCD9ED518768DAA61968, the fingerprint
 # Datadog's own installer pins (https://install.datadoghq.com/vector/setup.sh);
