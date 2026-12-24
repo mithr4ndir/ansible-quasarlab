@@ -55,7 +55,9 @@
     - {path: "{{ authentik_config_dir }}"}
     - {path: "{{ authentik_templates_dir }}"}
     - {path: "{{ authentik_blueprints_dir }}"}
-    - {path: "{{ authentik_postgres_data_dir }}"}
+    # What the postgres container (uid 70 in the alpine image) sets when it
+    # starts. Anything else makes the two undo each other.
+    - {path: "{{ authentik_postgres_data_dir }}", owner: "70", mode: "0700"}
     # The containers run as uid 1000, not root.
     - {path: "{{ authentik_data_dir }}", owner: "1000"}
     - {path: "{{ authentik_data_dir }}/media", owner: "1000"}
