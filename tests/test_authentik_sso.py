@@ -142,6 +142,16 @@ class Upgrades(unittest.TestCase):
         self.assertTrue(allowed("2026.11.1@sha256:aa", "2026.11.2@sha256:bb"))
 
 
+class DatabaseDirectory(unittest.TestCase):
+    def test_matches_what_the_postgres_container_sets(self):
+        """root and 0755 undid the container's own setting after every restart."""
+        loop = TASKS[index("Create Authentik directories")]["loop"]
+        (entry,) = [e for e in loop if "authentik_postgres_data_dir" in e["path"]]
+        self.assertEqual((entry["owner"], entry["mode"]), ("70", "0700"))
+        # 70 is right for the alpine image only, the Debian one uses 999.
+        self.assertIn("alpine", DEFAULTS["authentik_postgres_image"])
+
+
 class Enrolment(unittest.TestCase):
     """Who may add a second factor, and from where."""
 
