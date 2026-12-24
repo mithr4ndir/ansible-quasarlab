@@ -54,6 +54,7 @@ COPIED = [
     ".gitignore",
     "scripts/run-proxmox.sh",
     "scripts/run-security.sh",
+    "scripts/run-maintenance-window.sh",
     "scripts/resolve-inventory.sh",
     "scripts/vault-pass.sh",
     "scripts/lib/run-log.sh",
@@ -61,6 +62,7 @@ COPIED = [
     "scripts/lib/op-killswitch.sh",
     "scripts/lib/op-secret-cache.sh",
     "scripts/lib/proxmox-vault.sh",
+    "scripts/lib/maintenance-window.sh",
     "scripts/lib/ara-run-links.sh",
     "scripts/lib/ara-run-links.py",
 ]
@@ -260,6 +262,7 @@ class Sandbox(unittest.TestCase):
             "OP_KILLSWITCH_STATE_DIR": str(self.tmp / "state"),
             "OP_KILLSWITCH_METRIC_FILE": str(self.textfiles / "killswitch.prom"),
             "OP_SECRET_CACHE_DIR": str(self.cache),
+            "MAINTENANCE_STATE_DIR": str(self.tmp / "maintenance"),
         }
 
     def _script(self, name: str, body: str) -> None:
@@ -295,11 +298,11 @@ class Sandbox(unittest.TestCase):
         for slug in ("ansible_vault_password", "authentik_pg_password"):
             (self.cache / slug).write_text("cached")
 
-    def run_wrapper(self, name: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    def run_wrapper(self, name: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
         full_env = dict(self.env)
         full_env.update(env or {})
         return subprocess.run(
-            [str(self.bin / "bash"), str(self.repo / "scripts" / name)],
+            [str(self.bin / "bash"), str(self.repo / "scripts" / name), *args],
             env=full_env, capture_output=True, text=True, timeout=120, check=False,
         )
 
@@ -608,6 +611,56 @@ class SecurityWrapperTests(Sandbox):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.info_series("ansible_security.prom"), {})
         self.assert_core_metrics_intact("ansible_security.prom", SECURITY_PLAYBOOKS)
+
+
+class MaintenanceWrapperTests(Sandbox):
+    """run-maintenance-window.sh: the link carries the per-window playbook name.
+
+    AnsiblePlaybookFailed and the dashboards look the link up by the playbook
+    label of ansible_playbook_success, which is maintenance-window.yml:<window>.
+    """
+
+    PROM = "ansible_maintenance_pve2.prom"
+    NAME = "maintenance-window.yml:pve2"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.seed_secret_cache()
+
+    def assert_linked_to_this_run(self) -> None:
+        label = self.run_label("maintenance-pve2")
+        expected = self.ara.id_of("/playbooks/maintenance-window.yml", label)
+        self.assertEqual(self.info_series(self.PROM), {self.NAME: f"{self.ara.url}/playbooks/{expected}.html"})
+
+    def test_a_window_links_to_its_own_run(self) -> None:
+        self.ara.add("/somewhere/playbooks/maintenance-window.yml", ["run:maintenance-nginx1:other"])
+        proc = self.run_wrapper("run-maintenance-window.sh", "pve2")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_linked_to_this_run()
+        self.assertIn(f'ansible_playbook_success{{playbook="{self.NAME}",failed_hosts="none"}} 1', self.prom(self.PROM))
+
+    def test_a_failed_window_is_linked_too(self) -> None:
+        proc = self.run_wrapper("run-maintenance-window.sh", "pve2", env={"FAKE_PLAYBOOK_RC": "2"})
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assert_linked_to_this_run()
+        self.assertIn(f'ansible_playbook_success{{playbook="{self.NAME}",failed_hosts="pve"}} 0', self.prom(self.PROM))
+
+    def test_ara_down_keeps_every_other_metric(self) -> None:
+        proc = self.run_wrapper("run-maintenance-window.sh", "pve2",
+                                env={"ARA_BASE_URL": f"http://127.0.0.1:{free_port()}"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = self.prom(self.PROM)
+        self.assertNotIn("ansible_playbook_last_run_info", text)
+        self.assertIn(f'ansible_playbook_success{{playbook="{self.NAME}",failed_hosts="none"}} 1', text)
+        self.assertRegex(text, r'ansible_maintenance_window_timestamp_seconds\{window="pve2"\} \d{10}')
+
+    def test_a_window_that_never_started_ansible_has_no_link(self) -> None:
+        self._script("ansible-vault", "#!/bin/bash\nexit 1\n")
+        proc = self.run_wrapper("run-maintenance-window.sh", "pve2")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        text = self.prom(self.PROM)
+        self.assertNotIn("ansible_playbook_last_run_info", text)
+        self.assertIn(f'ansible_playbook_success{{playbook="{self.NAME}",failed_hosts="vault"}} 0', text)
 
 
 class SandboxGuardTests(Sandbox):
