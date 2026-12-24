@@ -115,6 +115,10 @@ the series is simply absent that run, every other metric is written as usual,
 and the alert carries no link rather than a generic one. The ARA address lives
 in one place, `ARA_BASE_URL` in `scripts/lib/ara-run-links.sh`.
 
+Maintenance windows are linked under the name the alert uses,
+`maintenance-window.yml:<window>`, although ARA knows them all as
+`maintenance-window.yml`.
+
 Failed runs are linked too, and they are the ones worth opening: the lookup
 runs after the playbook loop, which never exits early on a non-zero
 `ansible-playbook`. The one gap is a run that dies before its first play

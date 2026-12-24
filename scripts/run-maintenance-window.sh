@@ -32,7 +32,7 @@ mkdir -p "$TEXTFILE_DIR"
 source "${REPO_DIR}/scripts/lib/run-log.sh"
 prepare_run_log "$LOG_DIR" "$LOGFILE" || { echo "ERROR: cannot create ${LOGFILE}" >&2; exit 1; }
 
-# write_metrics SUCCESS FAILED_HOSTS DURATION
+# write_metrics SUCCESS FAILED_HOSTS DURATION [ARA_LINKS]
 write_metrics() {
     {
         echo '# HELP ansible_playbook_success Whether the last run of each playbook succeeded (1=success, 0=failure).'
@@ -44,6 +44,7 @@ write_metrics() {
         echo '# HELP ansible_maintenance_window_duration_seconds Duration of the last maintenance window run in seconds.'
         echo '# TYPE ansible_maintenance_window_duration_seconds gauge'
         echo "ansible_maintenance_window_duration_seconds{window=\"${WINDOW}\"} $3"
+        [[ -n "${4:-}" ]] && printf '%s\n' "$4"
     } > "${PROM_FILE}.tmp"
     mv "${PROM_FILE}.tmp" "$PROM_FILE"
     chmod 644 "$PROM_FILE"
@@ -122,7 +123,15 @@ if [[ $rc -ne 0 ]]; then
 fi
 rm -f "$tmpfile"
 
-write_metrics "$(( rc == 0 ? 1 : 0 ))" "$failed_hosts" "$(( $(date +%s) - start_time ))"
+duration=$(( $(date +%s) - start_time ))
+
+# ARA knows the playbook by its file name. The alert and the dashboards look the
+# link up by the playbook label of ansible_playbook_success, which also names
+# the window. Empty on any failure, and looked up before the metrics are written.
+ara_links=$(ara_run_link_metrics "$PLAYBOOK" 2>> "$LOGFILE")
+ara_links="${ara_links//playbook=\"${PLAYBOOK}\"/playbook=\"${METRIC_PLAYBOOK}\"}"
+
+write_metrics "$(( rc == 0 ? 1 : 0 ))" "$failed_hosts" "$duration" "$ara_links"
 
 # Keep the last 20 logs per window.
 ls -t "$LOG_DIR"/maintenance-"${WINDOW}"-*.log 2>/dev/null | tail -n +21 | xargs -r rm --
