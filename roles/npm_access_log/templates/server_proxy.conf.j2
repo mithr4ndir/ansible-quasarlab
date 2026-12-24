@@ -21,3 +21,11 @@ if ($ql_password_deny) {
 # address and escape blocks on failed logins. No proxy sits in front of NPM, so
 # an incoming value is never real.
 more_clear_input_headers X-Forwarded-For;
+
+# SECURITY: NPM's nginx.conf believes X-Real-IP from every private address and
+# from the CloudFront and Cloudflare ranges. Such a sender could claim a LAN
+# address and pass the rules above, or claim a new one after every failed login.
+# This list replaces that one, and nothing connects through a unix socket, so
+# $remote_addr is always the real peer. With a proxy or CDN in front of NPM, its
+# address has to be listed here.
+set_real_ip_from unix:;

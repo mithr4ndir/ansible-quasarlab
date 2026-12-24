@@ -86,6 +86,7 @@ def test_split_dns_overrides_match_pfsense():
         ("graphy", "herro.me", "192.168.1.150"),
         ("jelly", "herro.me", "192.168.1.150"),
         ("jellysee", "herro.me", "192.168.1.150"),
+        ("wazuh", "herro.me", "192.168.1.150"),
     }
 
 

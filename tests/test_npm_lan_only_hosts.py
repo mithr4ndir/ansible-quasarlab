@@ -132,4 +132,7 @@ def test_password_patterns():
 
 
 def test_client_cannot_name_its_own_address():
-    assert "more_clear_input_headers X-Forwarded-For;" in render("server_proxy.conf")
+    text = render("server_proxy.conf")
+    assert "more_clear_input_headers X-Forwarded-For;" in text
+    # nginx replaces the inherited list only if the server block has its own.
+    assert re.findall(r"^\s*set_real_ip_from (.*);$", text, re.M) == ["unix:"]
