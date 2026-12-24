@@ -86,6 +86,7 @@ AUTHENTIK_PG_PASSWORD               authentik_pg_password                  op://
 AUTHENTIK_SECRET_KEY                authentik_secret_key                   op://Infrastructure/Authentik/Secret Key
 AUTHENTIK_ADMIN_BOOTSTRAP_TOKEN     authentik_admin_bootstrap_token        op://Infrastructure/Authentik/Admin Bootstrap Token
 AUTHENTIK_ADMIN_EMAIL               authentik_admin_email                  op://Infrastructure/Authentik/Admin Email
+AUTHENTIK_GRAFANA_OIDC_SECRET       authentik_grafana_oidc_secret          op://Infrastructure/Grafana SSO client/password
 GRAFANA_PG_PASSWORD                 grafana_pg_password                    op://Infrastructure/PostgreSQL Grafana DB/password
 CLAUDE_BRIDGE_APP_PG_PASSWORD       claude_bridge_app_pg_password          op://Infrastructure/PostgreSQL Claude Bridge App/password
 CLAUDE_BRIDGE_MIGRATE_PG_PASSWORD   claude_bridge_migrate_pg_password      op://Infrastructure/PostgreSQL Claude Bridge Migrate/password

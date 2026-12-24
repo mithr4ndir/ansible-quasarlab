@@ -11,7 +11,7 @@
     # only catches undefined). For direct `ansible-playbook` runs
     # outside the wrapper, export AUTHENTIK_PG_PASSWORD,
     # AUTHENTIK_SECRET_KEY, AUTHENTIK_ADMIN_BOOTSTRAP_TOKEN,
-    # AUTHENTIK_ADMIN_EMAIL first.
+    # AUTHENTIK_ADMIN_EMAIL, AUTHENTIK_GRAFANA_OIDC_SECRET first.
     - name: Assert wrapper-cached Authentik env is populated
       delegate_to: localhost
       become: false
@@ -21,11 +21,13 @@
           - lookup('env', 'AUTHENTIK_SECRET_KEY')            | length > 0
           - lookup('env', 'AUTHENTIK_ADMIN_BOOTSTRAP_TOKEN') | length > 0
           - lookup('env', 'AUTHENTIK_ADMIN_EMAIL')           | length > 0
+          - lookup('env', 'AUTHENTIK_GRAFANA_OIDC_SECRET')   | length > 0
         fail_msg: >-
           One or more required env vars are empty or unset. Run via
           scripts/run-proxmox.sh (which calls load_cached_secrets) or
           export AUTHENTIK_PG_PASSWORD, AUTHENTIK_SECRET_KEY,
-          AUTHENTIK_ADMIN_BOOTSTRAP_TOKEN, AUTHENTIK_ADMIN_EMAIL first.
+          AUTHENTIK_ADMIN_BOOTSTRAP_TOKEN, AUTHENTIK_ADMIN_EMAIL,
+          AUTHENTIK_GRAFANA_OIDC_SECRET first.
         quiet: true
 
     - name: Resolve Authentik credentials from wrapper-cached env
@@ -36,6 +38,7 @@
         authentik_secret_key: "{{ lookup('env', 'AUTHENTIK_SECRET_KEY') }}"
         authentik_admin_token: "{{ lookup('env', 'AUTHENTIK_ADMIN_BOOTSTRAP_TOKEN') }}"
         authentik_admin_email: "{{ lookup('env', 'AUTHENTIK_ADMIN_EMAIL') }}"
+        authentik_grafana_oidc_secret: "{{ lookup('env', 'AUTHENTIK_GRAFANA_OIDC_SECRET') }}"
       no_log: true
   roles:
     - authentik

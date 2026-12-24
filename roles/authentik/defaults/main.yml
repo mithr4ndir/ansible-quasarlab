@@ -1,20 +1,29 @@
 ---
-authentik_version: "2025.10"
-authentik_image: "ghcr.io/goauthentik/server:{{ authentik_version }}"
+# The digest is part of the pin. authentik cannot be downgraded and must not skip
+# a release series, so tasks/main.yml refuses a series change unless
+# authentik_allow_series_change is set. Steps: docs/sso-breakglass.md.
+authentik_image: "ghcr.io/goauthentik/server:2026.11.1@sha256:14657b22a2a406c7f33bf4884c6bef5ae69ac328fd9e8df183adccd9b28f1c9d"
+authentik_allow_series_change: false
 
 authentik_config_dir: /opt/authentik
-authentik_media_dir: /opt/authentik/media
+authentik_data_dir: /opt/authentik/data
+authentik_blueprints_dir: /opt/authentik/blueprints
+authentik_backup_dir: /opt/authentik/backups
 authentik_templates_dir: /opt/authentik/custom-templates
 
 authentik_port_http: 9000
 authentik_port_https: 9443
 
+# SECURITY: only NPM may say which client it speaks for. The authentik default
+# trusts every private range, so any LAN host could forge its address and get
+# around the block on failed logins. 127.0.0.0/8 is the container itself.
+authentik_trusted_proxies:
+  - 127.0.0.0/8
+  - 192.168.1.150/32
+
 # PostgreSQL
 authentik_db_name: authentik
 authentik_db_user: authentik
-
-# Redis
-authentik_redis_image: "docker.io/library/redis:alpine"
 
 # PostgreSQL
 authentik_postgres_image: "docker.io/library/postgres:16-alpine"

@@ -1,0 +1,53 @@
+#!/bin/bash
+# Managed by Ansible (roles/authentik). Way back in when login is broken.
+# SECURITY: needs root on this host, which already controls authentik fully.
+# Each use is recorded in syslog. Links and passwords are never logged.
+set -euo pipefail
+
+worker="${AUTHENTIK_CONTAINER:-authentik-worker}"
+base_url="${AUTHENTIK_URL:-http://192.168.1.50:9000}"
+
+usage() {
+    cat >&2 <<USAGE
+Usage: authentik-breakglass link [user]        one-time login link, valid 10 minutes (default akadmin)
+       authentik-breakglass reset-2fa <user>   remove the user's second factors, next login enrols again
+       authentik-breakglass unblock            forget failed logins that block an address
+USAGE
+    exit 2
+}
+
+action="${1:-}"
+user="${2:-akadmin}"
+[[ "$user" =~ ^[A-Za-z0-9_.@-]{1,150}$ ]] || { echo "invalid username" >&2; exit 2; }
+
+run_python() {
+    # The username arrives through the environment, never inside the code.
+    docker exec -e "BG_USER=${user}" "$worker" ak shell -c "$1" 2>/dev/null | grep '^RESULT ' | cut -d' ' -f2-
+}
+
+case "$action" in
+    link)
+        path="$(docker exec "$worker" ak create_recovery_key 10 "$user" 2>/dev/null | grep -oE '/recovery/use-token/[^[:space:]]+')" \
+            || { echo "no link created, does ${user} exist?" >&2; exit 1; }
+        result="${base_url}${path}"
+        ;;
+    reset-2fa)
+        [[ $# -eq 2 ]] || usage
+        result="$(run_python '
+import os
+from authentik.core.models import User
+from authentik.stages.authenticator import devices_for_user
+u = User.objects.get(username=os.environ["BG_USER"])
+found = [d for d in devices_for_user(u, confirmed=None) if type(d).__name__ != "PasswordDevice"]
+for d in found: d.delete()
+print("RESULT removed", len(found), "second factor(s)")')" || { echo "failed, does ${user} exist?" >&2; exit 1; }
+        ;;
+    unblock)
+        result="$(run_python '
+from authentik.policies.reputation.models import Reputation
+print("RESULT cleared", Reputation.objects.all().delete()[0], "record(s)")')" || { echo "failed" >&2; exit 1; }
+        ;;
+    *) usage ;;
+esac
+logger -t authentik-breakglass "action=${action} user=${user} by=${SUDO_USER:-root}" || true
+echo "$result"

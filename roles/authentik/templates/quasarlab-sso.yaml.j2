@@ -1,0 +1,124 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+# Managed by Ansible (roles/authentik). Two factor login, and Grafana behind it.
+# Recovery steps when any of this breaks: docs/sso-breakglass.md
+version: 1
+metadata:
+  name: QuasarLab SSO
+entries:
+  # SECURITY: this edits the stage of the default login flow instead of adding a
+  # second flow. The default flow stays reachable by URL, so a separate flow
+  # would leave a password-only way in. "configure" makes an account without a
+  # second factor enrol one before the login completes.
+  - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+    identifiers:
+      name: default-authentication-mfa-validation
+    attrs:
+      not_configured_action: configure
+      device_classes: [static, totp, webauthn]
+      configuration_stages:
+        - !Find [authentik_stages_authenticator_webauthn.authenticatorwebauthnstage, [name, default-authenticator-webauthn-setup]]
+        - !Find [authentik_stages_authenticator_totp.authenticatortotpstage, [name, default-authenticator-totp-setup]]
+
+  # Slow down password guessing. By address only: counting per username would let
+  # anyone lock a known account out. A deny stage that runs when the policy
+  # matches, never a policy on the password stage, which would skip that stage.
+  - model: authentik_policies_reputation.reputationpolicy
+    id: bad-reputation
+    identifiers:
+      name: quasarlab-bad-ip-reputation
+    attrs:
+      check_ip: true
+      check_username: false
+      # authentik stops counting at -5 per address and account.
+      threshold: -5
+  - model: authentik_stages_deny.denystage
+    id: deny-bad-reputation
+    identifiers:
+      name: quasarlab-deny-bad-reputation
+    attrs:
+      deny_message: Too many failed logins from this address. Try again later.
+  - model: authentik_flows.flowstagebinding
+    id: deny-binding
+    identifiers:
+      target: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      stage: !KeyOf deny-bad-reputation
+      order: 5
+    attrs:
+      # Not on plan: the plan is cached, and would keep the first answer.
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf deny-binding
+      policy: !KeyOf bad-reputation
+      order: 0
+    attrs:
+      enabled: true
+      failure_result: false
+
+  - model: authentik_core.group
+    id: grafana-admins
+    identifiers:
+      name: grafana-admins
+    attrs:
+      is_superuser: false
+  - model: authentik_core.group
+    id: grafana-viewers
+    identifiers:
+      name: grafana-viewers
+    attrs:
+      is_superuser: false
+
+  # The daily account. akadmin stays a spare for emergencies. "created" means
+  # later changes made in the UI (password, devices, groups) are left alone.
+  - model: authentik_core.user
+    state: created
+    identifiers:
+      username: ladino
+    attrs:
+      name: ladino
+      email: !Env AUTHENTIK_BOOTSTRAP_EMAIL
+      type: internal
+      groups:
+        - !KeyOf grafana-admins
+
+  - model: authentik_providers_oauth2.oauth2provider
+    id: grafana-provider
+    identifiers:
+      name: grafana
+    attrs:
+      client_type: confidential
+      client_id: grafana
+      client_secret: !Env GRAFANA_OIDC_CLIENT_SECRET
+      grant_types: [authorization_code]
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      include_claims_in_id_token: true
+      redirect_uris:
+        - matching_mode: strict
+          url: https://graphy.herro.me/login/generic_oauth
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+  - model: authentik_core.application
+    id: grafana-app
+    identifiers:
+      slug: grafana
+    attrs:
+      name: Grafana
+      provider: !KeyOf grafana-provider
+      meta_launch_url: https://graphy.herro.me/login/generic_oauth
+      policy_engine_mode: any
+  # An application without bindings is open to every account.
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf grafana-app
+      group: !KeyOf grafana-admins
+      order: 0
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf grafana-app
+      group: !KeyOf grafana-viewers
+      order: 1
