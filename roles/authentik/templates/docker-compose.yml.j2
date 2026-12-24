@@ -25,6 +25,11 @@ services:
     image: {{ authentik_image }}
     container_name: authentik-server
     restart: unless-stopped
+    # To the journal, where Vector picks the login events out for the alerts.
+    # SECURITY: the rest holds one-time links. vector_authentik_container in
+    # host_vars/authentik keeps it out of Loki, so never remove only that one.
+    logging:
+      driver: journald
     shm_size: 512mb
     command: server
     environment:

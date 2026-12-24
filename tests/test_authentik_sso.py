@@ -54,6 +54,15 @@ def index(name: str) -> int:
     return [t["name"] for t in TASKS].index(name)
 
 
+class LoginEvents(unittest.TestCase):
+    def test_log_goes_to_the_journal_only_with_the_filter_in_place(self):
+        """Without the filter, one-time links would be readable for everybody in Loki."""
+        server = COMPOSE["services"]["server"]
+        self.assertEqual(server["logging"], {"driver": "journald"})
+        host_vars = yaml.safe_load((REPO / "host_vars/authentik/vars.yml").read_text())
+        self.assertEqual(host_vars.get("vector_authentik_container"), server["container_name"])
+
+
 class Blueprint(unittest.TestCase):
     def test_second_factor_is_forced_on_the_default_flow(self):
         (stage,) = [e for e in of("authenticatorvalidatestage")
