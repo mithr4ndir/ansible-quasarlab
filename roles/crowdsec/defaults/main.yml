@@ -19,13 +19,17 @@ crowdsec_compose_package: docker-compose-v2
 crowdsec_compose_project: config
 
 # Nginx Proxy Manager, the reverse proxy CrowdSec protects. Its compose file
-# was hand-written in 2025-02 and is managed here from now on. The digest is
-# the image that was running when it was taken over (2.12.3, built
-# 2025-02-06); Docker Hub has since re-pushed the 2.12.3 tag with a newer
-# build, which is why the digest is part of the pin.
+# was hand-written in 2025-02 and is managed here from now on. 2.17.1 fixes
+# CVE-2026-40519 (authenticated RCE) and CVE-2026-102335 (non-admins could set
+# advanced nginx config), both present in 2.12.3, which ran until 2026-12.
+# Upstream re-pushes tags (2.17.1 was rebuilt after release), so the digest is
+# part of the pin. Rolling back means restoring the copy in npm_backup_dir
+# as well as this line: a newer NPM migrates the SQLite database.
 # renovate: datasource=docker depName=jc21/nginx-proxy-manager
-npm_image: "jc21/nginx-proxy-manager:2.12.3@sha256:02c15b64d464491d09e6d04959f26689d31aec1e02236a1675c1b85d6942c103"
+npm_image: "jc21/nginx-proxy-manager:2.17.1@sha256:d2af7b6fd844a03d20a4db93d0ec78391d66a87d71682ea84865bbb2493ad7de"
 npm_dir: /opt/npm
+# Copies of NPM's database, keys and nginx config from before each image change.
+npm_backup_dir: /opt/npm-backups
 # The project name docker-compose v1 derived from npm_dir. Keeping it means
 # compose v2 adopts the running container and the npm_default network that
 # CrowdSec joins, instead of creating a second set.
