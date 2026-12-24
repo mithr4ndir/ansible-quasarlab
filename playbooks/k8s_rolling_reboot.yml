@@ -215,14 +215,14 @@
             seconds: "{{ k8s_rolling_reboot_settle_seconds }}"
 
       rescue:
-        # Only once their old pods were confirmed gone is it safe to bring the
+        # Only once their databases were confirmed closed is it safe to bring the
         # SQLite apps back: the node is cordoned, so they start elsewhere. If
         # the wait itself failed, a pod may still be terminating, so they stay
         # at 0 and the Argo CD window is left to expire on its own.
         - name: Bring the SQLite apps back after a failure
           ansible.builtin.command:
             argv: >-
-              {{ k8s_kubectl + ['scale', 'deployment', item.key, '--namespace', k8s_sqlite_apps_namespace,
+              {{ k8s_kubectl + ['scale', 'deployment', item.key, '--namespace', k8s_sqlite_apps[item.key],
                  '--replicas=' ~ item.value] }}
           delegate_to: localhost
           loop: "{{ k8s_sqlite_stopped | default({}) | dict2items | sort(attribute='key') }}"
@@ -270,12 +270,12 @@
               {% endif %}
               {% set stopped = k8s_sqlite_stopped | default({}) %}
               {% if stopped %}SQLite apps {{ stopped.keys() | sort | join(', ') }} were scaled to 0 for the drain.
-              {% if not k8s_sqlite_quiesced | default(false) | bool %}Their old pods were not confirmed gone, so they are LEFT AT 0.
-              Once no pod of theirs is left (kubectl -n {{ k8s_sqlite_apps_namespace }} get pods),
+              {% if not k8s_sqlite_quiesced | default(false) | bool %}Their databases were not confirmed closed, so they are LEFT AT 0.
+              Once no pod of theirs is left (kubectl get pods -A) and /proc/mounts on the node has none of their volumes,
               scale each back with kubectl scale, never rollout restart.
               The Argo CD deny window on project {{ k8s_sqlite_apps_argocd_project }} expires by itself within {{ k8s_sqlite_apps_pause_minutes }} minutes.
               {% elif k8s_sqlite_rescue_window.rc | default(1) == 0 %}They were scaled back and the Argo CD window was removed.
               {% else %}Scaling them back or removing the Argo CD deny window on project {{ k8s_sqlite_apps_argocd_project }} failed:
-              check them with kubectl -n {{ k8s_sqlite_apps_namespace }} get deploy.
+              check them with kubectl get deploy -A.
               The window expires by itself within {{ k8s_sqlite_apps_pause_minutes }} minutes.
               {% endif %}{% endif %}

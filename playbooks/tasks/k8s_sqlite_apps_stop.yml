@@ -4,8 +4,9 @@
 # group_vars/k8s.yml, with the reason (issue #293).
 #
 # Sets k8s_sqlite_stopped: the Deployments scaled to 0, with the replicas each
-# had, and k8s_sqlite_quiesced once their pods are confirmed gone. The rescue
-# in k8s_rolling_reboot.yml reads both to decide what is safe to undo.
+# had, and k8s_sqlite_quiesced once their pods are gone and their volumes
+# unmounted. The rescue in k8s_rolling_reboot.yml reads both to decide what is
+# safe to undo.
 #
 # kubectl, not kubernetes.core: every other cluster step in this playbook is
 # kubectl with the admin kubeconfig through the VIP, and the json patch below
@@ -15,7 +16,7 @@
 - name: Find the SQLite app pods on this node
   ansible.builtin.command:
     argv: >-
-      {{ k8s_kubectl + ['get', 'pods', '--namespace', k8s_sqlite_apps_namespace,
+      {{ k8s_kubectl + ['get', 'pods', '--all-namespaces',
          '--field-selector', 'spec.nodeName=' ~ inventory_hostname, '--output', 'json'] }}
   delegate_to: localhost
   register: k8s_sqlite_pods
@@ -31,8 +32,7 @@
 - name: Read the replicas of those Deployments
   ansible.builtin.command:
     argv: >-
-      {{ k8s_kubectl + ['get', 'deployment', '--namespace', k8s_sqlite_apps_namespace]
-         + k8s_sqlite_on_node + ['--output', 'json'] }}
+      {{ k8s_kubectl + ['get', 'deployment', '--all-namespaces', '--output', 'json'] }}
   delegate_to: localhost
   register: k8s_sqlite_deployments
   changed_when: false
@@ -46,14 +46,29 @@
     k8s_sqlite_stopped: >-
       {%- set stopped = {} -%}
       {%- if k8s_sqlite_on_node | length > 0 -%}
-      {%- set listing = k8s_sqlite_deployments.stdout | from_json -%}
-      {%- for item in listing.get('items', [listing]) -%}
-      {%- if (item.spec.replicas | default(1) | int) > 0 -%}
+      {%- for item in (k8s_sqlite_deployments.stdout | from_json)['items'] -%}
+      {%- if item.metadata.name in k8s_sqlite_on_node
+             and item.metadata.namespace == k8s_sqlite_apps[item.metadata.name]
+             and (item.spec.replicas | default(1) | int) > 0 -%}
       {%- set _ = stopped.update({item.metadata.name: item.spec.replicas | default(1) | int}) -%}
       {%- endif -%}
       {%- endfor -%}
       {%- endif -%}
       {{ stopped }}
+    # UIDs of their pods on this node: the kubelet mounts each pod's volumes
+    # under /var/lib/kubelet/pods/<uid>.
+    k8s_sqlite_pod_uids: >-
+      {%- set uids = [] -%}
+      {%- for pod in (k8s_sqlite_pods.stdout | from_json)['items'] -%}
+      {%- set hash = pod.metadata.labels['pod-template-hash'] | default('') -%}
+      {%- for ref in pod.metadata.ownerReferences | default([]) -%}
+      {%- if ref.kind == 'ReplicaSet' and hash and ref.name.endswith('-' ~ hash)
+             and k8s_sqlite_apps.get(ref.name[:-(hash | length + 1)]) == pod.metadata.namespace -%}
+      {%- set _ = uids.append(pod.metadata.uid) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ uids }}
     k8s_sqlite_quiesced: false
 
 - name: Say which SQLite apps are stopped for the drain
@@ -124,9 +139,9 @@
     - name: Scale the SQLite apps to 0
       ansible.builtin.command:
         argv: >-
-          {{ k8s_kubectl + ['scale', 'deployment', '--namespace', k8s_sqlite_apps_namespace, '--replicas=0']
-             + (k8s_sqlite_stopped.keys() | sort | list) }}
+          {{ k8s_kubectl + ['scale', 'deployment', item, '--namespace', k8s_sqlite_apps[item], '--replicas=0'] }}
       delegate_to: localhost
+      loop: "{{ k8s_sqlite_stopped.keys() | sort }}"
       changed_when: true
 
     # Every pod of these apps, on any node, terminating ones included: a
@@ -135,7 +150,7 @@
     # pods differently cannot make this pass early.
     - name: Wait until their pods are gone
       ansible.builtin.command:
-        argv: "{{ k8s_kubectl + ['get', 'pods', '--namespace', k8s_sqlite_apps_namespace, '--output', 'json'] }}"
+        argv: "{{ k8s_kubectl + ['get', 'pods', '--all-namespaces', '--output', 'json'] }}"
       delegate_to: localhost
       register: k8s_sqlite_left
       vars:
@@ -152,15 +167,29 @@
     - name: Check that nothing scaled them back up
       ansible.builtin.command:
         argv: >-
-          {{ k8s_kubectl + ['get', 'deployment', '--namespace', k8s_sqlite_apps_namespace]
-             + (k8s_sqlite_stopped.keys() | sort | list)
-             + ['--output', 'jsonpath={range .items[*]}{.metadata.name}={.spec.replicas}{"\n"}{end}'] }}
+          {{ k8s_kubectl + ['get', 'deployment', item, '--namespace', k8s_sqlite_apps[item],
+             '--output', 'jsonpath={.spec.replicas}'] }}
       delegate_to: localhost
+      loop: "{{ k8s_sqlite_stopped.keys() | sort }}"
       register: k8s_sqlite_replicas
-      failed_when: >-
-        k8s_sqlite_replicas.rc != 0
-        or (k8s_sqlite_replicas.stdout_lines | sort)
-           != (k8s_sqlite_stopped.keys() | sort | map('regex_replace', '$', '=0') | list)
+      failed_when: k8s_sqlite_replicas.rc != 0 or k8s_sqlite_replicas.stdout != '0'
+      changed_when: false
+
+    # The databases are closed once the volumes of the old pods are unmounted:
+    # Linux refuses to unmount while a file is open, and the unmount writes out
+    # what is still cached. Runs on the node itself. The NAS's own list
+    # (/proc/fs/nfsd/clients/*/states) cannot answer this: it keeps a
+    # delegation for a file after a clean close. Any kubelet mount at all has
+    # to be listed, or the paths changed and this would pass without looking.
+    - name: Wait until the node has unmounted their volumes
+      ansible.builtin.command: cat /proc/mounts
+      register: k8s_sqlite_mounts
+      until: >-
+        k8s_sqlite_mounts.rc == 0
+        and '/var/lib/kubelet/pods/' in k8s_sqlite_mounts.stdout
+        and k8s_sqlite_pod_uids | select('in', k8s_sqlite_mounts.stdout) | length == 0
+      retries: "{{ (k8s_sqlite_apps_timeout_seconds | int / 5) | round(0, 'ceil') | int }}"
+      delay: 5
       changed_when: false
 
     - name: Mark the SQLite apps as stopped

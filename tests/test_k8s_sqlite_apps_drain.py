@@ -37,7 +37,10 @@ STOP = yaml.safe_load((REPO / "playbooks/tasks/k8s_sqlite_apps_stop.yml").read_t
 STOP_BLOCK = next(t for t in STOP if "block" in t)
 START = yaml.safe_load((REPO / "playbooks/tasks/k8s_sqlite_apps_start.yml").read_text())
 GROUP = yaml.safe_load((REPO / "group_vars/k8s.yml").read_text())
-PODS = (REPO / "tests/fixtures/k8s-media-pods-20261213.json").read_text()
+PODS_LISTING = json.loads((REPO / "tests/fixtures/k8s-media-pods-20261213.json").read_text())
+for _pod in PODS_LISTING["items"]:  # taken with -n media, which the cut dropped
+    _pod["metadata"]["namespace"] = "media"
+PODS = json.dumps(PODS_LISTING)
 
 SONARR_PING = '{\n  "status": "OK"\n}'
 BAZARR_PING_OK = '{"status": "OK"}'
@@ -76,7 +79,7 @@ def passes(conditions, task_: dict | None = None, **extra) -> bool:
     return conditional.evaluate_conditional(Templar(loader=DataLoader(), variables=values), values)
 
 
-def pods(*names_nodes: tuple[str, str]) -> str:
+def pods(*names_nodes: tuple[str, str], namespace: str = "media") -> str:
     """A pods listing, each pod owned by <deployment>-<hash>."""
     items = []
     for deployment, node in names_nodes:
@@ -84,6 +87,8 @@ def pods(*names_nodes: tuple[str, str]) -> str:
             {
                 "metadata": {
                     "name": f"{deployment}-5cfd9fb6f-abcde",
+                    "namespace": namespace,
+                    "uid": f"uid-{deployment}-{node}",
                     "labels": {"pod-template-hash": "5cfd9fb6f"},
                     "ownerReferences": [{"kind": "ReplicaSet", "name": f"{deployment}-5cfd9fb6f"}],
                 },
@@ -115,8 +120,8 @@ def on_node(listing: str, node: str = "k8cluster3") -> list:
 
 
 def test_the_sqlite_apps_are_a_variable_with_the_issue_list():
-    assert GROUP["k8s_sqlite_apps"] == ["sonarr", "radarr", "prowlarr", "bazarr", "jellyseerr", "qbittorrent"]
-    assert GROUP["k8s_sqlite_apps_namespace"] == "media"
+    media = ["sonarr", "radarr", "prowlarr", "bazarr", "jellyseerr", "qbittorrent"]
+    assert GROUP["k8s_sqlite_apps"] == {**dict.fromkeys(media, "media"), "goatcounter": "dashboard"}
     assert set(GROUP["k8s_sqlite_apps_health"]) == {"sonarr", "radarr", "prowlarr", "bazarr"}
     for name in GROUP["k8s_sqlite_apps"]:
         assert name not in (REPO / "playbooks/tasks/k8s_sqlite_apps_stop.yml").read_text()
@@ -144,23 +149,34 @@ def test_owner_without_the_hash_suffix_is_not_guessed():
             "items": [
                 {
                     "metadata": {
+                        "namespace": "media",
                         "labels": {"pod-template-hash": "aaaa"},
                         "ownerReferences": [{"kind": "ReplicaSet", "name": "sonarr-bbbb"}],
                     },
                     "spec": {"nodeName": "k8cluster3"},
                 },
-                {"metadata": {"ownerReferences": [{"kind": "StatefulSet", "name": "sonarr"}]}, "spec": {"nodeName": "k8cluster3"}},
+                {"metadata": {"namespace": "media", "ownerReferences": [{"kind": "StatefulSet", "name": "sonarr"}]}, "spec": {"nodeName": "k8cluster3"}},
             ]
         }
     )
     assert on_node(listing) == []
 
 
+def test_goatcounter_is_found_in_its_own_namespace_only():
+    assert on_node(pods(("goatcounter", "k8cluster3"), namespace="dashboard")) == ["goatcounter"]
+    assert on_node(pods(("goatcounter", "k8cluster3"), namespace="media")) == []
+    assert on_node(pods(("sonarr", "k8cluster3"), namespace="dashboard")) == []
+
+
+def deployments(*rows: tuple[str, str, int]) -> str:
+    return json.dumps(
+        {"items": [{"metadata": {"name": n, "namespace": ns}, "spec": {"replicas": r}} for n, ns, r in rows]}
+    )
+
+
 def test_deployment_already_at_zero_is_left_alone():
     item = task("Record what will be stopped")
-    listing = json.dumps(
-        {"items": [{"metadata": {"name": "sonarr"}, "spec": {"replicas": 1}}, {"metadata": {"name": "radarr"}, "spec": {"replicas": 0}}]}
-    )
+    listing = deployments(("sonarr", "media", 1), ("radarr", "media", 0))
     stopped = render(
         item["ansible.builtin.set_fact"]["k8s_sqlite_stopped"],
         item,
@@ -170,14 +186,16 @@ def test_deployment_already_at_zero_is_left_alone():
     assert stopped == {"sonarr": 1}
 
 
-def test_single_deployment_listing_is_not_a_list():
-    # `kubectl get deployment sonarr -o json` for one name returns the object.
+def test_only_the_listed_apps_in_their_namespace_are_recorded():
+    # The listing covers every namespace.
     item = task("Record what will be stopped")
     stopped = render(
         item["ansible.builtin.set_fact"]["k8s_sqlite_stopped"],
         item,
         k8s_sqlite_on_node=["sonarr"],
-        k8s_sqlite_deployments={"stdout": json.dumps({"metadata": {"name": "sonarr"}, "spec": {"replicas": 1}})},
+        k8s_sqlite_deployments={
+            "stdout": deployments(("sonarr", "other", 3), ("sonarr", "media", 1), ("homepage", "dashboard", 1))
+        },
     )
     assert stopped == {"sonarr": 1}
 
@@ -281,8 +299,12 @@ def test_remove_patch_drops_only_ours():
 
 def test_scale_to_zero_names_exactly_the_stopped_apps():
     item = task("Scale the SQLite apps to 0")
-    argv = render(item["ansible.builtin.command"]["argv"], item, k8s_sqlite_stopped={"sonarr": 1, "bazarr": 1})
-    assert argv[2:] == ["scale", "deployment", "--namespace", "media", "--replicas=0", "bazarr", "sonarr"]
+    loop = render(item["loop"], item, k8s_sqlite_stopped={"sonarr": 1, "goatcounter": 1})
+    argvs = [render(item["ansible.builtin.command"]["argv"], item, item=i) for i in loop]
+    assert [a[2:] for a in argvs] == [
+        ["scale", "deployment", "goatcounter", "--namespace", "dashboard", "--replicas=0"],
+        ["scale", "deployment", "sonarr", "--namespace", "media", "--replicas=0"],
+    ]
 
 
 def wait_done(listing: str, stopped: dict, rc: int = 0) -> bool:
@@ -316,14 +338,52 @@ def test_wait_is_bounded_by_the_timeout():
 
 
 @pytest.mark.parametrize(
-    "stdout, ok",
-    [("bazarr=0\nsonarr=0", True), ("sonarr=0\nbazarr=0", True), ("bazarr=0\nsonarr=1", False), ("bazarr=0", False)],
+    "rc, stdout, ok",
+    [(0, "0", True), (0, "1", False), (0, "", False), (1, "", False)],
 )
-def test_self_heal_check_fails_if_argo_scaled_one_back(stdout, ok):
+def test_self_heal_check_fails_if_argo_scaled_one_back(rc, stdout, ok):
     item = task("Check that nothing scaled them back up")
-    result = {"rc": 0, "stdout": stdout, "stdout_lines": stdout.splitlines()}
-    failed = passes(item["failed_when"], item, k8s_sqlite_replicas=result, k8s_sqlite_stopped={"sonarr": 1, "bazarr": 1})
-    assert failed is not ok
+    assert render(item["loop"], item, k8s_sqlite_stopped={"sonarr": 1, "bazarr": 1}) == ["bazarr", "sonarr"]
+    assert passes(item["failed_when"], item, k8s_sqlite_replicas={"rc": rc, "stdout": stdout}) is not ok
+
+
+def pod_uids(listing: str) -> list:
+    item = task("Record what will be stopped")
+    return render(item["ansible.builtin.set_fact"]["k8s_sqlite_pod_uids"], item, k8s_sqlite_pods={"stdout": listing})
+
+
+def mount(uid: str, volume: str = "kubernetes.io~nfs/pvc-1") -> str:
+    return f"192.168.1.15:/mnt/flash/k8s/x /var/lib/kubelet/pods/{uid}/volumes/{volume} nfs4 rw 0 0\n"
+
+
+def test_uids_are_those_of_the_sqlite_pods_only():
+    listing = json.loads(pods(("sonarr", "n1"), ("nzbget", "n1")))
+    listing["items"] += json.loads(pods(("goatcounter", "n1"), namespace="dashboard"))["items"]
+    assert pod_uids(json.dumps(listing)) == ["uid-sonarr-n1", "uid-goatcounter-n1"]
+
+
+@pytest.mark.parametrize(
+    "rc, stdout, ok",
+    [
+        (0, mount("uid-nzbget-n1"), True),
+        # A volume of a stopped app is still mounted: its database may be open.
+        (0, mount("uid-nzbget-n1") + mount("uid-sonarr-n1"), False),
+        # No kubelet mount at all: the paths changed, so nothing was checked.
+        (0, "/dev/sda1 / ext4 rw 0 0\n", False),
+        (0, "", False),
+        (1, mount("uid-nzbget-n1"), False),
+    ],
+)
+def test_unmount_gate(rc, stdout, ok):
+    item = task("Wait until the node has unmounted their volumes")
+    assert passes(item["until"], item, k8s_sqlite_mounts={"rc": rc, "stdout": stdout}, k8s_sqlite_pod_uids=["uid-sonarr-n1"]) is ok
+
+
+def test_unmount_gate_reads_the_node_itself_before_the_apps_count_as_stopped():
+    item = task("Wait until the node has unmounted their volumes")
+    assert "delegate_to" not in item
+    names = [t["name"] for t in STOP_BLOCK["block"]]
+    assert names.index("Wait until their pods are gone") < names.index(item["name"]) < names.index("Mark the SQLite apps as stopped")
 
 
 # --- bring them back ---------------------------------------------------------
@@ -495,7 +555,7 @@ def test_rescue_message_when_undo_failed():
     text = rescue_message(
         k8s_sqlite_stopped={"sonarr": 1}, k8s_sqlite_quiesced=True, k8s_sqlite_rescue_window={"skipped": True}
     )
-    assert "failed" in text and "kubectl -n media get deploy" in text
+    assert "failed" in text and "kubectl get deploy -A" in text
 
 
 def test_rescue_message_without_sqlite_apps_is_unchanged():

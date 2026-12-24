@@ -599,19 +599,21 @@ are blacklisted from unattended upgrades, so install the kernel first.
 Avoid the 10:00 UTC backup window.
 
 The SQLite apps on NFS (`k8s_sqlite_apps` in `group_vars/k8s.yml`: sonarr,
-radarr, prowlarr, bazarr, jellyseerr, qbittorrent) are never evicted. A drain
+radarr, prowlarr, bazarr, jellyseerr, qbittorrent, goatcounter) are never evicted. A drain
 evicts a pod and its ReplicaSet starts the replacement while the old pod is
 still terminating, so both write one SQLite file; on 2026-12-13 that gave
 Sonarr SQLITE_PROTOCOL and a "malformed" read (issue #293). After the cordon,
 each of those with a pod on the node is scaled to 0 and the run waits until
-no pod of theirs is left anywhere. Then the node is drained, and they are
+no pod of theirs is left anywhere and the node has unmounted their volumes, which
+Linux refuses while a database file is open. Then the node is drained, and they are
 scaled back (they start on another node, the node being cordoned) and their
 health endpoints must answer OK, before the reboot. While they are at 0 a
 deny sync window on the Argo CD project `default` pauses automated sync for
 the `dev` app, because git says `replicas: 1` and self-heal would undo the
 scale within seconds. The window lasts at most 60 minutes even if the run is
 killed, and the run removes it as soon as the apps are healthy. To bring one
-back by hand use `kubectl scale`, never `kubectl rollout restart`.
+back by hand use `kubectl scale`, never `kubectl rollout restart`. For a NAS reboot
+or a manual drain, follow `docs/runbooks/sqlite-app-shutdown.md` in k8s-argocd.
 
 If the run stops, no further node is touched and the message says whether the
 node is still cordoned. Any cordoned node fails the next run's first gate, so
