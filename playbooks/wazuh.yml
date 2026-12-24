@@ -45,3 +45,15 @@
   roles:
     - role: wazuh_agent
       when: "'security' not in group_names and 'nas' not in group_names"
+
+# Last and on its own: a failure here must not cost the manager its pending
+# restarts or the agents their play.
+- name: Set up the Wazuh login through authentik
+  hosts: security
+  become: true
+  tasks:
+    - name: Configure the login
+      ansible.builtin.include_role:
+        name: wazuh_manager
+        tasks_from: sso.yml
+      when: wazuh_sso_enabled | default(true)

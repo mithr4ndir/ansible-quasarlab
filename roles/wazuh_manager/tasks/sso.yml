@@ -1,0 +1,125 @@
+---
+# Log in to the dashboard through authentik (SAML), next to the local accounts.
+# authentik decides who may in: roles/authentik/templates/quasarlab-sso.yaml.j2.
+# Its own play at the end of playbooks/wazuh.yml: a failure here must not cost the
+# manager its pending restarts or the agents their play.
+
+- name: Install the login tools
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: '0750'
+  loop:
+    - wazuh-apply-login-config
+    - wazuh-sso-api-role
+
+# The indexer never reads this directory. The script below copies from it.
+- name: Create the staging directory
+  ansible.builtin.file:
+    path: "{{ wazuh_sso_staging_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# Signs the session tokens. It never leaves this host, a lost one costs a login.
+- name: Create the key that signs dashboard sessions
+  ansible.builtin.shell:
+    cmd: umask 077 && openssl rand -hex 32 > {{ wazuh_sso_key_file | quote }}.new && mv {{ wazuh_sso_key_file | quote }}.new {{ wazuh_sso_key_file | quote }}
+    creates: "{{ wazuh_sso_key_file }}"
+
+- name: Read the key that signs dashboard sessions
+  ansible.builtin.slurp:
+    src: "{{ wazuh_sso_key_file }}"
+  register: wazuh_sso_key
+  no_log: true
+
+- name: Fetch the authentik metadata
+  ansible.builtin.uri:
+    url: "{{ wazuh_sso_metadata_url }}"
+    return_content: true
+    timeout: 15
+  register: wazuh_sso_metadata
+  changed_when: false
+  failed_when: false
+
+# Only a complete answer replaces the stored one, so an authentik that is down
+# or broken changes nothing here.
+- name: Store the authentik metadata
+  ansible.builtin.copy:
+    content: "{{ wazuh_sso_metadata.content }}"
+    dest: "{{ wazuh_sso_staging_dir }}/authentik-metadata.xml"
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - wazuh_sso_metadata.status | default(0) == 200
+    - "'IDPSSODescriptor' in wazuh_sso_metadata.content"
+    - "'X509Certificate' in wazuh_sso_metadata.content"
+    - ('entityID="' ~ wazuh_sso_idp_entity_id ~ '"') in wazuh_sso_metadata.content
+
+- name: Look for stored authentik metadata
+  ansible.builtin.stat:
+    path: "{{ wazuh_sso_staging_dir }}/authentik-metadata.xml"
+  register: wazuh_sso_stored
+
+- name: Stop when authentik never delivered metadata
+  ansible.builtin.assert:
+    that: wazuh_sso_stored.stat.exists
+    fail_msg: >-
+      No usable metadata from {{ wazuh_sso_metadata_url }}. Run
+      playbooks/authentik.yml first. The local Wazuh login is not affected.
+    quiet: true
+
+- name: Write the login settings of the indexer
+  ansible.builtin.template:
+    src: indexer-security-config.yml.j2
+    dest: "{{ wazuh_sso_staging_dir }}/config.yml"
+    owner: root
+    group: root
+    mode: '0600'
+  vars:
+    wazuh_sso_exchange_key: "{{ wazuh_sso_key.content | b64decode | trim }}"
+  no_log: true
+
+# Checks the local admin login before and after, and undoes the change if needed.
+- name: Load the login settings into the indexer
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/wazuh-apply-login-config]
+    stdin: "{{ wazuh_admin_password }}"
+  register: wazuh_sso_applied
+  changed_when: "'unchanged' not in wazuh_sso_applied.stdout"
+  failed_when: false
+  no_log: true
+
+- name: Report login settings that did not work
+  ansible.builtin.assert:
+    that: wazuh_sso_applied is skipped or wazuh_sso_applied.rc | default(1) == 0
+    fail_msg: "{{ wazuh_sso_applied.stderr | default('no output') }}"
+    quiet: true
+
+# The account the dashboard itself uses. It is an API administrator.
+- name: Read the API account of the dashboard
+  ansible.builtin.slurp:
+    src: /usr/share/wazuh-dashboard/data/wazuh/config/wazuh.yml
+  register: wazuh_dashboard_app
+  no_log: true
+
+- name: Give authentik logins the administrator role in the Wazuh API
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/wazuh-sso-api-role]
+    stdin: "{{ {'user': api.username, 'password': api.password} | to_json }}"
+  vars:
+    api: "{{ (wazuh_dashboard_app.content | b64decode | from_yaml).hosts[0].default }}"
+  register: wazuh_sso_api
+  changed_when: "'unchanged' not in wazuh_sso_api.stdout"
+  failed_when: false
+  no_log: true
+
+- name: Report an administrator role that could not be given
+  ansible.builtin.assert:
+    that: wazuh_sso_api is skipped or wazuh_sso_api.rc | default(1) == 0
+    fail_msg: "{{ wazuh_sso_api.stderr | default('no output') }}"
+    quiet: true

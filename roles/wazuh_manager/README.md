@@ -30,6 +30,10 @@ are only in the dashboard. Measure the volume before lowering the level.
 - **Agent registration**: 192.168.1.171:1515
 - **Agent communication**: 192.168.1.171:1514
 
+## Login through authentik
+`tasks/sso.yml` adds a SAML login next to the local accounts. See
+`docs/sso-breakglass.md` for who gets in and how to get back in without it.
+
 ## Credentials
 All credentials are stored in the `Wazuh SIEM` item in the 1Password `Infrastructure` vault.
 

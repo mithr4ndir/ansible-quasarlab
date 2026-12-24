@@ -213,6 +213,83 @@ entries:
       group: !KeyOf grafana-viewers
       order: 1
 
+  # Wazuh, LAN and VPN only. Members are full Wazuh administrators. Membership is
+  # given by hand, invites never do.
+  - model: authentik_core.group
+    id: wazuh-admins
+    identifiers:
+      name: wazuh-admins
+    attrs:
+      is_superuser: false
+  # Wazuh cannot check for itself how somebody logged in, as Grafana does with
+  # amr, so authentik refuses here. That also stops breakglass links.
+  - model: authentik_policies_expression.expressionpolicy
+    id: used-second-factor
+    identifiers:
+      name: quasarlab-used-second-factor
+    attrs:
+      expression: |
+        from authentik.events.signals import get_login_event
+        event = get_login_event(request.http_request)
+        used = bool(event and (event.context.get("auth_method_args") or {}).get("mfa_devices"))
+        if not used:
+            ak_message("Sign out and log in with your second factor first.")
+        return used
+  - model: authentik_providers_saml.samlpropertymapping
+    id: wazuh-roles
+    identifiers:
+      name: quasarlab-wazuh-roles
+    attrs:
+      saml_name: Roles
+      expression: |
+        if ak_is_group_member(request.user, name="wazuh-admins"):
+            yield "admin"
+  - model: authentik_providers_saml.samlprovider
+    id: wazuh-provider
+    identifiers:
+      name: wazuh
+    attrs:
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      acs_url: https://wazuh.herro.me/_opendistro/_security/saml/acs
+      sls_url: https://wazuh.herro.me/_opendistro/_security/saml/logout
+      sls_binding: redirect
+      sp_binding: post
+      audience: wazuh-saml
+      issuer_override: https://auth.herro.me/application/saml/wazuh/metadata/
+      signing_kp: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      sign_assertion: true
+      sign_response: true
+      # The default is 60 days.
+      session_valid_not_on_or_after: hours=8
+      name_id_mapping: !Find [authentik_providers_saml.samlpropertymapping, [managed, goauthentik.io/providers/saml/username]]
+      property_mappings:
+        - !KeyOf wazuh-roles
+  - model: authentik_core.application
+    id: wazuh-app
+    identifiers:
+      slug: wazuh
+    attrs:
+      name: Wazuh
+      provider: !KeyOf wazuh-provider
+      meta_launch_url: https://wazuh.herro.me/auth/saml/login?redirectHash=false&nextUrl=%2F
+      # Group and second factor, not one of the two.
+      policy_engine_mode: all
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf wazuh-app
+      group: !KeyOf wazuh-admins
+      order: 0
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf wazuh-app
+      policy: !KeyOf used-second-factor
+      order: 1
+    attrs:
+      enabled: true
+      # If the check itself breaks, refuse.
+      failure_result: false
+
   # Invites, made with `authentik-invite create` on the authentik host. The
   # invite fixes username and email. The person picks a password, enrols a
   # second factor and lands in Grafana as a viewer.

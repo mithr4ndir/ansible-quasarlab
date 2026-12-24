@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Managed by Ansible (roles/wazuh_manager).
+
+Gives people who log in through authentik the Wazuh API role "administrator".
+The dashboard passes the backend role "admin" of the login on to the API, which
+otherwise knows only the local user "admin". Reads {"user": ..., "password": ...}
+from stdin. Prints "changed" or "unchanged".
+"""
+
+import base64
+import json
+import os
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+API = os.environ.get("WAZUH_API_URL", "https://127.0.0.1:55000")
+NAME = "authentik_admins"
+# A plain string has to be equal to one of the roles, only r'...' is a pattern.
+RULE = {"FIND": {"backend_roles": "admin"}}
+ADMINISTRATOR = 1
+ATTEMPTS = 6
+PAUSE = 2
+
+# SECURITY: the API has a self-signed certificate and is reached on loopback only.
+TLS = ssl._create_unverified_context()
+
+
+def send(method: str, path: str, auth: str, body: dict | None = None) -> dict:
+    request = urllib.request.Request(
+        API + path,
+        method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": auth, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=20, context=TLS) as response:
+        return json.load(response)
+
+
+def main() -> int:
+    login = json.load(sys.stdin)
+    basic = "Basic " + base64.b64encode(f"{login['user']}:{login['password']}".encode()).decode()
+
+    def call(method: str, path: str, body: dict | None = None) -> dict:
+        # Changing a rule revokes every token, also those issued in the same
+        # second. So each call logs in again, and waits when it is refused. An
+        # API that is still starting gets the same patience.
+        reason = ""
+        for attempt in range(ATTEMPTS):
+            if attempt:
+                time.sleep(PAUSE)
+            step = "login"
+            try:
+                token = send("POST", "/security/user/authenticate", basic)["data"]["token"]
+                step = f"{method} {path}"
+                return send(method, path, "Bearer " + token, body)
+            except urllib.error.HTTPError as error:
+                reason = f"{step}: HTTP {error.code}"
+                if error.code not in (401, 500, 502, 503):
+                    break
+            except OSError as error:
+                reason = f"{step}: {type(error).__name__}"
+        raise SystemExit(f"Wazuh API, {reason}")
+
+    changed = False
+    rules = call("GET", "/security/rules?limit=500")["data"]["affected_items"]
+    rule = next((r for r in rules if r["name"] == NAME), None)
+    if rule is None:
+        rule = call("POST", "/security/rules", {"name": NAME, "rule": RULE})["data"]["affected_items"][0]
+        changed = True
+    elif rule["rule"] != RULE:
+        call("PUT", f"/security/rules/{rule['id']}", {"name": NAME, "rule": RULE})
+        changed = True
+
+    role = call("GET", f"/security/roles?role_ids={ADMINISTRATOR}")["data"]["affected_items"][0]
+    if role["name"] != "administrator":
+        raise SystemExit(f"role {ADMINISTRATOR} is {role['name']}, not administrator")
+    if rule["id"] not in role["rules"]:
+        result = call("POST", f"/security/roles/{ADMINISTRATOR}/rules?rule_ids={rule['id']}")
+        if result["data"]["total_failed_items"]:
+            raise SystemExit("could not attach the rule to the role")
+        changed = True
+    print("changed" if changed else "unchanged")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
