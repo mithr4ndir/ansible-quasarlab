@@ -10,8 +10,9 @@
 # before the plugin existed there; pve2 got one at gate 2 on 2026-12-15.
 #
 # Runs on every PVE host, plugin enabled or not, because the record exists
-# without the plugin. The plugin sets its own record to automatic explicitly
-# on every login, so a manual default does not affect it.
+# without the plugin. The plugin's own targets are logged in at boot by name,
+# through a drop-in for open-iscsi.service (end of this file): their records
+# fall back to the manual default too, whenever the plugin runs a discovery.
 
 - name: Read the iscsid configuration
   ansible.builtin.stat:
@@ -56,3 +57,25 @@
     target: "{{ item }}"
     auto_node_startup: false
   loop: "{{ pve_truenas_plugin_foreign_nodes | map('first') | unique | list }}"
+
+- name: Log in to the plugin's own targets at boot
+  when:
+    - pve_truenas_plugin_enabled | bool
+    - pve_truenas_plugin_iscsid_conf.stat.exists
+  block:
+    - name: Ensure the open-iscsi drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/system/open-iscsi.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Deploy the open-iscsi login drop-in
+      ansible.builtin.template:
+        src: open-iscsi-login-plugin-targets.conf.j2
+        dest: /etc/systemd/system/open-iscsi.service.d/login-plugin-targets.conf
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Reload systemd for open-iscsi

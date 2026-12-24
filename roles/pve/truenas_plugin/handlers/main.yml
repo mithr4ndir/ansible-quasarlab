@@ -3,3 +3,9 @@
   ansible.builtin.systemd:
     name: multipathd
     state: reloaded
+
+# Reload only. Restarting open-iscsi runs its ExecStop, which logs the host out
+# of every iSCSI session, under the running guests.
+- name: Reload systemd for open-iscsi
+  ansible.builtin.systemd:
+    daemon_reload: true

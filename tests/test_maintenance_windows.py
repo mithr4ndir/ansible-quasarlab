@@ -433,7 +433,7 @@ def walk(tasks: list[dict], parents: list[dict] | None = None, base: Path = REPO
 
 # Commands that change a guest, a host or the cluster.
 WRITE_COMMAND = re.compile(
-    r"node-maintenance enable|qm', '(migrate|shutdown|start|stop)'|^qm (migrate|shutdown|start|stop) "
+    r"node-maintenance (enable|disable)|ha-manager set |qm', '(migrate|shutdown|start|stop)'|^qm (migrate|shutdown|start|stop) "
     r"|'(cordon|uncordon|drain|scale|patch)'")
 
 
@@ -453,12 +453,110 @@ def test_every_write_is_skipped_in_check_mode():
 
 def test_the_write_detector_sees_every_kind_of_write():
     for command in ("qm shutdown 111 --timeout 300", "qm start 121", "ha-manager crm-command node-maintenance enable pve",
+                    "ha-manager crm-command node-maintenance disable pve", "ha-manager set vm:115 --state stopped",
                     "{{ ['qm', 'migrate', mw_mig_vmid | string, mw_mig_to] }}",
                     "{{ k8s_kubectl + ['cordon', inventory_hostname] }}",
                     "{{ k8s_kubectl + ['drain', inventory_hostname] }}"):
         assert WRITE_COMMAND.search(command), command
-    for command in ("qm list", "pvesh get /cluster/resources --output-format json", "date +%s"):
+    for command in ("qm list", "ha-manager status", "iscsiadm -m session", "pvesh get /cluster/resources --output-format json", "date +%s"):
         assert not WRITE_COMMAND.search(command), command
+
+
+# --- HA guests and iSCSI targets across a Proxmox reboot (issues #410, #411) -------
+
+PROXMOX_TASKS = next(p for p in PLAYBOOK if p["name"] == "Patch and reboot a Proxmox host")["tasks"]
+REBOOT_BLOCK = next(t for t in PROXMOX_TASKS if t["name"] == "Reboot the host in HA maintenance mode")
+
+# `ha-manager status` on 2026-12-24, before the window, with one service added.
+HA_STATUS = """quorum OK
+master pve2 (active, Thu Dec 24 20:58:14 2026)
+lrm pve (idle, watchdog standby, Thu Dec 24 20:58:14 2026)
+lrm pve2 (active, watchdog active, Thu Dec 24 20:58:09 2026)
+service vm:115 (pve2, started)
+service vm:900 (pve, started)
+"""
+QM_BEFORE = "      VMID NAME       STATUS\n       109 k8cluster2 running    1\n       115 jellyfin   running    1\n"
+
+
+def ha_task(name: str) -> dict:
+    return next(t for t in all_tasks(PROXMOX_TASKS) if t["name"] == name)
+
+
+def test_only_the_started_ha_guests_of_this_host_are_stopped():
+    expression = ha_task("Record the HA guests that go down with the host")["ansible.builtin.set_fact"]["mw_ha_sids"]
+    for host, status, expected in (("pve2", HA_STATUS, ["vm:115"]), ("pve", HA_STATUS, ["vm:900"]),
+                                   ("pve2", HA_STATUS.replace("(pve2, started)", "(pve2, stopped)"), []),
+                                   ("pve2", "quorum OK\n", [])):
+        assert template(expression, {"mw_ha_before": {"stdout": status}, "inventory_hostname": host}) == expected
+
+
+def test_ha_guests_are_stopped_before_maintenance_mode_and_never_moved():
+    names = [t["name"] for t in REBOOT_BLOCK["block"]]
+    order = ["Record the guests running now", "Stop the HA guests on the host",
+             "Wait for the HA guests to stop on the host", "Put the host in HA maintenance mode",
+             "Reboot the host and wait for SSH"]
+    assert [n for n in names if n in order] == order
+    text = str(PROXMOX_TASKS)
+    assert "crm-command migrate" not in text and "crm-command relocate" not in text
+
+
+@pytest.mark.parametrize("state, done", [
+    ("started", False), ("request_stop", False), ("migrate", False), ("error", False), ("stopped", True)])
+def test_the_host_is_not_touched_until_its_ha_guests_are_stopped(state, done):
+    condition = ha_task("Wait for the HA guests to stop on the host")["until"]
+    status = HA_STATUS.replace("(pve2, started)", f"(pve2, {state})")
+    assert evaluate(condition, {"mw_ha_status": {"stdout": status}, "inventory_hostname": "pve2"}) is done
+
+
+def test_ha_guests_start_again_even_after_a_failure_and_only_out_of_maintenance():
+    always = REBOOT_BLOCK["always"]
+    assert [t["name"] for t in always] == [
+        "Take the host out of HA maintenance mode", "Wait until the host is out of HA maintenance mode",
+        "Start the HA guests again"]
+    # From the other host: this one may not have come back.
+    assert {t["delegate_to"] for t in always} == {"{{ mw_ha_peer }}"}
+    assert template(REBOOT_BLOCK["vars"]["mw_ha_peer"],
+                    {"groups": {"proxmox": ["pve", "pve2"]}, "inventory_hostname": "pve2"}) == "pve"
+    assert always[1]["ignore_errors"] is True
+    assert "when" not in always[2] and always[2]["loop"] == "{{ mw_ha_sids }}"
+
+
+@pytest.mark.parametrize("after, done", [
+    (QM_BEFORE, True), (QM_BEFORE.replace("115 jellyfin   running", "115 jellyfin   stopped"), False),
+    ("       109 k8cluster2 running    1\n", False)])
+def test_the_wait_for_guests_comes_after_the_ha_guests_start(after, done):
+    names = [t["name"] for t in PROXMOX_TASKS]
+    wait = ha_task("Wait for the guests that were running to run again")
+    assert names.index(wait["name"]) > names.index(REBOOT_BLOCK["name"])
+    facts = {"mw_qm_before": {"stdout": QM_BEFORE}, "mw_qm_after": {"stdout": after}}
+    values = {k: template(v, facts) for k, v in wait["vars"].items()}
+    assert values["before"] == ["109", "115"]
+    assert evaluate(wait["until"], values) is done
+
+
+ISCSI = ("tcp: [1] 10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-flash (non-flash)\n"
+         "tcp: [2] 10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-plugin (non-flash)\n")
+
+
+@pytest.mark.parametrize("before, after, done", [
+    (ISCSI, ISCSI, True), (ISCSI, ISCSI.splitlines()[0], False), (ISCSI, "", False), ("", "", True)])
+def test_every_iscsi_target_must_be_back_after_the_reboot(before, after, done):
+    wait = ha_task("Wait for every iSCSI target to be logged in again")
+    facts = {"mw_iscsi_before": {"stdout": before}, "mw_iscsi_after": {"stdout": after}}
+    values = {k: template(v, facts) for k, v in wait["vars"].items()}
+    assert evaluate(wait["until"], values) is done
+    assert evaluate(wait["failed_when"], values) is not done
+
+
+@pytest.mark.parametrize("args", [["pve2", "--check"], ["pve2", "pve"]])
+def test_the_runner_refuses_extra_arguments_and_runs_nothing(tmp_path, args):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "ANSIBLE_AUTOMATION_REPO_DIR": str(tmp_path),
+           "ANSIBLE_LOG_DIR": str(tmp_path / "log"), "ANSIBLE_TEXTFILE_DIR": str(tmp_path / "prom")}
+    proc = subprocess.run(["bash", str(REPO / "scripts/run-maintenance-window.sh"), *args],
+                          capture_output=True, text=True, timeout=30, env=env)
+    assert proc.returncode == 2
+    assert "Nothing was run" in proc.stderr and "--check" in proc.stderr
+    assert list(tmp_path.iterdir()) == []
 
 
 GATE_FILES = sorted((REPO / "playbooks/tasks").glob("maintenance_gates_*.yml"))

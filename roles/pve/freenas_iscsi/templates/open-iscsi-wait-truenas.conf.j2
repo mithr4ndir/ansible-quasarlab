@@ -3,8 +3,9 @@
 # --loginall=automatic` until the TrueNAS iSCSI portal answers.
 #
 # On PVE 9 (trixie) the node database is /var/lib/iscsi/nodes, and the
-# truenas-plugin target record there has node.startup = automatic (the plugin
-# sets it on every login, so making it manual would not stick). open-iscsi is
+# truenas-plugin target record there had node.startup = automatic. Since
+# 2026-12-17 records are manual and roles/pve/truenas_plugin logs in by name
+# from its own drop-in, which needs the portal just the same. open-iscsi is
 # ordered only after network-online.target, which is reached before the
 # storage bridge forwards. On pve2 on 2026-12-16 the login ran at +0.06s after
 # network-online, the portal was unreachable for another ~20s, and the unit

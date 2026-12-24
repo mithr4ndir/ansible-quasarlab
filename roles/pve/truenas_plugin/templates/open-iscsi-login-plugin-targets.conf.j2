@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Drop-in for open-iscsi.service: log in to the plugin's targets at boot.
+#
+# The unit's own `iscsiadm -m node --loginall=automatic` finds nothing: the
+# plugin's discovery rewrites every node record with the iscsid.conf default,
+# which is manual (tasks/iscsi_boot.yml). The plugin itself only logs in when a
+# guest starts, and only to that guest's target. On 2026-12-24 pve2 therefore
+# came up without its proxmox-plugin session (issue #411).
+#
+# After the unit's own ExecStart, so after wait-truenas-api.sh has seen the
+# portal answer. The leading "-" ignores failure: "already logged in" (rc 15)
+# is one, and the boot must go on without the NAS, as before.
+[Service]
+{% for storage in pve_truenas_plugin_storages %}
+ExecStartPost=-/usr/sbin/iscsiadm -m node -T {{ storage.target_iqn }} -p {{ pve_truenas_plugin_portal }} --login
+{% endfor %}
