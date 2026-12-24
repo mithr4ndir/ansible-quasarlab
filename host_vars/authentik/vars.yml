@@ -9,3 +9,5 @@ unattended_upgrades_blacklist:
   - docker-ce
   - docker-ce-cli
   - containerd.io
+
+vector_authentik_container: authentik-server
