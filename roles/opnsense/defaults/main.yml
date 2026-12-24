@@ -84,6 +84,9 @@ opnsense_unbound_host_overrides:
   - {hostname: graphy, domain: herro.me, value: 192.168.1.150, description: ""}
   - {hostname: jelly, domain: herro.me, value: 192.168.1.150, description: Jellyfin Internal Split DNS}
   - {hostname: jellysee, domain: herro.me, value: 192.168.1.150, description: ""}
+  # LAN only on the proxy. Without this the name leads to the WAN address and the
+  # proxy refuses LAN and VPN clients as well.
+  - {hostname: wazuh, domain: herro.me, value: 192.168.1.150, description: Wazuh dashboard}
 # pfSense allows the WireGuard subnet explicitly; the OpenVPN subnet is allowed
 # there implicitly through the auto ACL for the ovpns1 interface. Both explicit.
 opnsense_unbound_acls:
