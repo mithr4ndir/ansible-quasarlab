@@ -259,6 +259,27 @@ def test_the_key_never_reaches_the_recorded_live_entry():
 
 # --- Secrets -----------------------------------------------------------------
 
+# Facts outlive a loop item. In a check run on a storage that does not exist yet
+# the read fails, the record task is skipped, and pve_truenas_plugin_live still
+# holds the PREVIOUS storage's entry (#381, truenas-flash on 2026-12-17).
+@pytest.mark.parametrize("name", [
+    "Record the live storage entry, without the key",
+    "Assert the fixed parameters match the intent",
+    "Decide whether the mutable parameters drifted",
+    "Reconcile nodes, content and the other mutable parameters",
+])
+def test_a_storage_that_was_not_read_never_uses_the_previous_ones_entry(name: str):
+    when = task(PVE_ROLE / "tasks" / "storage_entry.yml", name)["when"]
+    conditions = when if isinstance(when, list) else [when]
+    stale = {"pve_truenas_plugin_live": LIVE_OK, "pve_truenas_plugin_needs_set": True}
+
+    def runs(rc: int) -> bool:
+        return all(evaluate(c, {**stale, "pve_truenas_plugin_live_raw": {"rc": rc}}) for c in conditions)
+
+    assert not runs(2)
+    assert runs(0)
+
+
 def all_role_tasks() -> list[tuple[str, dict]]:
     out = []
     for path in sorted(list((PVE_ROLE / "tasks").glob("*.yml")) + list((NAS_ROLE / "tasks").glob("*.yml"))):
