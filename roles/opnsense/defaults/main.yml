@@ -79,6 +79,7 @@ opnsense_gateways:
 # hidden, no DHCP lease registration. Forwarding mode is off (full recursion).
 opnsense_unbound_dnssec: false
 opnsense_unbound_host_overrides:
+  - {hostname: auth, domain: herro.me, value: 192.168.1.150, description: authentik}
   - {hostname: chair, domain: herro.me, value: 192.168.1.236, description: ""}
   - {hostname: graphy, domain: herro.me, value: 192.168.1.150, description: ""}
   - {hostname: jelly, domain: herro.me, value: 192.168.1.150, description: Jellyfin Internal Split DNS}

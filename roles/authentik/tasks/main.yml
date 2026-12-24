@@ -46,16 +46,58 @@
 
 - name: Create Authentik directories
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
-    owner: root
-    group: root
-    mode: '0755'
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.owner | default('root') }}"
+    mode: "{{ item.mode | default('0755') }}"
   loop:
-    - "{{ authentik_config_dir }}"
-    - "{{ authentik_media_dir }}"
-    - "{{ authentik_templates_dir }}"
-    - "{{ authentik_postgres_data_dir }}"
+    - {path: "{{ authentik_config_dir }}"}
+    - {path: "{{ authentik_templates_dir }}"}
+    - {path: "{{ authentik_blueprints_dir }}"}
+    - {path: "{{ authentik_postgres_data_dir }}"}
+    # The containers run as uid 1000, not root.
+    - {path: "{{ authentik_data_dir }}", owner: "1000"}
+    - {path: "{{ authentik_data_dir }}/media", owner: "1000"}
+    # Dumps hold password hashes and signing keys.
+    - {path: "{{ authentik_backup_dir }}", mode: "0700"}
+
+- name: Read the Authentik image that runs now
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{% raw %}{{ .Config.Image }}{% endraw %}", authentik-server]
+  register: authentik_running_image
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Protect the database from an image change
+  when:
+    - authentik_running_image.rc == 0
+    - authentik_running_image.stdout != authentik_image
+  vars:
+    authentik_dump_path: "{{ authentik_backup_dir }}/{{ authentik_running_image.stdout | regex_replace('[^A-Za-z0-9.]+', '-') }}.dump"
+  block:
+    - name: Refuse to change the release series unattended
+      ansible.builtin.assert:
+        that:
+          - >-
+            authentik_allow_series_change | bool
+            or authentik_running_image.stdout.split(':')[1].split('.')[:2]
+            == authentik_image.split(':')[1].split('.')[:2]
+        fail_msg: >-
+          {{ authentik_running_image.stdout }} to {{ authentik_image }} changes the
+          release series. Upgrade by hand, see docs/sso-breakglass.md.
+        quiet: true
+
+    - name: Dump the Authentik database
+      ansible.builtin.shell:
+        cmd: >-
+          umask 077 &&
+          docker exec authentik-postgresql pg_dump -Fc
+          -U {{ authentik_db_user | quote }} {{ authentik_db_name | quote }}
+          > {{ (authentik_dump_path ~ '.tmp') | quote }}
+          && mv {{ (authentik_dump_path ~ '.tmp') | quote }} {{ authentik_dump_path | quote }}
+        creates: "{{ authentik_dump_path }}"
 
 - name: Template Authentik environment file
   ansible.builtin.template:
@@ -65,7 +107,6 @@
     group: root
     mode: '0600'
   no_log: true  # the diff would print the database password and secret key
-  notify: Restart authentik
 
 - name: Template Authentik docker-compose
   ansible.builtin.template:
@@ -74,20 +115,51 @@
     owner: root
     group: root
     mode: '0644'
-  notify: Restart authentik
+
+- name: Install the Authentik blueprint
+  ansible.builtin.template:
+    src: quasarlab-sso.yaml.j2
+    dest: "{{ authentik_blueprints_dir }}/quasarlab-sso.yaml"
+    owner: root
+    group: root
+    mode: '0644'
+  register: authentik_blueprint
+  tags: [authentik_sso]
+
+- name: Install the breakglass command
+  ansible.builtin.copy:
+    src: authentik-breakglass
+    dest: /usr/local/sbin/authentik-breakglass
+    owner: root
+    group: root
+    mode: '0750'
 
 - name: Start Authentik stack
   community.docker.docker_compose_v2:
     project_src: "{{ authentik_config_dir }}"
     state: present
     pull: missing
-    recreate: never
+    # auto recreates a container only when its image or settings changed. A
+    # restart, which this role used before, applies neither.
+    recreate: auto
+    remove_orphans: true
   register: authentik_compose
   changed_when: authentik_compose.actions | default([]) | rejectattr("status", "in", ["Waiting", "Running", "Healthy"]) | list | length > 0
 
-- name: Wait for Authentik to be ready
-  ansible.builtin.wait_for:
-    port: "{{ authentik_port_http }}"
-    delay: 15
-    timeout: 120
-  when: authentik_compose.changed
+# Database migrations run first, so after an upgrade this takes a minute.
+- name: Wait for Authentik to be ready # noqa: no-handler
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ authentik_port_http }}/-/health/ready/"
+    status_code: [200, 204]
+  register: authentik_ready
+  until: authentik_ready is succeeded
+  retries: 60
+  delay: 5
+  when: authentik_compose is changed
+
+- name: Apply the Authentik blueprint # noqa: no-handler
+  ansible.builtin.command:
+    argv: [docker, exec, authentik-worker, ak, apply_blueprint, custom/quasarlab-sso.yaml]
+  when: authentik_blueprint is changed or authentik_compose is changed
+  changed_when: true
+  tags: [authentik_sso]
