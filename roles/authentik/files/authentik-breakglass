@@ -35,12 +35,16 @@ case "$action" in
         [[ $# -eq 2 ]] || usage
         result="$(run_python '
 import os
-from authentik.core.models import User
+from django.db.models import Q
+from authentik.core.models import Session, User
 from authentik.stages.authenticator import devices_for_user
 u = User.objects.get(username=os.environ["BG_USER"])
 found = [d for d in devices_for_user(u, confirmed=None) if type(d).__name__ != "PasswordDevice"]
 for d in found: d.delete()
-print("RESULT removed", len(found), "second factor(s)")')" || { echo "failed, does ${user} exist?" >&2; exit 1; }
+# SECURITY: a login that already waits for the second factor has passed the check
+# that only the LAN may enrol one. End those too, they have no user yet.
+Session.objects.filter(Q(authenticatedsession__isnull=True) | Q(authenticatedsession__user=u)).delete()
+print("RESULT removed", len(found), "second factor(s), signed out. If the password may be known to others, change it now")')" || { echo "failed, does ${user} exist?" >&2; exit 1; }
         ;;
     unblock)
         result="$(run_python '

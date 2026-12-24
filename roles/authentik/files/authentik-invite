@@ -1,0 +1,118 @@
+#!/bin/bash
+# Managed by Ansible (roles/authentik). Invites people to single sign-on.
+# The invited person gets Viewer in Grafana and chooses a password and a second
+# factor. Username and email are fixed here, because Grafana links accounts by
+# email. How to use it: docs/sso-invites.md.
+set -euo pipefail
+
+container="${AUTHENTIK_CONTAINER:-authentik-worker}"
+public_url="${AUTHENTIK_PUBLIC_URL:-https://auth.herro.me}"
+
+usage() {
+    cat >&2 <<USAGE
+Usage: authentik-invite create <username> <email>   one-time invite link, valid 3 days
+       authentik-invite list                        open invites and invited accounts
+       authentik-invite cancel <username>           withdraw an invite that was not used
+       authentik-invite revoke <username>           disable the account and sign it out
+USAGE
+    exit 2
+}
+
+action="${1:-}"
+user="${2:-}"
+email="${3:-}"
+
+need_user() {
+    [[ "$user" =~ ^[a-z0-9][a-z0-9._-]{1,30}$ ]] || { echo "username: 2 to 31 of a-z 0-9 . _ -" >&2; exit 2; }
+    case "$user" in admin | akadmin | ladino | root) echo "${user} is reserved" >&2; exit 2 ;; esac
+}
+
+# Input reaches Python through the environment, never inside the code.
+run_python() {
+    local out
+    out="$(docker exec -e "INV_USER=${user}" -e "INV_EMAIL=${email}" "$container" ak shell -c "$1" 2>/dev/null)" || true
+    if ! grep -q '^RESULT ' <<<"$out"; then
+        echo "failed: $(grep '^PROBLEM ' <<<"$out" | cut -d' ' -f2- || true)" >&2
+        exit 1
+    fi
+    grep '^RESULT ' <<<"$out" | cut -d' ' -f2-
+}
+
+case "$action" in
+    create)
+        [[ $# -eq 3 ]] || usage
+        need_user
+        [[ "$email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo "invalid email" >&2; exit 2; }
+        token="$(run_python '
+import os
+from datetime import timedelta
+from django.db.models import Q
+from django.utils.timezone import now
+from authentik.core.models import User
+from authentik.flows.models import Flow
+from authentik.stages.authenticator import devices_for_user
+from authentik.stages.invitation.models import Invitation
+name, email = os.environ["INV_USER"], os.environ["INV_EMAIL"]
+taken = list(User.objects.filter(Q(username__iexact=name) | Q(email__iexact=email)))
+# Someone who left after choosing a password has an account that cannot log in.
+if len(taken) == 1 and (taken[0].username, taken[0].email.lower()) == (name, email.lower()) \
+        and taken[0].last_login is None and taken[0].groups.filter(name="grafana-viewers").exists() \
+        and not [d for d in devices_for_user(taken[0], confirmed=None) if type(d).__name__ != "PasswordDevice"]:
+    taken.pop().delete()
+invites = list(Invitation.objects.filter(flow__slug="quasarlab-invite"))
+if taken:
+    print("PROBLEM an account with that username or email exists")
+elif [i for i in invites if i.fixed_data["email"].lower() == email.lower() and i.fixed_data["username"] != name]:
+    print("PROBLEM another open invite has that email")
+else:
+    for old in invites:
+        if old.fixed_data["username"] == name: old.delete()
+    invite = Invitation.objects.create(name="invite-" + name.replace(".", "-"), single_use=True, expiring=True,
+        expires=now() + timedelta(days=3), flow=Flow.objects.get(slug="quasarlab-invite"),
+        created_by=User.objects.get(username="akadmin"),
+        fixed_data={"username": name, "name": name, "email": email})
+    print("RESULT", invite.pk)')"
+        result="${public_url}/if/flow/quasarlab-invite/?itoken=${token}"
+        ;;
+    list)
+        [[ $# -eq 1 ]] || usage
+        result="$(run_python '
+from authentik.core.models import Group
+from authentik.stages.authenticator import devices_for_user
+from authentik.stages.invitation.models import Invitation
+print("RESULT open invites:")
+for i in Invitation.objects.filter(flow__slug="quasarlab-invite"):
+    print("RESULT  ", i.fixed_data.get("username"), i.fixed_data.get("email"), "until", i.expires.isoformat()[:16], "UTC")
+print("RESULT accounts in grafana-viewers:")
+for u in Group.objects.get(name="grafana-viewers").users.all():
+    n = len([d for d in devices_for_user(u) if type(d).__name__ != "PasswordDevice"])
+    print("RESULT  ", u.username, u.email, "active" if u.is_active else "disabled", n, "second factor(s)")')"
+        ;;
+    cancel)
+        [[ $# -eq 2 ]] || usage
+        need_user
+        result="$(run_python '
+import os
+from authentik.stages.invitation.models import Invitation
+n = Invitation.objects.filter(flow__slug="quasarlab-invite", fixed_data__username=os.environ["INV_USER"]).delete()[0]
+print("RESULT withdrawn" if n else "PROBLEM no open invite for that username")')"
+        ;;
+    revoke)
+        [[ $# -eq 2 ]] || usage
+        need_user
+        result="$(run_python '
+import os
+from authentik.core.models import AuthenticatedSession, User
+u = User.objects.filter(username=os.environ["INV_USER"]).first()
+if not u:
+    print("PROBLEM no such account")
+else:
+    u.is_active = False
+    u.save()
+    AuthenticatedSession.objects.filter(user=u).delete()
+    print("RESULT disabled and signed out of authentik. Grafana sessions end separately, see docs/sso-invites.md")')"
+        ;;
+    *) usage ;;
+esac
+logger -t authentik-invite "action=${action} user=${user} by=${SUDO_USER:-root}" || true
+echo "$result"

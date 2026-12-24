@@ -134,6 +134,14 @@
     group: root
     mode: '0750'
 
+- name: Install the invite command
+  ansible.builtin.copy:
+    src: authentik-invite
+    dest: /usr/local/sbin/authentik-invite
+    owner: root
+    group: root
+    mode: '0750'
+
 - name: Start Authentik stack
   community.docker.docker_compose_v2:
     project_src: "{{ authentik_config_dir }}"
@@ -162,4 +170,24 @@
     argv: [docker, exec, authentik-worker, ak, apply_blueprint, custom/quasarlab-sso.yaml]
   when: authentik_blueprint is changed or authentik_compose is changed
   changed_when: true
+  tags: [authentik_sso]
+
+# apply_blueprint exits 0 when the last step of an import fails. Every run checks
+# that the login still has its guards, so removing one by hand is noticed too.
+- name: Check that the login flow has its guards
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - authentik-worker
+      - ak
+      - shell
+      - -c
+      - >-
+        from authentik.flows.models import FlowStageBinding as B;
+        print("GUARDS", sorted(B.objects.filter(target__slug="default-authentication-flow",
+        stage__name__startswith="quasarlab-deny-", policies__isnull=False).values_list("order", flat=True)))
+  register: authentik_guards
+  changed_when: false
+  failed_when: "'GUARDS [5, 25, 35]' not in authentik_guards.stdout"
   tags: [authentik_sso]

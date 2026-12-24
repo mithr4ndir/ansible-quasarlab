@@ -19,6 +19,96 @@ entries:
         - !Find [authentik_stages_authenticator_webauthn.authenticatorwebauthnstage, [name, default-authenticator-webauthn-setup]]
         - !Find [authentik_stages_authenticator_totp.authenticatortotpstage, [name, default-authenticator-totp-setup]]
 
+  # SECURITY: an account without a second factor enrols one at its next login. From
+  # the internet that would let whoever guesses the password enrol their own, so
+  # it is only possible from the LAN and VPN. New people come in by invite.
+  - model: authentik_policies_expression.expressionpolicy
+    id: no-factor-from-outside
+    identifiers:
+      name: quasarlab-no-factor-from-outside
+    attrs:
+      expression: |
+        address = getattr(ak_client_ip, "ipv4_mapped", None) or ak_client_ip
+        inside = any(address in ip_network(net) for net in (
+            "192.168.1.0/24", "192.168.2.0/24", "192.168.3.0/24"))
+        return not inside and not ak_user_has_authenticator(context["pending_user"])
+  - model: authentik_stages_deny.denystage
+    id: deny-no-factor
+    identifiers:
+      name: quasarlab-deny-no-factor-from-outside
+    attrs:
+      deny_message: This account has no second factor yet. Log in once from the home network or VPN to add one.
+  - model: authentik_flows.flowstagebinding
+    id: deny-no-factor-binding
+    identifiers:
+      target: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      stage: !KeyOf deny-no-factor
+      # After the password (20), so it tells a stranger nothing about accounts.
+      order: 25
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf deny-no-factor-binding
+      policy: !KeyOf no-factor-from-outside
+      order: 0
+    attrs:
+      enabled: true
+      # If the check itself breaks, refuse. LAN fallback: docs/sso-breakglass.md.
+      failure_result: true
+
+  # Last check before the login. Grafana accepts only logins that used a second
+  # factor, and authentik does not count the login that enrols one, so a new
+  # account used to be refused once. Enrolling proves the factor works, so this
+  # counts it. SECURITY: only a factor used in this login, or added in the last
+  # two minutes, passes. Anything else is refused, also if the second factor stage
+  # was skipped for a reason nobody thought of.
+  - model: authentik_policies_expression.expressionpolicy
+    id: no-second-factor
+    identifiers:
+      name: quasarlab-no-second-factor
+    attrs:
+      expression: |
+        from datetime import timedelta
+        from django.utils.timezone import now
+        from authentik.stages.authenticator import devices_for_user
+        plan = context["flow_plan"].context
+        args = plan.setdefault("auth_method_args", {})
+        if args.get("mfa_devices"):
+            return False
+        new = [device for device in devices_for_user(context["pending_user"], confirmed=True)
+               if type(device).__name__ in ("TOTPDevice", "WebAuthnDevice")
+               and device.created > now() - timedelta(minutes=2)]
+        if new:
+            args["mfa_devices"] = new
+            # The invite flow sets no method, and authentik then drops the devices.
+            plan.setdefault("auth_method", "auth_mfa")
+        return not new
+  - model: authentik_stages_deny.denystage
+    id: deny-no-second-factor
+    identifiers:
+      name: quasarlab-deny-no-second-factor
+    attrs:
+      deny_message: This login did not use a second factor. Start again.
+  - model: authentik_flows.flowstagebinding
+    id: second-factor-binding
+    identifiers:
+      target: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      stage: !KeyOf deny-no-second-factor
+      order: 35
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf second-factor-binding
+      policy: !KeyOf no-second-factor
+      order: 0
+    attrs:
+      enabled: true
+      failure_result: true
+
   # Slow down password guessing. By address only: counting per username would let
   # anyone lock a known account out. A deny stage that runs when the policy
   # matches, never a policy on the password stage, which would skip that stage.
@@ -122,3 +212,108 @@ entries:
       target: !KeyOf grafana-app
       group: !KeyOf grafana-viewers
       order: 1
+
+  # Invites, made with `authentik-invite create` on the authentik host. The
+  # invite fixes username and email. The person picks a password, enrols a
+  # second factor and lands in Grafana as a viewer.
+  - model: authentik_flows.flow
+    id: invite-flow
+    identifiers:
+      slug: quasarlab-invite
+    attrs:
+      name: Set up your account
+      title: Set up your account
+      designation: enrollment
+      authentication: require_unauthenticated
+  - model: authentik_stages_invitation.invitationstage
+    id: invite-check
+    identifiers:
+      name: quasarlab-invite-check
+    attrs:
+      # SECURITY: without a valid invite the flow stops. True would let anyone
+      # on the internet create an account.
+      continue_flow_without_invitation: false
+  - model: authentik_policies_password.passwordpolicy
+    id: invite-password-policy
+    identifiers:
+      name: quasarlab-password-length
+    attrs:
+      password_field: password
+      check_static_rules: true
+      length_min: 12
+      error_message: Use at least 12 characters.
+  - model: authentik_stages_prompt.prompt
+    id: invite-password
+    identifiers:
+      name: quasarlab-invite-password
+    attrs:
+      field_key: password
+      label: Choose a password (12 characters or more)
+      type: password
+      required: true
+      placeholder: Password
+      order: 0
+  - model: authentik_stages_prompt.prompt
+    id: invite-password-repeat
+    identifiers:
+      name: quasarlab-invite-password-repeat
+    attrs:
+      field_key: password_repeat
+      label: Repeat the password
+      type: password
+      required: true
+      placeholder: Repeat the password
+      order: 1
+  - model: authentik_stages_prompt.promptstage
+    id: invite-prompt
+    identifiers:
+      name: quasarlab-invite-prompt
+    attrs:
+      fields:
+        - !KeyOf invite-password
+        - !KeyOf invite-password-repeat
+      validation_policies:
+        - !KeyOf invite-password-policy
+  - model: authentik_stages_user_write.userwritestage
+    id: invite-write
+    identifiers:
+      name: quasarlab-invite-write
+    attrs:
+      # Never update: an invite must not be able to change an existing account.
+      user_creation_mode: always_create
+      create_users_as_inactive: false
+      create_users_group: !KeyOf grafana-viewers
+      user_type: internal
+  - model: authentik_stages_redirect.redirectstage
+    id: invite-done
+    identifiers:
+      name: quasarlab-invite-to-grafana
+    attrs:
+      mode: static
+      target_static: https://graphy.herro.me/login/generic_oauth
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf invite-flow, stage: !KeyOf invite-check, order: 10}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf invite-flow, stage: !KeyOf invite-prompt, order: 20}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf invite-flow, stage: !KeyOf invite-write, order: 30}
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf invite-flow
+      stage: !Find [authentik_stages_authenticator_validate.authenticatorvalidatestage, [name, default-authentication-mfa-validation]]
+      order: 40
+  - model: authentik_flows.flowstagebinding
+    id: invite-second-factor-binding
+    identifiers: {target: !KeyOf invite-flow, stage: !KeyOf deny-no-second-factor, order: 45}
+    attrs: {evaluate_on_plan: false, re_evaluate_policies: true}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf invite-second-factor-binding, policy: !KeyOf no-second-factor, order: 0}
+    attrs: {enabled: true, failure_result: true}
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf invite-flow
+      stage: !Find [authentik_stages_user_login.userloginstage, [name, default-authentication-login]]
+      order: 100
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf invite-flow, stage: !KeyOf invite-done, order: 110}
