@@ -19,6 +19,7 @@ Environment="ALWAYS_ON={{ scanner_nmap_always_on | join(' ') }}"
 Environment=SERVICE_RANGE={{ scanner_nmap_service_range }}
 Environment="IGNORED_PORTS={{ scanner_nmap_ignored_ports | join(' ') }}"
 Environment=UDP_PORTS={{ scanner_nmap_udp_ports | join(',') }}
+Environment=MIN_RATE={{ scanner_nmap_min_rate }}
 Environment=MAX_RATE={{ scanner_nmap_max_rate }}
 Environment=HOST_TIMEOUT={{ scanner_nmap_host_timeout }}
 Environment=SCAN_TIMEOUT={{ scanner_nmap_timeout_seconds }}
