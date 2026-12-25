@@ -4,9 +4,12 @@ node_exporter_systemd_enabled: true
 node_exporter_systemd_units:
   - nuclei-scan.service
   - nuclei-scan.timer
+  - nmap-scan.service
+  - nmap-scan.timer
 
 # Login is by SSH key. See roles/common/vm_baseline/defaults/main.yml.
 vm_baseline_locked_passwords: [ladino]
 
 unattended_upgrades_needrestart_leave_running:
   - '^nuclei-scan'
+  - '^nmap-scan'

@@ -74,7 +74,7 @@ maintenance_evacuate_control_node: true
 maintenance_evacuate_reserve_gib: 8
 # Guests on the target that may be shut down for the window to make room, in
 # this order, and started again at the end. llm1 is a stateless CPU LLM.
-# scanner1 only runs a daily scan.
+# scanner1 only runs scheduled scans.
 maintenance_evacuate_sheddable: [llm1, scanner1]
 # After each control-plane move the Kubernetes API must answer through the VIP
 # every 10 seconds for this long, without a miss.

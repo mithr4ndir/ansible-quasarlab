@@ -1,0 +1,47 @@
+# Managed by Ansible (roles/scanner)
+[Unit]
+Description=Look for new devices and open ports on the LAN with Nmap
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ scanner_user }}
+Group={{ scanner_user }}
+Environment=NMAP_BIN=/usr/bin/nmap
+# Nmap otherwise falls back to ordinary connections when it is not root.
+Environment=NMAP_PRIVILEGED=1
+Environment=STATE_DIR={{ scanner_state_dir }}/nmap
+Environment=METRICS_FILE={{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_nmap.prom
+Environment=NETWORK={{ scanner_nmap_network }}
+Environment=EXCLUDE={{ scanner_nmap_exclude | join(',') }}
+Environment="ALWAYS_ON={{ scanner_nmap_always_on | join(' ') }}"
+Environment=SERVICE_RANGE={{ scanner_nmap_service_range }}
+Environment="IGNORED_PORTS={{ scanner_nmap_ignored_ports | join(' ') }}"
+Environment=UDP_PORTS={{ scanner_nmap_udp_ports | join(',') }}
+Environment=MAX_RATE={{ scanner_nmap_max_rate }}
+Environment=HOST_TIMEOUT={{ scanner_nmap_host_timeout }}
+Environment=SCAN_TIMEOUT={{ scanner_nmap_timeout_seconds }}
+ExecStart=/usr/bin/python3 /usr/local/bin/nmap-scan
+# Longer than the script's own limit, so the script gets to report a timeout.
+TimeoutStartSec={{ scanner_nmap_timeout_seconds + 600 }}
+UMask=0077
+Nice=10
+MemoryMax=2G
+# SECURITY: raw sockets are the one privilege it gets, to send bare SYN packets
+# and to read MAC addresses. It can write its own state and one metrics file.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+ReadWritePaths={{ scanner_state_dir }} {{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_nmap.prom
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+LockPersonality=true
+SystemCallArchitectures=native

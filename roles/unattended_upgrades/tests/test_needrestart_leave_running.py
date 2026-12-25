@@ -18,7 +18,7 @@ ROLE = REPO / "roles" / "unattended_upgrades"
 
 @pytest.mark.parametrize("host, kept, restarted", [
     ("command-center1", ["ansible-proxmox.service", "ansible-security.service"], ["cron.service", "ssh.service"]),
-    ("scanner1", ["nuclei-scan.service"], ["wazuh-agent.service", "ssh.service"]),
+    ("scanner1", ["nuclei-scan.service", "nmap-scan.service"], ["wazuh-agent.service", "ssh.service"]),
 ])
 def test_only_the_long_jobs_are_left_alone(host, kept, restarted):
     units = yaml.safe_load((REPO / "host_vars" / host / "vars.yml").read_text())[

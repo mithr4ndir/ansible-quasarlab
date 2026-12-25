@@ -18,6 +18,7 @@
   loop:
     - "{{ scanner_state_dir }}"
     - "{{ scanner_state_dir }}/nuclei"
+    - "{{ scanner_state_dir }}/nmap"
 
 - name: Send the scanned sites to the proxy
   ansible.builtin.blockinfile:
@@ -39,9 +40,9 @@
       # Managed by Ansible (roles/scanner)
       manage_etc_hosts: false
 
-- name: Install unzip
+- name: Install unzip, Nmap and the parser for its output
   ansible.builtin.apt:
-    name: unzip
+    name: [unzip, nmap, python3-defusedxml]
     state: present
 
 - name: Create a directory for this Nuclei version
@@ -55,26 +56,32 @@
 - name: Install Nuclei
   ansible.builtin.include_tasks: nuclei.yml
 
-- name: Install the scan script
+- name: Install the scan scripts
   ansible.builtin.copy:
-    src: nuclei-scan.py
-    dest: /usr/local/bin/nuclei-scan
+    src: "{{ item }}.py"
+    dest: "/usr/local/bin/{{ item }}"
     owner: root
     group: root
     mode: "0755"
+  loop:
+    - nuclei-scan
+    - nmap-scan
 
-# The script cannot create files in the metrics directory, only fill this one.
-- name: Create the metrics file the scan writes
+# The scripts cannot create files in the metrics directory, only fill these.
+- name: Create the metrics files the scans write
   ansible.builtin.file:
-    path: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_nuclei.prom"
+    path: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/{{ item }}"
     state: touch
     access_time: preserve
     modification_time: preserve
     owner: "{{ scanner_user }}"
     group: "{{ scanner_user }}"
     mode: "0644"
+  loop:
+    - scanner_nuclei.prom
+    - scanner_nmap.prom
 
-- name: Install the scan service and timer
+- name: Install the scan services and timers
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/{{ item }}"
@@ -84,14 +91,21 @@
   loop:
     - nuclei-scan.service
     - nuclei-scan.timer
+    - nmap-scan.service
+    - nmap-scan.timer
   notify: Reload systemd for the scanner
 
-- name: Flush handlers so the timer starts on the new units
+- name: Flush handlers so the timers start on the new units
   ansible.builtin.meta: flush_handlers
 
-- name: Set the scan timer
+- name: Set the scan timers
   ansible.builtin.systemd:
-    name: nuclei-scan.timer
-    enabled: "{{ scanner_nuclei_timer_enabled }}"
-    state: "{{ 'started' if scanner_nuclei_timer_enabled else 'stopped' }}"
+    name: "{{ item.name }}"
+    enabled: "{{ item.enabled }}"
+    state: "{{ 'started' if item.enabled else 'stopped' }}"
+  loop:
+    - name: nuclei-scan.timer
+      enabled: "{{ scanner_nuclei_timer_enabled }}"
+    - name: nmap-scan.timer
+      enabled: "{{ scanner_nmap_timer_enabled }}"
   when: not ansible_check_mode
