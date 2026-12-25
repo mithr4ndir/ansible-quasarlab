@@ -23,6 +23,24 @@
     dest: /etc/apt/apt.conf.d/20auto-upgrades
     mode: '0644'
 
+- name: Create the needrestart drop-in directory
+  ansible.builtin.file:
+    path: /etc/needrestart/conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: unattended_upgrades_needrestart_leave_running | length > 0
+
+- name: Keep needrestart from killing long-running jobs
+  ansible.builtin.template:
+    src: needrestart-leave-running.conf.j2
+    dest: /etc/needrestart/conf.d/50-leave-running.conf
+    owner: root
+    group: root
+    mode: '0644'
+  when: unattended_upgrades_needrestart_leave_running | length > 0
+
 - name: Configure apt fetch timeouts
   ansible.builtin.template:
     src: 80-timeouts.j2

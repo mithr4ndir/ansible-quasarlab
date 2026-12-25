@@ -102,6 +102,15 @@
     <location>/var/log/audit/audit.log</location>
   </localfile>
 
+{% if wazuh_agent_npm_access_log %}
+  <!-- Refused requests at the reverse proxy -->
+  <localfile>
+    <log_format>json</log_format>
+    <location>{{ wazuh_agent_npm_access_log }}</location>
+    <restrict type="pcre2">"status":4\d\d,</restrict>
+  </localfile>
+{% endif %}
+
 {% if 'proxmox' in wazuh_agent_groups %}
   <!-- Proxmox-specific logs -->
   <localfile>

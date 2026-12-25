@@ -223,4 +223,33 @@
     <group>authentication_failures,lateral_movement,</group>
   </rule>
 
+  <!-- A web scan from inside the network, for example by an infected device.
+       CrowdSec bans scanners from outside and never bans private addresses.
+       Events are the refused requests in the reverse proxy's JSON log. In 12
+       days no LAN or VPN client had more than 22 of them in a minute; a Nuclei
+       scan has over 1,000. 100200 only feeds the count and is not logged. -->
+  <rule id="100200" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="requested_host">\.</field>
+    <field name="client" type="pcre2">^192\.168\.</field>
+    <status type="pcre2">^4\d\d$</status>
+    <options>no_log</options>
+    <description>Reverse proxy refused a request from $(client)</description>
+  </rule>
+
+  <rule id="100201" level="12" frequency="100" timeframe="60">
+    <if_matched_sid>100200</if_matched_sid>
+    <same_field>client</same_field>
+    <description>Possible web scan from inside the network: 100 refused requests within a minute from $(client)</description>
+    <group>recon,web_scan,</group>
+  </rule>
+
+  <!-- scanner1, the lab's own scanner, runs every day.
+       SECURITY: exactly this address, never a range. -->
+  <rule id="100202" level="0">
+    <if_sid>100201</if_sid>
+    <field name="client" type="pcre2">^192\.168\.1\.45$</field>
+    <description>Scheduled scan by scanner1</description>
+  </rule>
+
 </group>

@@ -30,3 +30,17 @@ npm_access_log_lan_only_sources:
 # is down is the LAN or VPN, see docs/sso-breakglass.md.
 npm_access_log_password_lan_only_hosts:
   - graphy.herro.me
+
+# Proxy hosts whose /metrics answers nobody. Grafana serves it without a login,
+# with its version, plugins and usage counts. Prometheus scrapes the pod, not
+# the proxy, so nothing needs it here.
+npm_access_log_no_metrics_hosts:
+  - graphy.herro.me
+
+# Proxy hosts that redirect HTTP to HTTPS and send Strict-Transport-Security.
+# Only hosts where NPM's own HSTS switch is off, or the header is sent twice.
+npm_access_log_https_only_hosts:
+  - graphy.herro.me
+  - jelly.herro.me
+  - jellysee.herro.me
+  - wazuh.herro.me

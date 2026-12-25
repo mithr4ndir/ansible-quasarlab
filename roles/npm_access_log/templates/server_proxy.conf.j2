@@ -29,3 +29,16 @@ more_clear_input_headers X-Forwarded-For;
 # $remote_addr is always the real peer. With a proxy or CDN in front of NPM, its
 # address has to be listed here.
 set_real_ip_from unix:;
+
+# Metrics pages that need no login.
+if ($ql_metrics_deny) {
+    return 403;
+}
+
+# HTTPS-only hosts. add_header in the server block would be ignored: NPM's
+# location blocks have an add_header of their own, and that replaces inherited
+# ones. headers-more is not affected by that.
+if ($ql_https_redirect) {
+    return 301 https://$host$request_uri;
+}
+more_set_headers "Strict-Transport-Security: $ql_hsts";

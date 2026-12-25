@@ -17,6 +17,10 @@ WireGuard), except on `/.well-known/acme-challenge/` so certificates still
 renew. This is the code equivalent of an NPM access list, which would otherwise
 live only in NPM's database. `wazuh.herro.me` is the first (issue #243).
 
+`npm_access_log_no_metrics_hosts` answer 403 on `/metrics` to everyone, and
+`npm_access_log_https_only_hosts` redirect HTTP to HTTPS and send HSTS. Do not
+also switch on HSTS for those hosts in NPM.
+
 Query strings are never written to the JSON log, because some of them carry API
 keys. The vector role strips them from the text and error logs it ships as well.
 

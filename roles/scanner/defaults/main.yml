@@ -42,8 +42,8 @@ scanner_nuclei_excluded_tags:
   - osint
   - token-spray
 
-# Off until the first results were looked at.
-scanner_nuclei_timer_enabled: false
+# The first results were reviewed on 2026-12-25.
+scanner_nuclei_timer_enabled: true
 # UTC. Clear of the backups (10:10) and the maintenance windows (11:30).
 scanner_nuclei_on_calendar: "*-*-* 07:20:00 UTC"
 scanner_nuclei_timeout_seconds: 10800

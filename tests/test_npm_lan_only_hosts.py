@@ -137,3 +137,28 @@ def test_client_cannot_name_its_own_address():
     assert "more_clear_input_headers X-Forwarded-For;" in text
     # nginx replaces the inherited list only if the server block has its own.
     assert re.findall(r"^\s*set_real_ip_from (.*);$", text, re.M) == ["unix:"]
+
+
+def test_grafana_metrics_are_closed_to_everyone():
+    assert defaults()["npm_access_log_no_metrics_hosts"] == ["graphy.herro.me"]
+    text = render("http_top.conf")
+    deny = re.compile(re.search(r'"~\*(\^1:.*?)" 1;', text)[1], re.I)
+    for hit in ("1:/metrics", "1:/metrics/", "1:/metrics/plugins/x", "1:/METRICS", "1://metrics"):
+        assert deny.search(hit), hit
+    for miss in ("0:/metrics", "1:/metricsx", "1:/a/metrics", "1:/api/metrics", "1:/explore/metrics"):
+        assert not deny.search(miss), miss
+    assert "if ($ql_metrics_deny) {\n    return 403;" in render("server_proxy.conf")
+
+
+def test_https_only_hosts():
+    assert defaults()["npm_access_log_https_only_hosts"] == [
+        "graphy.herro.me", "jelly.herro.me", "jellysee.herro.me", "wazuh.herro.me"]
+    text = render("http_top.conf")
+    assert block(text, 'map "$ql_https_only_host:$scheme:$ql_acme_challenge" $ql_https_redirect') == [
+        "default 0;", '"1:http:0" 1;']
+    # Never over plain HTTP, and empty for every other host.
+    assert block(text, 'map "$ql_https_only_host:$scheme" $ql_hsts') == [
+        'default "";', '"1:https" "max-age=31536000";']
+    server = render("server_proxy.conf")
+    assert "if ($ql_https_redirect) {\n    return 301 https://$host$request_uri;" in server
+    assert 'more_set_headers "Strict-Transport-Security: $ql_hsts";' in server

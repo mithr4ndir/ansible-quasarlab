@@ -20,3 +20,6 @@ vector_crowdsec_metrics_endpoints:
 vm_baseline_sysctl_host:
   net.core.default_qdisc: fq
   net.ipv4.tcp_congestion_control: bbr
+
+# Refused requests go to Wazuh, to notice a web scan from inside the network.
+wazuh_agent_npm_access_log: /opt/npm/data/logs/json/access.log
