@@ -1,0 +1,21 @@
+[Unit]
+Description=Remove Docker images that have been unused for a while
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/docker-image-prune --state /var/lib/docker-image-prune/state.json --untagged-days {{ cmd_center_docker_prune_untagged_days }} --tagged-days {{ cmd_center_docker_prune_tagged_days }}{% for pattern in cmd_center_docker_prune_keep %} --keep "{{ pattern }}"{% endfor %}
+
+StateDirectory=docker-image-prune
+Environment=DOCKER_CONFIG=/var/lib/docker-image-prune
+# A timer-driven oneshot left `activating` blocks every future run.
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle
+# SECURITY: access to the Docker socket is root equivalent, so the rest is shut.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true

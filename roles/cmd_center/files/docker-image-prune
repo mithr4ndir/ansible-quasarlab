@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Weekly cleanup of unused Docker images on command-center1.
+
+Old builds and pulls grew to 100 GB here by 2026-12-24. An image is removed only
+after this job has seen it unused for a while:
+
+* untagged images: UNTAGGED_DAYS
+* tagged images that came from or went to a registry: TAGGED_DAYS
+
+Tagged images that exist only on this host are never removed, only reported,
+and neither are images matching a KEEP pattern or used by any container, running
+or stopped. Volumes and containers are never touched. Docker does not record when
+an image was last used, and its own "until" filter compares the upstream build
+date, so a fresh pull of an old release would go at once. Hence the state file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DAY = 86400
+# Refusals that only mean the image was put to use, or removed, since the listing.
+HARMLESS = ("conflict: unable to", "no such image")
+
+
+def docker(*args: str) -> str:
+    """Run docker without a shell; raises on failure."""
+    return subprocess.run(["docker", *args], check=True, capture_output=True,
+                          text=True, timeout=300).stdout
+
+
+def ids(*args: str) -> list[str]:
+    return sorted(set(docker(*args).split()))
+
+
+def load_images() -> dict[str, dict]:
+    # `image ls` hides untagged images from Docker 29 on, so ask for them too.
+    found = ids("image", "ls", "-q", "--no-trunc")
+    found += ids("image", "ls", "-q", "--no-trunc", "-f", "dangling=true")
+    if not found:
+        return {}
+    return {i["Id"]: i for i in json.loads(docker("image", "inspect", *sorted(set(found))))}
+
+
+def used_images() -> set[str]:
+    containers = ids("container", "ls", "-aq", "--no-trunc")
+    if not containers:
+        return set()
+    return {c["Image"] for c in json.loads(docker("container", "inspect", *containers))}
+
+
+def tags_of(image: dict) -> list[str]:
+    return [t for t in image.get("RepoTags") or [] if not t.endswith("<none>")]
+
+
+def in_registry(image: dict) -> bool:
+    return any(not d.startswith(("localhost", "127.0.0.1")) for d in image.get("RepoDigests") or [])
+
+
+def load_state(path: Path) -> dict[str, float]:
+    """First time each image was seen unused. Unreadable means start over."""
+    try:
+        data = json.loads(path.read_text())
+        return {str(k): float(v) for k, v in data.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def save_state(path: Path, state: dict[str, float]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def plan(images: dict[str, dict], used: set[str], state: dict[str, float], now: float,
+         untagged_days: float, tagged_days: float, keep: list[str]):
+    """Return (ids to remove, tags kept because they exist only here, new state)."""
+    remove, local_only, new_state = [], [], {}
+    for iid, image in images.items():
+        tags = tags_of(image)
+        if iid in used or any(fnmatch.fnmatch(t, k) for t in tags for k in keep):
+            continue
+        if tags and not in_registry(image):
+            local_only += tags
+            continue
+        # A clock that went backwards must not make an image look older.
+        first = min(state.get(iid, now), now)
+        new_state[iid] = first
+        if now - first >= (tagged_days if tags else untagged_days) * DAY:
+            remove.append(iid)
+    return remove, sorted(local_only), new_state
+
+
+def remove_image(iid: str, tags: list[str]) -> bool:
+    """Remove without force, so Docker refuses if a container appeared meanwhile.
+
+    Returns False for such a refusal. Any other Docker failure is raised.
+    """
+    try:
+        for tag in tags:
+            # The tag may have moved to a newer image since the listing.
+            if docker("image", "inspect", "--format", "{{.Id}}", tag).strip() == iid:
+                docker("image", "rm", tag)
+        if not tags:
+            docker("image", "rm", iid)
+        return True
+    except subprocess.CalledProcessError as exc:
+        if not any(text in exc.stderr.lower() for text in HARMLESS):
+            raise
+        print(f"kept {iid[7:19]} {tags}: {exc.stderr.strip()[:300]}")
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--state", type=Path, required=True)
+    ap.add_argument("--untagged-days", type=float, default=7)
+    ap.add_argument("--tagged-days", type=float, default=30)
+    ap.add_argument("--keep", action="append", default=[], help="tag pattern to never remove")
+    ap.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
+    args = ap.parse_args(argv)
+    if args.untagged_days < 1 or args.tagged_days < 1:
+        ap.error("the ages must be at least one day")
+
+    images = load_images()
+    remove, local_only, state = plan(images, used_images(), load_state(args.state), time.time(),
+                                     args.untagged_days, args.tagged_days, args.keep)
+    if not args.dry_run:
+        save_state(args.state, state)  # before removing, so a crash loses no ages
+    removed = failed = 0
+    for iid in remove:
+        tags = tags_of(images[iid])
+        print(f"{'would remove' if args.dry_run else 'removing'} {iid[7:19]} {tags or 'untagged'}")
+        if not args.dry_run:
+            try:
+                removed += remove_image(iid, tags)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                failed += 1  # carry on with the rest, then fail the unit so ServiceDown fires
+                print(f"failed {iid[7:19]} {tags}: {(getattr(exc, 'stderr', None) or str(exc))[:300]}",
+                      file=sys.stderr)
+    print(f"images={len(images)} due={len(remove)} removed={removed} failed={failed} waiting={len(state) - len(remove)}")
+    if local_only:
+        print("kept, only copy is on this host: " + ", ".join(local_only))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as exc:
+        print(f"docker failed: {exc.stderr.strip()[:500]}", file=sys.stderr)
+        sys.exit(1)

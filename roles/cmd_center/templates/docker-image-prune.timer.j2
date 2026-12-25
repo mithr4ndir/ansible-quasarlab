@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly cleanup of unused Docker images
+
+[Timer]
+OnCalendar={{ cmd_center_docker_prune_schedule }}
+RandomizedDelaySec=10min
+# Catch up after the host was off at a scheduled time.
+Persistent=true
+Unit=docker-image-prune.service
+
+[Install]
+WantedBy=timers.target
