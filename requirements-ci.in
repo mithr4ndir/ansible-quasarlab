@@ -18,3 +18,5 @@ pyyaml
 jinja2
 # tests/test_proxmox_inventory_agent.py skips without it.
 requests
+# roles/scanner/files/nmap-scan.py reads Nmap's XML with it.
+defusedxml

@@ -20,8 +20,9 @@ import os
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
+
+from defusedxml import ElementTree
 
 # A device or port not seen for this long counts as new again when it comes back.
 FORGET_AFTER = 90 * 86400

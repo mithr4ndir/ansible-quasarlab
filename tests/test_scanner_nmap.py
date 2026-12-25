@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from defusedxml import EntitiesForbidden
 
 REPO = Path(__file__).resolve().parents[1]
 ROLE = REPO / "roles/scanner"
@@ -56,7 +57,7 @@ sys.exit(int((here / "rc").read_text()) if (here / "rc").exists() else 0)
 
         @staticmethod
         def run(*hosts: str, xml: str | None = None) -> int:
-            (tmp_path / "xml").write_text(xml or f"<nmaprun>{''.join(hosts)}</nmaprun>")
+            (tmp_path / "xml").write_text(xml or f"<!DOCTYPE nmaprun>\n<nmaprun>{''.join(hosts)}</nmaprun>")
             return scan.main(env)
 
         @staticmethod
@@ -142,6 +143,11 @@ def test_half_written_output_is_an_error(lan):
     with pytest.raises(scan.ElementTree.ParseError):
         lan.run(xml="<nmaprun><host>")
     assert "192.0.2.1" in (lan.state_dir / "latest.json").read_text()
+
+
+def test_output_with_entities_is_refused(lan):
+    with pytest.raises(EntitiesForbidden):
+        lan.run(xml='<!DOCTYPE nmaprun [<!ENTITY a "aaaa">]><nmaprun>&a;</nmaprun>')
 
 
 def test_metrics_do_not_name_a_device(lan):

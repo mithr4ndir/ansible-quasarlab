@@ -40,9 +40,9 @@
       # Managed by Ansible (roles/scanner)
       manage_etc_hosts: false
 
-- name: Install unzip and Nmap
+- name: Install unzip, Nmap and the parser for its output
   ansible.builtin.apt:
-    name: [unzip, nmap]
+    name: [unzip, nmap, python3-defusedxml]
     state: present
 
 - name: Create a directory for this Nuclei version
