@@ -60,6 +60,20 @@
     <group>syscheck,persistence,</group>
   </rule>
 
+  <!-- pveproxy runs "pvecm updatecerts" at every start, which rewrites
+       /etc/pve/priv/authorized_keys with the same content, and /etc/pve is a
+       FUSE mount that hands out new inodes. Each Proxmox reboot raised 100020
+       this way (2026-12-16, 2026-12-24) with an unchanged checksum. Matches
+       only when the mtime and inode are the whole list of changed attributes:
+       new content, owner, permissions or a deletion still raise 100020. Level 3
+       keeps the record without an alert. -->
+  <rule id="100023" level="3">
+    <if_sid>100020</if_sid>
+    <match type="pcre2">^File '/etc/pve/priv/authorized_keys' modified\nMode: [a-z]+\nChanged attributes: (inode|mtime|inode,mtime)\n</match>
+    <description>Proxmox rewrote its authorized_keys file, content unchanged</description>
+    <group>syscheck,proxmox,</group>
+  </rule>
+
   <!-- Crontab modified -->
   <rule id="100021" level="10">
     <if_sid>550,553,554</if_sid>

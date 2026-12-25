@@ -88,6 +88,37 @@ class RuleDefinitions(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotRegex(line, pattern)
 
+    def test_only_an_unchanged_proxmox_key_file_is_quiet(self):
+        """Log texts as recorded by the manager on 2026-12-16 and 2026-12-24."""
+        rule = rules()["100023"]
+        self.assertEqual((rule.get("level"), rule.findtext("if_sid")), ("3", "100020"))
+        self.assertEqual(rules()["100020"].get("level"), "12")
+        pattern = re.compile(rule.findtext("match"))
+        pve = "/etc/pve/priv/authorized_keys"
+
+        def event(attrs, path=pve, what="modified", mode="realtime"):
+            return f"File '{path}' {what}\nMode: {mode}\nChanged attributes: {attrs}\nOld inode was: '26', now it is '104'\n"
+
+        for attrs in ("mtime", "inode", "inode,mtime"):
+            for mode in ("realtime", "scheduled"):
+                with self.subTest(quiet=attrs, mode=mode):
+                    self.assertRegex(event(attrs, mode=mode), pattern)
+        loud = {
+            "content": event("size,inode,mtime,md5,sha1,sha256"),
+            "same size content": event("mtime,md5,sha1,sha256"),
+            "content first": event("sha256,mtime"),
+            "permissions": event("permission,mtime"),
+            "owner": event("inode,uid,mtime"),
+            "deleted": f"File '{pve}' deleted\nMode: realtime\n",
+            "added": f"File '{pve}' added\nMode: realtime\n",
+            "a user's key file": event("mtime", path="/root/.ssh/authorized_keys"),
+            "longer path": event("mtime", path=pve + ".new"),
+            "text inside a path": event("mtime", path="/tmp/x\n" + event("mtime")),
+        }
+        for name, text in loud.items():
+            with self.subTest(loud=name):
+                self.assertIsNone(pattern.search(text))
+
     def test_only_ha_heartbeats_are_ignored_not_ha_policy(self):
         m = re.search(r'<ignore type="sregex">(\^/etc/pve/ha/[^<]+)</ignore>', AGENT_CONF.read_text())
         self.assertIsNotNone(m)
