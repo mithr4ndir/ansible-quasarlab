@@ -36,6 +36,12 @@ argocd_git_repo: "https://github.com/mithr4ndir/k8s-argocd.git"
 argocd_version: "v3.6.6"
 argocd_namespace: "argocd"
 argocd_server_service_type: "LoadBalancer"
+# Login through authentik. false removes the button, local accounts stay.
+argocd_sso_enabled: true
+# Must match the redirect address in roles/authentik/templates/quasarlab-sso.yaml.j2.
+argocd_sso_url: https://argocd.herro.me
+argocd_sso_issuer: https://auth.herro.me/application/o/argocd/
+argocd_sso_admin_group: argocd-admins
 
 # node_exporter textfile collector directory (issue #164). It was 1777, so any
 # local process could add a .prom file that node_exporter serves as real, or

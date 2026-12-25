@@ -1,0 +1,58 @@
+# Login through authentik (docs/sso-breakglass.md). These are fields the upstream
+# manifest does not set, so the install task leaves them alone. argocd-server
+# notices the change by itself. The local admin account is not touched, and
+# argocd-server starts and serves it also while authentik is down.
+#
+# SECURITY: no client secret on purpose. The client is public with PKCE, so there
+# is nothing to leak or rotate, and authentik sends codes to one address only.
+# authentik lets in only members who used a second factor. ArgoCD itself gives an
+# account outside the group nothing, because policy.default is empty.
+- name: Offer the authentik login in Argo CD
+  kubernetes.core.k8s:
+    state: patched
+    kind: ConfigMap
+    api_version: v1
+    name: argocd-cm
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      data:
+        url: "{{ argocd_sso_url }}"
+        oidc.config: |
+          name: authentik
+          issuer: {{ argocd_sso_issuer }}
+          clientID: argocd
+          enablePKCEAuthentication: true
+          requestedScopes: [openid, profile, email]
+    kubeconfig: "{{ kubeconfig_path }}"
+  when: argocd_sso_enabled | bool
+
+- name: Take the authentik login out of Argo CD
+  kubernetes.core.k8s:
+    state: patched
+    kind: ConfigMap
+    api_version: v1
+    name: argocd-cm
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      data:
+        oidc.config: null
+    kubeconfig: "{{ kubeconfig_path }}"
+  when: not (argocd_sso_enabled | bool)
+
+- name: Give the authentik admin group the Argo CD admin role
+  kubernetes.core.k8s:
+    state: patched
+    kind: ConfigMap
+    api_version: v1
+    name: argocd-rbac-cm
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      data:
+        policy.default: ""
+        scopes: "[groups]"
+        policy.csv: |
+          g, {{ argocd_sso_admin_group }}, role:admin
+    kubeconfig: "{{ kubeconfig_path }}"

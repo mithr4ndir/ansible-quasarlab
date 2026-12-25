@@ -112,6 +112,9 @@
                   name: argocd-custom-styles
     kubeconfig: "{{ kubeconfig_path }}"
 
+- name: Set up the authentik login
+  ansible.builtin.import_tasks: sso.yml
+
 - name: Patch Argo CD Server service to LoadBalancer
   kubernetes.core.k8s:
     state: patched

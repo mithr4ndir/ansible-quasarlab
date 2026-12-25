@@ -89,7 +89,7 @@ class Blueprint(unittest.TestCase):
         self.assertEqual(bound, [("KeyOf", "grafana-admins"), ("KeyOf", "grafana-viewers")])
 
     def test_grafana_client(self):
-        (provider,) = of("oauth2provider")
+        (provider,) = [e for e in of("oauth2provider") if e["id"] == "grafana-provider"]
         attrs = provider["attrs"]
         self.assertEqual(attrs["client_type"], "confidential")
         self.assertEqual(attrs["client_secret"], ("Env", "GRAFANA_OIDC_CLIENT_SECRET"))

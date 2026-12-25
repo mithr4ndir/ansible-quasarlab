@@ -81,6 +81,7 @@ def test_split_dns_overrides_match_pfsense():
         for h in DEFAULTS["opnsense_unbound_host_overrides"]
     }
     assert overrides == {
+        ("argocd", "herro.me", "192.168.1.150"),
         ("auth", "herro.me", "192.168.1.150"),
         ("chair", "herro.me", "192.168.1.236"),
         ("graphy", "herro.me", "192.168.1.150"),
