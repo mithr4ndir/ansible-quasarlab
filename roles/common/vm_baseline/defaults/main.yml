@@ -82,3 +82,9 @@ vm_baseline_authorized_keys:
 # Never true here: exclusive would fight cloud-init and lock out any key added
 # out of band. Keys are added, never removed.
 vm_baseline_authorized_keys_exclusive: false
+
+# Accounts whose password is locked, per host, in host_vars. Login is by SSH
+# key and sudo asks for no password, so these passwords open nothing that is
+# needed. The console of the VM then only works with another account or through
+# the guest agent.
+vm_baseline_locked_passwords: []

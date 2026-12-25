@@ -216,6 +216,23 @@
     state: present
     exclusive: "{{ vm_baseline_authorized_keys_exclusive }}"
 
+# --- Unused passwords ---
+# SECURITY: on every run, not once. cloud-init sets the build-time password
+# again whenever Proxmox gives the VM a new instance-id (see the host keys
+# below), which would quietly undo a lock made by hand.
+- name: Read the accounts of this host
+  ansible.builtin.getent:
+    database: passwd
+  when: vm_baseline_locked_passwords | length > 0
+
+# Only accounts that exist: the user module would create a missing one.
+- name: Lock the passwords nobody logs in with
+  ansible.builtin.user:
+    name: "{{ item }}"
+    password_lock: true
+  loop: "{{ vm_baseline_locked_passwords }}"
+  when: item in ansible_facts.getent_passwd
+
 # --- SSH host keys ---
 # cloud-init's ssh module runs once per instance-id and, by default, deletes
 # every host key and generates new ones. Proxmox derives the instance-id from

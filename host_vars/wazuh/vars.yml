@@ -14,3 +14,6 @@ node_exporter_systemd_units:
   - wazuh-indexer.service
   - wazuh-dashboard.service
   - filebeat.service
+
+# Login is by SSH key. See roles/common/vm_baseline/defaults/main.yml.
+vm_baseline_locked_passwords: [ladino]
