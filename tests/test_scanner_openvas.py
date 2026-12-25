@@ -1,0 +1,260 @@
+"""The weekly OpenVAS scan stays gentle, and a broken one never looks like a clean one."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+from defusedxml import ElementTree
+from jinja2 import Environment
+
+REPO = Path(__file__).resolve().parents[1]
+ROLE = REPO / "roles/scanner"
+DEFAULTS = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+
+spec = importlib.util.spec_from_file_location("openvas_scan", ROLE / "files/openvas-scan.py")
+scan = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(scan)
+
+FAMILIES = ["General", "Brute force attacks", "Default Accounts", "Web Servers"]
+
+
+def result(test: str, score: float, ip: str = "192.0.2.1", port: str = "443/tcp") -> str:
+    return (f'<result><name>{test}</name><host>{ip}<asset/></host><port>{port}</port><severity>{score}</severity>'
+            f'<nvt oid="{test}"><tags>solution=Update it</tags><refs><ref type="cve" id="CVE-2099-1"/></refs></nvt>'
+            "<description>seen</description></result>")
+
+
+class FakeGvmd:
+    """Answers like gvmd did in a rehearsal on 2026-12-25 (GMP 22.7)."""
+
+    def __init__(self, results=(), status="Done", obeys=True, feed=None):
+        self.results, self.status, self.obeys = results, status, obeys
+        self.feed = feed or time.strftime("%Y%m%d%H%M", time.gmtime())
+        self.kept = list(FAMILIES)
+        self.requests: list[str] = []
+
+    def __call__(self, request: str):
+        self.requests.append(request)
+        name = re.match(r"<(\w+)", request).group(1)
+        body = ""
+        if name == "get_feeds":
+            body = f"<feed><type>NVT</type><version>{self.feed}</version></feed>"
+        elif name == "get_nvt_families":
+            body = "<families><family><max_nvt_count>199336</max_nvt_count></family></families>"
+        elif name == "get_configs" and "config_id" in request:
+            body = "<config>" + "".join(f"<family><name>{f}</name></family>" for f in self.kept) + "</config>"
+        elif name == "modify_config" and self.obeys:
+            self.kept = re.findall(r"<family><name>(.*?)</name>", request)
+        elif name == "start_task":
+            body = "<report_id>r1</report_id>"
+        elif name == "get_tasks" and "task_id" in request:
+            body = f"<task><status>{self.status}</status><progress>-1</progress></task>"
+        elif name == "get_tasks":
+            body = '<task id="old"><name>lab</name></task><task id="other"><name>by hand</name></task>'
+        elif name == "get_results":
+            body = "".join(self.results)
+        return ElementTree.fromstring(f'<{name}_response status="200" id="new">{body}</{name}_response>')
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    ports = tmp_path / "nmap.json"
+    ports.write_text(json.dumps([
+        {"id": "aa", "ip": "192.0.2.1", "ports": ["22/tcp", "443/tcp", "53/udp"]},
+        {"id": "bb", "ip": "192.0.2.2", "ports": ["80/tcp"]},
+        {"id": "cc", "ip": "192.0.2.3", "ports": []},
+        {"id": "dd", "ip": "192.0.2.4", "ports": ["9100/tcp"]},
+    ]))
+    env = {"SOCKET": "x", "PASSWORD_FILE": str(tmp_path / "pw"), "STATE_DIR": str(state),
+           "METRICS_FILE": str(tmp_path / "m.prom"), "NMAP_RESULTS": str(ports), "SKIP": "DD",
+           "ALWAYS_ON": "192.0.2.1", "EXCLUDED_FAMILIES": "Brute force attacks|Default Accounts",
+           "MAX_HOSTS": "3", "MAX_CHECKS": "3", "START_TIMEOUT": "1", "SETTLE_TIME": "0", "SCAN_TIMEOUT": "5"}
+    (tmp_path / "pw").write_text("p<w\n")
+
+    class Lab:
+        dir, state_dir, ports_file, gvmd = tmp_path, state, ports, None
+        environment = env
+
+        @classmethod
+        def run(cls, *results: str, **behaviour) -> int:
+            cls.gvmd = FakeGvmd(results, **behaviour)
+            monkeypatch.setattr(scan, "Gmp", lambda path: cls.gvmd)
+            return scan.main(env)
+
+        @staticmethod
+        def metric(name: str) -> int:
+            line = next(x for x in (tmp_path / "m.prom").read_text().splitlines()
+                        if x.startswith(f"scanner_openvas_{name} "))
+            return int(line.rsplit(" ", 1)[1])
+
+        @classmethod
+        def sent(cls, name: str) -> str:
+            return next(r for r in cls.gvmd.requests if r.startswith(f"<{name}"))
+
+    return Lab
+
+
+def test_first_scan_is_the_baseline_and_a_later_find_is_new(lab):
+    assert lab.run(result("one", 9.8), result("log", 0.0)) == 0
+    assert lab.metric('findings{severity="critical"}') == 1
+    assert lab.metric('new_findings{severity="critical"}') == 0
+    assert lab.run(result("one", 9.8), result("two", 7.5, "192.0.2.2", "80/tcp"), result("log", 0.0)) == 0
+    assert lab.metric('new_findings{severity="critical"}') == 0
+    assert lab.metric('new_findings{severity="high"}') == 1
+    assert (lab.state_dir / "new.txt").read_text() == "high: two on 192.0.2.2 80/tcp\n"
+    first = json.loads((lab.state_dir / "latest.json").read_text())[0]
+    assert (first["name"], first["cves"], first["solution"]) == ("one", ["CVE-2099-1"], "Update it")
+
+
+def test_it_scans_the_open_ports_of_everything_not_skipped(lab):
+    lab.run(result("one", 5.0))
+    assert "<hosts>192.0.2.1,192.0.2.2</hosts>" in lab.sent("create_target")
+    assert "<port_range>T:22,80,443,U:53</port_range>" in lab.sent("create_port_list")
+    assert lab.metric("hosts") == 2
+
+
+def test_password_guessing_is_taken_out_of_the_profile(lab):
+    lab.run(result("one", 5.0))
+    assert lab.gvmd.kept == ["General", "Web Servers"]
+
+
+def test_nothing_is_scanned_when_the_profile_keeps_a_dangerous_family(lab):
+    assert lab.run(result("one", 5.0), obeys=False) == 1
+    assert not any(r.startswith("<start_task") for r in lab.gvmd.requests)
+
+
+def test_a_renamed_family_stops_the_scan(lab, monkeypatch):
+    monkeypatch.setitem(lab.environment, "EXCLUDED_FAMILIES", "Brute force attacks|No such family")
+    assert lab.run(result("one", 5.0)) == 1
+    assert not any(r.startswith("<start_task") for r in lab.gvmd.requests)
+
+
+def test_only_its_own_leftovers_are_removed(lab):
+    lab.run(result("one", 5.0))
+    deleted = [r for r in lab.gvmd.requests if r.startswith("<delete_task")]
+    assert deleted == ['<delete_task task_id="old" ultimate="1"/>']
+
+
+@pytest.mark.parametrize("broken", ["interrupted", "router missing", "old tests", "no port scan", "old port scan"])
+def test_a_broken_scan_reports_failure_and_keeps_what_was_known(lab, broken):
+    lab.run(result("one", 9.8))
+    names = ("known.json", "latest.json", "new.txt")
+    before = [(lab.state_dir / n).read_text() for n in names]
+    results, behaviour = [result("two", 9.8)], {}
+    if broken == "interrupted":
+        behaviour = {"status": "Interrupted"}
+    elif broken == "router missing":
+        results = [result("two", 9.8, "192.0.2.2")]
+    elif broken == "old tests":
+        behaviour = {"feed": "202001010000"}
+    elif broken == "no port scan":
+        lab.ports_file.unlink()
+    else:
+        os.utime(lab.ports_file, (0, time.time() - 9 * 86400))
+    assert lab.run(*results, **behaviour) == 1
+    assert lab.metric("success") == 0
+    assert lab.metric('findings{severity="critical"}') == 1
+    assert [(lab.state_dir / n).read_text() for n in names] == before
+
+
+def test_metrics_do_not_name_a_finding(lab):
+    lab.run(result("secret-weakness", 9.8))
+    text = (lab.dir / "m.prom").read_text()
+    assert "secret" not in text and "192.0.2" not in text
+
+
+@pytest.mark.parametrize("score,name", [(10, "critical"), (9, "critical"), (8.9, "high"), (7, "high"), (6.9, "medium"),
+                                        (4, "medium"), (3.9, "low"), (0.1, "low"), (0, "info"), (-1, "info")])
+def test_severity(score, name):
+    assert scan.severity(score) == name
+
+
+def test_password_guessing_and_denial_of_service_are_excluded_by_default():
+    assert {"Brute force attacks", "Default Accounts", "Denial of Service"} <= set(
+        DEFAULTS["scanner_openvas_excluded_families"])
+
+
+@pytest.fixture(scope="module")
+def compose() -> dict:
+    text = (ROLE / "templates/compose.yaml.j2").read_text()
+    return yaml.safe_load(Environment().from_string(text).render(**DEFAULTS))
+
+
+def test_no_container_publishes_a_port_or_starts_by_itself(compose):
+    for name, service in compose["services"].items():
+        assert "ports" not in service and service.get("network_mode") is None, name
+        assert not service.get("privileged"), name
+        assert service["restart"] == "no", name
+        assert service["mem_limit"], name
+
+
+def test_only_the_scanner_itself_gets_extra_privileges(compose):
+    extra = {n for n, s in compose["services"].items() if "cap_add" in s or "security_opt" in s}
+    assert extra == {"ospd-openvas"}
+
+
+def test_everything_but_the_feeds_is_pinned(compose):
+    feeds = {"vulnerability-tests", "notus-data", "data-objects", "report-formats"}
+    for name, service in compose["services"].items():
+        assert ("@sha256:" in service["image"]) == (name not in feeds), name
+
+
+def test_the_scan_has_no_access_to_docker_or_the_network():
+    unit = (ROLE / "templates/openvas-scan.service.j2").read_text().splitlines()
+    for line in ("User={{ scanner_user }}", "ProtectSystem=strict", "NoNewPrivileges=true",
+                 "CapabilityBoundingSet=", "RestrictAddressFamilies=AF_UNIX"):
+        assert line in unit
+    assert not any("docker" in line for line in unit if line.startswith(("ExecStart=", "SupplementaryGroups")))
+
+
+@pytest.fixture
+def stack(tmp_path):
+    """openvas-stack with a stub Docker that records its arguments."""
+    stub = tmp_path / "docker"
+    stub.write_text(f'#!/bin/sh\necho "$*" >> {tmp_path}/calls\n'
+                    f'case "$*" in *" pull "*) [ ! -e {tmp_path}/no-pull ];; esac\n')
+    stub.chmod(0o755)
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+
+    def run(action: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(ROLE / "files/openvas-stack.sh"), action], capture_output=True, text=True,
+                              check=False, timeout=30,
+                              env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "SCANNER_USER": user,
+                                   "PASSWORD_FILE": str(tmp_path / "password")})
+    run.dir = tmp_path
+    return run
+
+
+def test_every_start_sets_a_new_password_only_the_scanner_can_read(stack):
+    seen = set()
+    for _ in range(2):
+        assert stack("start").returncode == 0
+        password = (stack.dir / "password").read_text().strip()
+        assert len(password) > 30 and f"--new-password={password}" in (stack.dir / "calls").read_text()
+        assert (stack.dir / "password").stat().st_mode & 0o777 == 0o600
+        seen.add(password)
+    assert len(seen) == 2
+
+
+def test_a_failed_feed_update_still_scans(stack):
+    (stack.dir / "no-pull").touch()
+    outcome = stack("start")
+    assert outcome.returncode == 0 and "could not update" in outcome.stderr
+
+
+def test_stop_stops_the_containers_and_forgets_the_password(stack):
+    stack("start")
+    assert stack("stop").returncode == 0
+    assert not (stack.dir / "password").exists()
+    calls = (stack.dir / "calls").read_text()
+    assert " stop " in calls and "down" not in calls
