@@ -34,7 +34,7 @@ TASKS = REPO / "roles" / "pve" / "pbs_storage" / "tasks" / "main.yml"
 
 # What PVE expands itself when it writes snapshot notes.
 NOTES_LITERAL = "{{guestname}} {{node}}"
-EXCLUDE = "102,103,120,9000,9001,9002"
+EXCLUDE = "102,103,120,130,131,9000,9001,9002"
 
 # /etc/pve/jobs.cfg, 2026-12-15, as `pvesh get /cluster/backup` returns it.
 LIVE_2026_12_15 = {

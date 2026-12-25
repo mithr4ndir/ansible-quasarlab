@@ -1,8 +1,8 @@
 ---
 # pbs2 (vmid 120 on pve2, 192.168.1.62) is a PULL REPLICA of pbs1.
 #
-# Why this host exists: the hourly vzdump job excludes 102,103,120,9000,9001,
-# 9002, so neither backup server is backed up and, until pbs2 held a copy,
+# Why this host exists: the hourly vzdump job excludes 102,103,120,130,131,
+# 9000,9001,9002, so neither backup server is backed up and, until pbs2 held a copy,
 # every restore point in the lab sat on pbs1 alone. Losing one VM lost all of
 # them. pbs1 and pbs2 deliberately sit on different Proxmox nodes (pve and
 # pve2) so a single host failure cannot take both.
