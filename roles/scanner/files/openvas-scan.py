@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Check the ports the last Nmap scan found with OpenVAS and report what is new.
+"""Check the ports the last Nmap scan found with OpenVAS and report what is open.
 
 Talks to gvmd over its socket (Greenbone Management Protocol). The containers
 are started and stopped around this script by openvas-stack.
 
 Writes to STATE_DIR, readable by the scanner account only:
   latest.json  the findings of the last complete scan
-  new.txt      the ones that earlier scans did not have
-  known.json   when each finding was first and last seen
+  known.json   every finding, whether it is open and whether it was accepted
 
 Prometheus gets counts by severity, never a finding. A scan that fails or does
 not cover the hosts that are always on reports failure and leaves the other
@@ -25,14 +24,12 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from defusedxml import ElementTree
+from scanner_common import KINDS, Store, update_ledger, write_atomic
 
-SEVERITIES = ("critical", "high", "medium", "low", "info")
 FULL_AND_FAST = "daba56c8-73ec-11df-a475-002264764cea"
 SCANNER = "08b69003-5fc2-4037-a479-93b440211c73"
 # Everything this script creates in gvmd carries this name, so it can clean up.
 NAME = "lab"
-# A finding not seen for this long counts as new again when it comes back.
-FORGET_AFTER = 90 * 86400
 MAX_FEED_AGE = 14 * 86400
 MAX_PORT_SCAN_AGE = 8 * 86400
 
@@ -209,62 +206,35 @@ def finding_key(finding: dict) -> str:
     return "|".join((finding["test"], finding["id"], finding["port"]))
 
 
-def update_known(known: dict, findings: dict[str, dict], now: int) -> list[str]:
-    """Record the findings and return the keys that are new."""
-    new = [key for key in findings if key not in known]
-    for key in findings:
-        known.setdefault(key, {"first_seen": now})["last_seen"] = now
-    for key in [k for k, v in known.items() if now - v["last_seen"] > FORGET_AFTER]:
-        del known[key]
-    return new
-
-
 def count(findings: list[dict]) -> dict[str, int]:
-    totals = dict.fromkeys(SEVERITIES, 0)
+    totals = {f'{{severity="{s}"}}': 0 for s in KINDS["openvas"]}
     for finding in findings:
-        totals[finding["severity"]] += 1
+        totals[f'{{severity="{finding["severity"]}"}}'] += 1
     return totals
 
 
-def write_atomic(path: Path, text: str) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text)
-    temporary.replace(path)
-
-
-def render_metrics(state: dict) -> str:
-    lines = []
-    for name, text in (
-        ("success", "Whether the last scan was complete (1) or not (0)."),
-        ("last_run_timestamp_seconds", "When the last scan ended."),
-        ("last_success_timestamp_seconds", "When the last complete scan ended, 0 for never."),
-        ("duration_seconds", "How long the last scan took."),
-        ("hosts", "Hosts in the last complete scan."),
-    ):
-        lines += [f"# HELP scanner_openvas_{name} {text}", f"# TYPE scanner_openvas_{name} gauge",
-                  f"scanner_openvas_{name} {int(state.get(name, 0))}"]
-    for name, text in (("findings", "Findings of the last complete scan."),
-                       ("new_findings", "Findings of the last complete scan that were not known before.")):
-        lines += [f"# HELP scanner_openvas_{name} {text}", f"# TYPE scanner_openvas_{name} gauge"]
-        lines += [f'scanner_openvas_{name}{{severity="{s}"}} {state.get(name, {}).get(s, 0)}' for s in SEVERITIES]
-    return "\n".join(lines) + "\n"
-
-
-def read_targets(env: dict) -> list[dict]:
+def read_port_scan(env: dict) -> list[dict]:
     path = Path(env["NMAP_RESULTS"])
     if not path.exists() or time.time() - path.stat().st_mtime > MAX_PORT_SCAN_AGE:
         raise ScanError("there is no port scan of the last week to work from")
-    skip = {entry.lower() for entry in env["SKIP"].split()}
-    return [h for h in json.loads(path.read_text()) if h["ports"] and not {h["ip"], h["id"]} & skip]
+    return json.loads(path.read_text())
+
+
+def was_covered(key: str, seen: list[dict]) -> bool:
+    """A device that is not on the network now, or did not answer, has not been fixed."""
+    device = key.split("|")[1]
+    # An ID with dots is a service address. Those do not sleep.
+    return "." in device or device in {h["id"] for h in seen if not h["timed_out"]}
 
 
 def main(env: dict) -> int:
-    state_dir, started = Path(env["STATE_DIR"]), int(time.time())
-    state_file, known_file = state_dir / "state.json", state_dir / "known.json"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
-    state["success"] = False
+    started = int(time.time())
+    store = Store("openvas", Path(env["STATE_DIR"]))
+    complete, gauges = False, {}
     try:
-        hosts = read_targets(env)
+        seen = read_port_scan(env)
+        skip = {entry.lower() for entry in env["SKIP"].split()}
+        hosts = [h for h in seen if h["ports"] and not {h["ip"], h["id"]} & skip]
         gmp = wait_for_gvmd(env)
         remove_old(gmp)
         config = create_config(gmp, set(env["EXCLUDED_FAMILIES"].split("|")))
@@ -272,28 +242,18 @@ def main(env: dict) -> int:
         missing = set(env["ALWAYS_ON"].split()) - {r["ip"] for r in results}
         if missing:
             raise ScanError(f"no results for {' '.join(sorted(missing))}")
-        findings = {finding_key(r): r for r in results if r["severity"] != "info"}
-        # The first scan is the starting point. Everything in it is old news.
-        first = not known_file.exists()
-        known = {} if first else json.loads(known_file.read_text())
-        new = update_known(known, findings, int(time.time()))
-        new = [] if first else new
-        ordered = sorted(findings.values(), key=lambda f: -f["score"])
-        write_atomic(known_file, json.dumps(known, indent=1, sort_keys=True))
-        write_atomic(state_dir / "latest.json", json.dumps(ordered, indent=1))
-        write_atomic(state_dir / "new.txt", "".join(
-            f"{findings[k]['severity']}: {findings[k]['name']} on {findings[k]['ip']} {findings[k]['port']}\n" for k in new))
-        state.update(success=True, hosts=len(hosts), findings=count(results),
-                     new_findings=count([findings[k] for k in new]),
-                     last_success_timestamp_seconds=int(time.time()))
+        found = {finding_key(r): r for r in results if r["severity"] != "info"}
+        update_ledger(store.ledger,
+                      {k: {"kind": f["severity"], "text": f"{f['name']} on {f['ip']} {f['port']}"} for k, f in found.items()},
+                      lambda key: was_covered(key, seen), int(time.time()))
+        store.save_ledger()
+        write_atomic(store.dir / "latest.json",
+                     json.dumps(sorted(found.values(), key=lambda f: -f["score"]), indent=1))
+        gauges = {"hosts": len(hosts), "findings": count(list(found.values()))}
+        complete = True
     except (ScanError, OSError) as error:
         print(error, file=sys.stderr)
-    state["last_run_timestamp_seconds"] = int(time.time())
-    state["duration_seconds"] = state["last_run_timestamp_seconds"] - started
-    write_atomic(state_file, json.dumps(state))
-    Path(env["METRICS_FILE"]).write_text(render_metrics(state))
-    print(json.dumps(state))
-    return 0 if state["success"] else 1
+    return store.finish(env["METRICS_FILE"], started, complete, gauges)
 
 
 if __name__ == "__main__":

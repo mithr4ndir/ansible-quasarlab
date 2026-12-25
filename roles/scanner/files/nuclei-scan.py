@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run Nuclei against the lab's sites and report what is new.
+"""Run Nuclei against the lab's sites and report what is open.
 
 Writes to STATE_DIR, readable by the scanner account only:
   latest.jsonl  the findings of the last complete scan
-  known.json    when each finding was first and last seen
+  known.json    every finding, whether it is open and whether it was accepted
   scan.log      what Nuclei printed
 
 Prometheus gets counts by severity, never a finding: the list of weak spots
@@ -24,9 +24,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
-# A finding not seen for this long counts as new again when it comes back.
-FORGET_AFTER = 30 * 86400
+from scanner_common import KINDS, Store, update_ledger
+
+SEVERITIES = KINDS["nuclei"]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -69,50 +69,11 @@ def read_findings(path: Path) -> dict[str, dict]:
     return findings
 
 
-def update_known(known: dict, findings: dict[str, dict], now: int) -> list[str]:
-    """Record the findings and return the keys that are new."""
-    new = [key for key in findings if key not in known]
-    for key, finding in findings.items():
-        entry = known.setdefault(key, {"first_seen": now})
-        entry.update(last_seen=now, severity=severity(finding))
-    for key in [k for k, v in known.items() if now - v["last_seen"] > FORGET_AFTER]:
-        del known[key]
-    return new
-
-
 def count(findings: list[dict]) -> dict[str, int]:
-    totals = dict.fromkeys(SEVERITIES, 0)
+    totals = {f'{{severity="{s}"}}': 0 for s in SEVERITIES}
     for finding in findings:
-        totals[severity(finding)] += 1
+        totals[f'{{severity="{severity(finding)}"}}'] += 1
     return totals
-
-
-def write_atomic(path: Path, text: str) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text)
-    temporary.replace(path)
-
-
-def render_metrics(state: dict) -> str:
-    lines = []
-
-    def gauge(name: str, text: str, samples: list[tuple[str, float]]) -> None:
-        lines.extend([f"# HELP {name} {text}", f"# TYPE {name} gauge"])
-        lines.extend(f"{name}{labels} {value}" for labels, value in samples)
-
-    gauge("scanner_nuclei_success", "Whether the last scan was complete (1) or not (0).",
-          [("", int(state["success"]))])
-    gauge("scanner_nuclei_last_run_timestamp_seconds", "When the last scan ended.", [("", state["last_run"])])
-    gauge("scanner_nuclei_last_success_timestamp_seconds", "When the last complete scan ended, 0 for never.",
-          [("", state.get("last_success", 0))])
-    gauge("scanner_nuclei_duration_seconds", "How long the last scan took.", [("", state["duration"])])
-    gauge("scanner_nuclei_site_up", "Whether the site answered before the scan.",
-          [(f'{{site="{site}"}}', int(up)) for site, up in sorted(state["sites"].items())])
-    for name, text in (("findings", "Findings of the last complete scan."),
-                       ("new_findings", "Findings of the last complete scan that were not known before.")):
-        gauge(f"scanner_nuclei_{name}", text,
-              [(f'{{severity="{s}"}}', state.get(name, {}).get(s, 0)) for s in SEVERITIES])
-    return "\n".join(lines) + "\n"
 
 
 def run_nuclei(env: dict, state_dir: Path, sites: list[str], output: Path) -> bool:
@@ -148,41 +109,33 @@ def run_nuclei(env: dict, state_dir: Path, sites: list[str], output: Path) -> bo
     return True
 
 
+def text(finding: dict) -> str:
+    name = (finding.get("info") or {}).get("name") or finding.get("template-id")
+    return f"{name} at {finding.get('matched-at') or finding.get('host')}"
+
+
 def main(env: dict) -> int:
-    state_dir, started = Path(env["STATE_DIR"]), int(time.time())
+    started = int(time.time())
+    store = Store("nuclei", Path(env["STATE_DIR"]))
     sites = env["SITES"].split()
-    state_file, known_file = state_dir / "state.json", state_dir / "known.json"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
-    state["sites"] = {site: site_answers(site) for site in sites}
-    up = [site for site, answers in state["sites"].items() if answers]
+    up = [site for site in sites if site_answers(site)]
     for site in sorted(set(sites) - set(up)):
         print(f"{site} does not answer", file=sys.stderr)
+    gauges = {"site_up": {f'{{site="{site}"}}': int(site in up) for site in sites}}
 
-    output = state_dir / "running.jsonl"
+    output = store.dir / "running.jsonl"
     output.unlink(missing_ok=True)
-    complete = bool(up) and run_nuclei(env, state_dir, up, output)
-    if complete and len(up) == len(sites):
+    complete = bool(up) and run_nuclei(env, store.dir, up, output) and len(up) == len(sites)
+    if complete:
         # Nuclei writes no file when it finds nothing.
         output.touch()
         findings = read_findings(output)
-        first = not known_file.exists()
-        known = {} if first else json.loads(known_file.read_text())
-        new = update_known(known, findings, int(time.time()))
-        write_atomic(known_file, json.dumps(known, indent=1, sort_keys=True))
-        output.replace(state_dir / "latest.jsonl")
-        # The first scan is the starting point. Everything in it is old news.
-        state["new_findings"] = count([] if first else [findings[k] for k in new])
-        state["findings"] = count(list(findings.values()))
-        state["last_success"] = int(time.time())
-        state["success"] = True
-    else:
-        state["success"] = False
-    state["last_run"] = int(time.time())
-    state["duration"] = state["last_run"] - started
-    write_atomic(state_file, json.dumps(state))
-    Path(env["METRICS_FILE"]).write_text(render_metrics(state))
-    print(json.dumps({k: state.get(k) for k in ("success", "duration", "findings", "new_findings")}))
-    return 0 if state["success"] else 1
+        update_ledger(store.ledger, {k: {"kind": severity(f), "text": text(f)} for k, f in findings.items()},
+                      lambda key: True, int(time.time()))
+        store.save_ledger()
+        output.replace(store.dir / "latest.jsonl")
+        gauges["findings"] = count(list(findings.values()))
+    return store.finish(env["METRICS_FILE"], started, complete, gauges)
 
 
 if __name__ == "__main__":

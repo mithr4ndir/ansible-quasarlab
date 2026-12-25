@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 ROLE = REPO / "roles/scanner"
 DEFAULTS = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
 
+sys.path.insert(0, str(ROLE / "files"))
 spec = importlib.util.spec_from_file_location("nuclei_scan", ROLE / "files/nuclei-scan.py")
 scan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan)
@@ -58,6 +60,10 @@ sys.exit(int((here / "rc").read_text()) if (here / "rc").exists() else 0)
             return scan.main(env)
 
         @staticmethod
+        def open(kind: str) -> int:
+            return int(Lab.metric(f'scanner_open_findings{{scan="nuclei",kind="{kind}"}}'))
+
+        @staticmethod
         def metric(name: str) -> float:
             line = next(x for x in (tmp_path / "m.prom").read_text().splitlines() if x.startswith(name + " "))
             return float(line.rsplit(" ", 1)[1])
@@ -65,19 +71,14 @@ sys.exit(int((here / "rc").read_text()) if (here / "rc").exists() else 0)
     return Lab
 
 
-def test_first_scan_is_the_baseline(lab):
-    assert lab.run(finding("one")) == 0
-    assert lab.metric('scanner_nuclei_findings{severity="high"}') == 1
-    assert lab.metric('scanner_nuclei_new_findings{severity="high"}') == 0
-
-
-def test_only_a_new_finding_counts_as_new(lab):
-    lab.run(finding("one"))
-    lab.run(finding("one"), finding("two", "critical"), finding("one", host="b.example"))
-    assert lab.metric('scanner_nuclei_new_findings{severity="critical"}') == 1
-    assert lab.metric('scanner_nuclei_new_findings{severity="high"}') == 1
-    lab.run(finding("one"), finding("two", "critical"), finding("one", host="b.example"))
-    assert lab.metric('scanner_nuclei_new_findings{severity="critical"}') == 0
+def test_a_finding_is_open_until_a_scan_no_longer_sees_it(lab):
+    assert lab.run(finding("one"), finding("one", host="b.example"), finding("two", "critical")) == 0
+    assert (lab.open("high"), lab.open("critical")) == (2, 1)
+    assert lab.metric('scanner_nuclei_findings{severity="high"}') == 2
+    lab.run(finding("one"), finding("two", "critical"))
+    assert (lab.open("high"), lab.open("critical")) == (1, 1)
+    lab.run()
+    assert (lab.open("high"), lab.open("critical")) == (0, 0)
 
 
 def test_a_failed_scan_reports_failure_and_keeps_the_old_findings(lab):
@@ -85,7 +86,7 @@ def test_a_failed_scan_reports_failure_and_keeps_the_old_findings(lab):
     (lab.dir / "rc").write_text("1")
     assert lab.run() == 1
     assert lab.metric("scanner_nuclei_success") == 0
-    assert lab.metric('scanner_nuclei_findings{severity="high"}') == 1
+    assert lab.open("high") == 1
     assert "one" in (lab.state_dir / "latest.jsonl").read_text()
 
 
@@ -107,15 +108,6 @@ def test_metrics_do_not_name_a_finding(lab):
     lab.run()
     lab.run(finding("CVE-2099-0001"))
     assert "CVE" not in (lab.dir / "m.prom").read_text()
-
-
-def test_a_finding_that_comes_back_after_a_month_is_new_again():
-    known: dict = {}
-    findings = {"k": finding("one")}
-    assert scan.update_known(known, findings, 1000) == ["k"]
-    assert scan.update_known(known, findings, 2000) == []
-    scan.update_known(known, {}, 2000 + scan.FORGET_AFTER + 1)
-    assert scan.update_known(known, findings, 2000 + scan.FORGET_AFTER + 2) == ["k"]
 
 
 def test_the_scan_is_gentle_and_private(lab):

@@ -25,7 +25,7 @@ Environment=SETTLE_TIME=120
 Environment=SCAN_TIMEOUT={{ scanner_openvas_timeout_seconds }}
 # The + runs these two as root and outside the restrictions below.
 ExecStartPre=+/usr/local/sbin/openvas-stack start
-ExecStart=/usr/bin/python3 /usr/local/bin/openvas-scan
+ExecStart=/usr/bin/python3 /usr/local/lib/scanner/openvas-scan.py
 ExecStopPost=+/usr/local/sbin/openvas-stack stop
 # Longer than the script's own limits, so the script gets to report a timeout.
 TimeoutStartSec={{ scanner_openvas_start_timeout_seconds + scanner_openvas_timeout_seconds + 3600 }}

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -19,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 ROLE = REPO / "roles/scanner"
 DEFAULTS = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
 
+sys.path.insert(0, str(ROLE / "files"))
 spec = importlib.util.spec_from_file_location("openvas_scan", ROLE / "files/openvas-scan.py")
 scan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan)
@@ -70,10 +72,10 @@ def lab(tmp_path, monkeypatch):
     state.mkdir()
     ports = tmp_path / "nmap.json"
     ports.write_text(json.dumps([
-        {"id": "aa", "ip": "192.0.2.1", "ports": ["22/tcp", "443/tcp", "53/udp"]},
-        {"id": "bb", "ip": "192.0.2.2", "ports": ["80/tcp"]},
-        {"id": "cc", "ip": "192.0.2.3", "ports": []},
-        {"id": "dd", "ip": "192.0.2.4", "ports": ["9100/tcp"]},
+        {"id": "aa", "ip": "192.0.2.1", "ports": ["22/tcp", "443/tcp", "53/udp"], "timed_out": False},
+        {"id": "bb", "ip": "192.0.2.2", "ports": ["80/tcp"], "timed_out": False},
+        {"id": "cc", "ip": "192.0.2.3", "ports": [], "timed_out": False},
+        {"id": "dd", "ip": "192.0.2.4", "ports": ["9100/tcp"], "timed_out": False},
     ]))
     env = {"SOCKET": "x", "PASSWORD_FILE": str(tmp_path / "pw"), "STATE_DIR": str(state),
            "METRICS_FILE": str(tmp_path / "m.prom"), "NMAP_RESULTS": str(ports), "SKIP": "DD",
@@ -97,6 +99,12 @@ def lab(tmp_path, monkeypatch):
                         if x.startswith(f"scanner_openvas_{name} "))
             return int(line.rsplit(" ", 1)[1])
 
+        @staticmethod
+        def open(kind: str) -> int:
+            line = next(x for x in (tmp_path / "m.prom").read_text().splitlines()
+                        if x.startswith(f'scanner_open_findings{{scan="openvas",kind="{kind}"}}'))
+            return int(line.split()[-1])
+
         @classmethod
         def sent(cls, name: str) -> str:
             return next(r for r in cls.gvmd.requests if r.startswith(f"<{name}"))
@@ -104,16 +112,27 @@ def lab(tmp_path, monkeypatch):
     return Lab
 
 
-def test_first_scan_is_the_baseline_and_a_later_find_is_new(lab):
-    assert lab.run(result("one", 9.8), result("log", 0.0)) == 0
-    assert lab.metric('findings{severity="critical"}') == 1
-    assert lab.metric('new_findings{severity="critical"}') == 0
-    assert lab.run(result("one", 9.8), result("two", 7.5, "192.0.2.2", "80/tcp"), result("log", 0.0)) == 0
-    assert lab.metric('new_findings{severity="critical"}') == 0
-    assert lab.metric('new_findings{severity="high"}') == 1
-    assert (lab.state_dir / "new.txt").read_text() == "high: two on 192.0.2.2 80/tcp\n"
+def test_a_finding_is_open_until_a_scan_no_longer_sees_it(lab):
+    hole, other = result("one", 9.8), result("two", 7.5, "192.0.2.2", "80/tcp")
+    assert lab.run(hole, other, result("log", 0.0)) == 0
+    assert (lab.open("critical"), lab.open("high")) == (1, 1)
     first = json.loads((lab.state_dir / "latest.json").read_text())[0]
     assert (first["name"], first["cves"], first["solution"]) == ("one", ["CVE-2099-1"], "Update it")
+    lab.run(hole, other)
+    assert (lab.open("critical"), lab.open("high")) == (1, 1)
+    lab.run(result("log", 0.0), other)
+    assert (lab.open("critical"), lab.open("high")) == (0, 1)
+
+
+def test_a_device_that_is_away_has_not_been_fixed(lab):
+    lab.run(result("one", 5.0), result("two", 7.5, "192.0.2.2", "80/tcp"))
+    everything = json.loads(lab.ports_file.read_text())
+    lab.ports_file.write_text(json.dumps([h for h in everything if h["id"] != "bb"]))
+    lab.run(result("one", 5.0))
+    assert lab.open("high") == 1
+    lab.ports_file.write_text(json.dumps(everything))
+    lab.run(result("one", 5.0))
+    assert lab.open("high") == 0
 
 
 def test_it_scans_the_open_ports_of_everything_not_skipped(lab):
@@ -148,7 +167,7 @@ def test_only_its_own_leftovers_are_removed(lab):
 @pytest.mark.parametrize("broken", ["interrupted", "router missing", "old tests", "no port scan", "old port scan"])
 def test_a_broken_scan_reports_failure_and_keeps_what_was_known(lab, broken):
     lab.run(result("one", 9.8))
-    names = ("known.json", "latest.json", "new.txt")
+    names = ("known.json", "latest.json")
     before = [(lab.state_dir / n).read_text() for n in names]
     results, behaviour = [result("two", 9.8)], {}
     if broken == "interrupted":

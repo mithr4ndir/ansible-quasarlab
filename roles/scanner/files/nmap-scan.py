@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Look for every device and open port on the LAN and report what is new.
+"""Look for every device and open port on the LAN and report what is unexpected.
 
 Writes to STATE_DIR, readable by the scanner account only:
   latest.json  every device and its open ports in the last complete scan
-  new.txt      what that scan found that earlier ones did not
-  known.json   when each device and port was first and last seen
+  known.json   every device and port, whether it is there and whether it was accepted
   scan.log     what Nmap printed
 
 Prometheus gets counts, never an address or a port. A scan that fails or does
@@ -23,9 +22,7 @@ import time
 from pathlib import Path
 
 from defusedxml import ElementTree
-
-# A device or port not seen for this long counts as new again when it comes back.
-FORGET_AFTER = 90 * 86400
+from scanner_common import Store, update_ledger, write_atomic
 
 
 def in_range(address: str, span: str) -> bool:
@@ -72,51 +69,25 @@ def ignored(host: dict, port: str, rules: list[str]) -> bool:
     return False
 
 
-def entries(hosts: list[dict], rules: list[str]) -> dict[str, str]:
-    """What there is to know, as key to readable text."""
+def findings(hosts: list[dict], rules: list[str]) -> dict[str, dict]:
+    """Every device and every open port, by a key that starts with what it is about."""
     found = {}
     for host in hosts:
         label = " ".join(x for x in (host["ip"], host["id"] if host["id"] != host["ip"] else "",
                                      host["name"], host["vendor"]) if x)
         if not host["service"]:
-            found[f"device|{host['id']}"] = f"new device: {label}"
+            found[f"device|{host['id']}"] = {"kind": "device", "text": label}
         for port in host["ports"]:
             if not ignored(host, port, rules):
-                found[f"port|{host['id']}|{port}"] = f"new open port: {port} on {label}"
+                found[f"port|{host['id']}|{port}"] = {"kind": "port", "text": f"{port} on {label}"}
     return found
 
 
-def update_known(known: dict, found: dict[str, str], now: int) -> list[str]:
-    """Record what was found and return the keys that are new."""
-    new = [key for key in found if key not in known]
-    for key in found:
-        known.setdefault(key, {"first_seen": now})["last_seen"] = now
-    for key in [k for k, v in known.items() if now - v["last_seen"] > FORGET_AFTER]:
-        del known[key]
-    return new
-
-
-def write_atomic(path: Path, text: str) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text)
-    temporary.replace(path)
-
-
-def render_metrics(state: dict) -> str:
-    lines = []
-    for name, text in (
-        ("success", "Whether the last scan was complete (1) or not (0)."),
-        ("last_run_timestamp_seconds", "When the last scan ended."),
-        ("last_success_timestamp_seconds", "When the last complete scan ended, 0 for never."),
-        ("duration_seconds", "How long the last scan took."),
-        ("devices", "Devices in the last complete scan."),
-        ("open_ports", "Open ports in the last complete scan."),
-        ("new_devices", "Devices in the last complete scan that were not known before."),
-        ("new_ports", "New open ports in the last complete scan on devices that were known before."),
-    ):
-        lines += [f"# HELP scanner_nmap_{name} {text}", f"# TYPE scanner_nmap_{name} gauge",
-                  f"scanner_nmap_{name} {int(state.get(name, 0))}"]
-    return "\n".join(lines) + "\n"
+def was_covered(key: str, hosts: list[dict]) -> bool:
+    """A device that is gone is gone. A port on a device that did not answer may still be open."""
+    kind, device = key.split("|")[:2]
+    # An ID with dots is a service address. Those do not sleep.
+    return kind == "device" or "." in device or device in {h["id"] for h in hosts if not h["timed_out"]}
 
 
 def run_nmap(env: dict, state_dir: Path, output: Path) -> bool:
@@ -139,13 +110,12 @@ def run_nmap(env: dict, state_dir: Path, output: Path) -> bool:
 
 
 def main(env: dict) -> int:
-    state_dir, started = Path(env["STATE_DIR"]), int(time.time())
-    state_file, known_file = state_dir / "state.json", state_dir / "known.json"
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
-    output = state_dir / "running.xml"
+    started = int(time.time())
+    store = Store("nmap", Path(env["STATE_DIR"]))
+    output = store.dir / "running.xml"
     output.unlink(missing_ok=True)
 
-    hosts = read_hosts(output, env["SERVICE_RANGE"]) if run_nmap(env, state_dir, output) else []
+    hosts = read_hosts(output, env["SERVICE_RANGE"]) if run_nmap(env, store.dir, output) else []
     seen = {host["ip"] for host in hosts if not host["timed_out"]}
     missing = [ip for ip in env["ALWAYS_ON"].split() if ip not in seen]
     if missing:
@@ -154,31 +124,16 @@ def main(env: dict) -> int:
         if host["timed_out"]:
             print(f"{host['ip']} was given up on after {env['HOST_TIMEOUT']}", file=sys.stderr)
 
-    state["success"] = bool(hosts) and not missing
-    if state["success"]:
-        found = entries(hosts, env["IGNORED_PORTS"].split())
-        # The first scan is the starting point. Everything in it is old news.
-        first = not known_file.exists()
-        known = {} if first else json.loads(known_file.read_text())
-        new = update_known(known, found, int(time.time()))
-        new = [] if first else new
-        new_devices = {key.split("|")[1] for key in new if key.startswith("device|")}
-        write_atomic(known_file, json.dumps(known, indent=1, sort_keys=True))
-        write_atomic(state_dir / "latest.json", json.dumps(hosts, indent=1))
-        write_atomic(state_dir / "new.txt", "".join(found[key] + "\n" for key in new))
-        state["devices"] = len({h["id"] for h in hosts if not h["service"]})
-        state["open_ports"] = sum(len(h["ports"]) for h in hosts)
-        state["new_devices"] = len(new_devices)
-        # The ports of a new device come with the device.
-        state["new_ports"] = sum(k.startswith("port|") and k.split("|")[1] not in new_devices for k in new)
-        state["last_success_timestamp_seconds"] = int(time.time())
+    complete, gauges = bool(hosts) and not missing, {}
+    if complete:
+        update_ledger(store.ledger, findings(hosts, env["IGNORED_PORTS"].split()),
+                      lambda key: was_covered(key, hosts), int(time.time()))
+        store.save_ledger()
+        write_atomic(store.dir / "latest.json", json.dumps(hosts, indent=1))
+        gauges = {"devices": len({h["id"] for h in hosts if not h["service"]}),
+                  "open_ports": sum(len(h["ports"]) for h in hosts)}
     output.unlink(missing_ok=True)
-    state["last_run_timestamp_seconds"] = int(time.time())
-    state["duration_seconds"] = state["last_run_timestamp_seconds"] - started
-    write_atomic(state_file, json.dumps(state))
-    Path(env["METRICS_FILE"]).write_text(render_metrics(state))
-    print(json.dumps(state))
-    return 0 if state["success"] else 1
+    return store.finish(env["METRICS_FILE"], started, complete, gauges)
 
 
 if __name__ == "__main__":

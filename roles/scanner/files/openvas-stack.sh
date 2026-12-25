@@ -32,7 +32,7 @@ case "${1:-}" in
         exit 1
         ;;
     stop)
-        compose stop --timeout 60
+        compose stop --timeout 15
         rm -f "$PASSWORD_FILE"
         # Every feed update leaves the previous image behind, over 2 GB a week.
         docker image prune --force >/dev/null
