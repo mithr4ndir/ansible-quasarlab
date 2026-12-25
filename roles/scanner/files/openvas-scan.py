@@ -88,8 +88,9 @@ def wait_for_gvmd(env: dict) -> Gmp:
             feed = feed_age(gmp)
             if feed is None:
                 ready_since, reason = None, "the feed is still loading"
-            elif gmp(f'<get_configs config_id="{FULL_AND_FAST}"/>').find("config") is None:
-                reason = "the scan profiles are still loading"
+            # Asking for this one by its id is an error until it is there.
+            elif all(c.get("id") != FULL_AND_FAST for c in gmp('<get_configs filter="rows=-1"/>').iter("config")):
+                ready_since, reason = None, "the scan profiles are still loading"
             elif feed > MAX_FEED_AGE:
                 raise ScanError(f"the vulnerability tests are {feed // 86400} days old")
             else:

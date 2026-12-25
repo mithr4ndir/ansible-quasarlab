@@ -37,10 +37,11 @@ def result(test: str, score: float, ip: str = "192.0.2.1", port: str = "443/tcp"
 class FakeGvmd:
     """Answers like gvmd did in a rehearsal on 2026-12-25 (GMP 22.7)."""
 
-    def __init__(self, results=(), status="Done", obeys=True, feed=None):
+    def __init__(self, results=(), status="Done", obeys=True, feed=None, profiles_after=0):
         self.results, self.status, self.obeys = results, status, obeys
         self.feed = feed or time.strftime("%Y%m%d%H%M", time.gmtime())
         self.kept = list(FAMILIES)
+        self.profiles_after = profiles_after
         self.requests: list[str] = []
 
     def __call__(self, request: str):
@@ -51,7 +52,12 @@ class FakeGvmd:
             body = f"<feed><type>NVT</type><version>{self.feed}</version></feed>"
         elif name == "get_nvt_families":
             body = "<families><family><max_nvt_count>199336</max_nvt_count></family></families>"
-        elif name == "get_configs" and "config_id" in request:
+        elif name == "get_configs" and "config_id" not in request:
+            self.profiles_after -= 1
+            body = f'<config id="{scan.FULL_AND_FAST}"/>' if self.profiles_after < 0 else ""
+        elif name == "get_configs" and self.profiles_after > 0:
+            raise scan.ScanError("gvmd refused <get_configs: Failed to find config")
+        elif name == "get_configs":
             body = "<config>" + "".join(f"<family><name>{f}</name></family>" for f in self.kept) + "</config>"
         elif name == "modify_config" and self.obeys:
             self.kept = re.findall(r"<family><name>(.*?)</name>", request)
@@ -156,6 +162,12 @@ def test_a_renamed_family_stops_the_scan(lab, monkeypatch):
     monkeypatch.setitem(lab.environment, "EXCLUDED_FAMILIES", "Brute force attacks|No such family")
     assert lab.run(result("one", 5.0)) == 1
     assert not any(r.startswith("<start_task") for r in lab.gvmd.requests)
+
+
+def test_it_waits_for_the_scan_profiles(lab):
+    """gvmd refuses to look up a profile it has not loaded. The first scan stopped there."""
+    assert lab.run(result("one", 5.0), profiles_after=3) == 0
+    assert lab.metric("success") == 1
 
 
 def test_only_its_own_leftovers_are_removed(lab):
