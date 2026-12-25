@@ -297,3 +297,10 @@ def test_the_devices_to_skip_are_written_the_way_the_port_scan_reports_them():
     skip = host["scanner_openvas_skip"]
     assert len(skip) == len(set(skip)) == 5
     assert all(re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) for mac in skip)
+
+
+def test_redis_has_room_for_what_a_scan_finds():
+    """It holds everything known about the hosts being scanned. With 1.5 GB the first scan died at 6%."""
+    compose = (ROLE / "templates/compose.yaml.j2").read_text()
+    redis = compose.split("\n  redis-server:\n")[1].split("\n\n")[0]
+    assert "mem_limit: 4g" in redis
