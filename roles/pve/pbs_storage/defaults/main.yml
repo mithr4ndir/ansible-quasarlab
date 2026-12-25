@@ -105,7 +105,12 @@ pbs_backup_exclude_templates: true
 # no exclusion was needed in the end. If it recurs, prefer dropping `hostpci`
 # from the idle guest's config over excluding it, and never reach for
 # backup=0 on its disks, which reports success and writes a useless archive.
-pbs_backup_exclude_vmids: [9000]
+#
+# vm130 and vm131 (game2-worker1 and game2-worker2) are deliberately not backed
+# up. Their only disk carries backup=0, so while they were in the job every run
+# wrote a snapshot with no disks in it and PbsBackupRestoresNothing fired. To
+# back one up, remove it here AND remove backup=0 from its disk.
+pbs_backup_exclude_vmids: [130, 131, 9000]
 # Retention is deliberately NOT set on the PVE job. PBS owns it via its own
 # prune job (roles/pbs: keep 1/7/4/3), so setting it here too would
 # mean two policies pruning the same datastore, and would additionally require

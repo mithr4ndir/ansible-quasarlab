@@ -192,7 +192,7 @@ Incidentally: nginx2 runs no nginx. It is the kube-apiserver LB, listening on
 ## Replication: pbs2 pulls from pbs1
 
 Until this existed every restore point in the lab sat on pbs1. The hourly
-vzdump job excludes `102,103,120,9000,9001,9002`, so the two backup servers
+vzdump job excludes `102,103,120,130,131,9000,9001,9002`, so the two backup servers
 back up neither themselves nor each other, and losing one VM lost every
 backup. pbs1 (vmid 103) runs on `pve` and pbs2 (vmid 120) on `pve2`, so one
 Proxmox host failure cannot take both.

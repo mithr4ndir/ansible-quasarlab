@@ -60,7 +60,7 @@ def test_pbs_guests_and_vacuous_backup_flag_guest_stay_excluded():
     # Regression guard on the three exclusions that predate vm122, so a later
     # edit to this list cannot drop one while adding another.
     assert set(DEFAULTS["pbs_backup_exclude_pbs_vmids"]) == {103, 120}
-    assert 9000 in DEFAULTS["pbs_backup_exclude_vmids"]
+    assert {130, 131, 9000} <= set(DEFAULTS["pbs_backup_exclude_vmids"])
     assert DEFAULTS["pbs_backup_exclude_templates"] is True
 
 
@@ -126,7 +126,7 @@ def test_computed_exclusion_renders_from_the_roles_own_expression():
     )
     rendered = env.from_string(expr).render(**context).strip()
 
-    assert rendered == "102,103,120,9000,9001,9002"
+    assert rendered == "102,103,120,130,131,9000,9001,9002"
 
     fields = rendered.split(",")
     for vmid in _excluded_vmids():
