@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/scanner)
+[Unit]
+Description=Look for new devices and open ports on the LAN every week
+
+[Timer]
+OnCalendar={{ scanner_nmap_on_calendar }}
+RandomizedDelaySec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

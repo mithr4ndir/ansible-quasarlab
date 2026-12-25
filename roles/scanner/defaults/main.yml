@@ -1,5 +1,6 @@
 ---
-# Nuclei against the sites behind the reverse proxy, from inside the LAN.
+# Nuclei against the sites behind the reverse proxy, from inside the LAN, and
+# Nmap over the LAN itself.
 #
 # SECURITY: this host runs community checks and parses hostile input, so it
 # gets no credentials for any other host. Keep it that way.
@@ -47,3 +48,28 @@ scanner_nuclei_timer_enabled: true
 # UTC. Clear of the backups (10:10) and the maintenance windows (11:30).
 scanner_nuclei_on_calendar: "*-*-* 07:20:00 UTC"
 scanner_nuclei_timeout_seconds: 10800
+
+# Nmap: every TCP port and a few UDP ports of everything on the LAN.
+scanner_nmap_network: 192.168.1.0/24
+# This host itself.
+scanner_nmap_exclude: [192.168.1.45]
+# A scan that did not see these did not work: router, Proxmox, proxy.
+scanner_nmap_always_on: [192.168.1.1, 192.168.1.10, 192.168.1.150]
+# The MetalLB pool. These addresses move between the Kubernetes nodes.
+scanner_nmap_service_range: 192.168.1.225-192.168.1.240
+# NodePorts are picked at random when a service is created. The same services
+# are seen on their own addresses in the range above.
+scanner_nmap_ignored_ports:
+  - 192.168.1.89:30000-32767
+  - 192.168.1.90:30000-32767
+  - 192.168.1.91:30000-32767
+# DNS, DHCP, TFTP, NTP, NetBIOS, SNMP, IPMI, UPnP, mDNS.
+scanner_nmap_udp_ports: [53, 67, 69, 123, 137, 161, 623, 1900, 5353]
+# Packets per second over all hosts together.
+scanner_nmap_max_rate: 1500
+scanner_nmap_host_timeout: 90m
+scanner_nmap_timeout_seconds: 10800
+# Off until the first results were reviewed.
+scanner_nmap_timer_enabled: false
+# UTC. Over before the Nuclei scan starts at 07:20.
+scanner_nmap_on_calendar: "Sun *-*-* 04:00:00 UTC"
