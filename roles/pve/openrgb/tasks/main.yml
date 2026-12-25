@@ -1,0 +1,39 @@
+---
+# OpenRGB was installed by hand to turn the LEDs off (rgb-off, rgb-on). Its
+# server has no login, listens on every address, and 0.9 has no option to change
+# that, so systemd drops what does not come from the host itself.
+- name: Look for the OpenRGB server
+  ansible.builtin.stat:
+    path: /etc/systemd/system/openrgb-server.service
+  register: pve_openrgb_unit
+
+- name: Keep the OpenRGB server to this host
+  when: pve_openrgb_unit.stat.exists
+  block:
+    - name: Create the drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/openrgb-server.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # SECURITY: systemd applies this to the running service on a reload. No
+    # restart, which would probe the hardware buses again.
+    - name: Allow only local connections
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/openrgb-server.service.d/local-only.conf
+        content: |
+          # Managed by Ansible (roles/pve/openrgb)
+          [Service]
+          IPAddressDeny=any
+          IPAddressAllow=localhost
+        owner: root
+        group: root
+        mode: "0644"
+      register: pve_openrgb_local_only
+
+    - name: Apply it # noqa: no-handler
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: pve_openrgb_local_only is changed

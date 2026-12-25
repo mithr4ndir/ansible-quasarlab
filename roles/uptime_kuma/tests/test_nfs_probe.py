@@ -256,7 +256,13 @@ def test_group_kill_takes_the_grandchildren_too(files: dict[str, Path]) -> None:
     result = bounded_call(probe.run_bounded, [str(exe)], timeout=1.0, kill_grace=1.0)
     assert result.timed_out
     assert result.elapsed < 1.0 + 2.0
-    assert not pid_alive(int(pidfile.read_text()))
+    # A killed process takes a moment to disappear on a busy machine. Left alone
+    # it would live for 120 seconds.
+    grandchild = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while pid_alive(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not pid_alive(grandchild)
 
 
 def test_escaped_grandchild_holding_the_pipes_cannot_stretch_the_deadline(
