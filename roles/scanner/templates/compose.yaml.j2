@@ -57,6 +57,7 @@ services:
   redis-server:
     <<: *service
     image: "{{ scanner_openvas_redis_image }}"
+    mem_limit: 4g
     volumes: ["redis_socket:/run/redis/"]
 
   pg-gvm-migrator:
