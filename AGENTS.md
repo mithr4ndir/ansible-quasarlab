@@ -13,7 +13,7 @@ command-center1 itself. Changes here reach real machines on a timer, so treat a 
   `/var/lib/ansible-quasarlab/repo`, force-synced to `origin/main` before every run
   (`scripts/lib/sync-repo.sh`), and abort the run if that sync fails.
   `ansible-proxmox.timer` fires hourly (`proxmox`, `vm_baseline`, `monitoring`,
-  `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`); `ansible-security.timer` every 30
+  `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner`); `ansible-security.timer` every 30
   minutes (`wazuh`, `crowdsec`). A push to `main` deploys within the hour.
 - Both directions of that matter: edits in `~/code` do not deploy until pushed, and
   diagnosing from `~/code` can be wrong because it drifts. On 2026-09-21 it was 30 commits

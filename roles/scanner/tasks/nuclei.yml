@@ -1,0 +1,26 @@
+---
+- name: Look for this Nuclei version
+  ansible.builtin.stat:
+    path: "/opt/nuclei/{{ scanner_nuclei_version }}/nuclei"
+  register: scanner_nuclei_binary
+
+- name: Download Nuclei
+  ansible.builtin.get_url:
+    url: "https://github.com/projectdiscovery/nuclei/releases/download/v{{ scanner_nuclei_version }}/nuclei_{{ scanner_nuclei_version }}_linux_amd64.zip"
+    dest: "/opt/nuclei/nuclei_{{ scanner_nuclei_version }}.zip"
+    checksum: "sha256:{{ scanner_nuclei_zip_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not scanner_nuclei_binary.stat.exists
+
+- name: Unpack Nuclei
+  ansible.builtin.unarchive:
+    src: "/opt/nuclei/nuclei_{{ scanner_nuclei_version }}.zip"
+    dest: "/opt/nuclei/{{ scanner_nuclei_version }}"
+    include: [nuclei]
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  when: not scanner_nuclei_binary.stat.exists and not ansible_check_mode

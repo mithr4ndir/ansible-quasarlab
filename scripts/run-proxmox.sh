@@ -123,7 +123,7 @@ declare -A playbook_changed_hosts
 declare -A playbook_total_changed
 
 # Run playbooks (don't exit on failure — we still need to rotate logs and write metrics)
-for playbook in proxmox.yml vm_baseline.yml monitoring.yml jellyfin.yml authentik.yml lb_setup.yml deploy-ha.yml; do
+for playbook in proxmox.yml vm_baseline.yml monitoring.yml jellyfin.yml authentik.yml lb_setup.yml deploy-ha.yml scanner.yml; do
     echo "=== Running ${playbook} ===" >> "$LOGFILE"
     tmpfile=$(mktemp)
     # shellcheck disable=SC2086  # INVENTORY_ARGS is a word list by design

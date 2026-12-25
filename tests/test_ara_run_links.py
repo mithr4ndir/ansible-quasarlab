@@ -69,7 +69,7 @@ COPIED = [
 
 PROXMOX_PLAYBOOKS = [
     "proxmox.yml", "vm_baseline.yml", "monitoring.yml", "jellyfin.yml",
-    "authentik.yml", "lb_setup.yml", "deploy-ha.yml",
+    "authentik.yml", "lb_setup.yml", "deploy-ha.yml", "scanner.yml",
 ]
 SECURITY_PLAYBOOKS = ["wazuh.yml", "crowdsec.yml"]
 

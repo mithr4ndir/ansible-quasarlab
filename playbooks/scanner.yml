@@ -1,0 +1,6 @@
+---
+- name: Configure the vulnerability scanner
+  hosts: scanner
+  become: true
+  roles:
+    - scanner

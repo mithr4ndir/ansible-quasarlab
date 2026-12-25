@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/scanner)
+[Unit]
+Description=Scan the sites behind the reverse proxy every day
+
+[Timer]
+OnCalendar={{ scanner_nuclei_on_calendar }}
+RandomizedDelaySec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target
