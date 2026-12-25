@@ -277,3 +277,11 @@ def test_stop_stops_the_containers_and_forgets_the_password(stack):
     assert not (stack.dir / "password").exists()
     calls = (stack.dir / "calls").read_text()
     assert " stop " in calls and "down" not in calls
+
+
+def test_the_devices_to_skip_are_written_the_way_the_port_scan_reports_them():
+    """An entry that matches nothing would be scanned after all."""
+    host = yaml.safe_load((REPO / "host_vars/scanner1/vars.yml").read_text())
+    skip = host["scanner_openvas_skip"]
+    assert len(skip) == len(set(skip)) == 5
+    assert all(re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) for mac in skip)

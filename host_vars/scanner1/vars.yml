@@ -14,3 +14,13 @@ unattended_upgrades_needrestart_leave_running:
   - '^nuclei-scan'
   - '^nmap-scan'
   - '^openvas-scan'
+
+# Not tested by OpenVAS: a frozen one needs somebody on site to restart it, and
+# without the router, the switch or the Wi-Fi nobody can help from outside.
+# MAC addresses, because DHCP can hand out another IP.
+scanner_openvas_skip:
+  - "00:e0:97:1d:49:57" # router
+  - "bc:07:1d:76:4e:af" # switch
+  - "b2:98:b5:db:03:bf" # Wi-Fi
+  - "c0:91:b9:43:ad:cf" # Amazon device
+  - "e8:d8:7e:60:6c:93" # Amazon device
