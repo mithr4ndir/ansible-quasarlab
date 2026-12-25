@@ -85,3 +85,37 @@ map "$ql_password_lan_only_host$ql_from_lan$ql_password_form$ql_password_basic" 
     "1010" 1;
     "1011" 1;
 }
+
+# Hosts that never serve /metrics (npm_access_log_no_metrics_hosts), from
+# anywhere. $uri is decoded and normalized, see above.
+map $host $ql_no_metrics_host {
+    default 0;
+{% for host in npm_access_log_no_metrics_hosts %}
+    {{ host }} 1;
+{% endfor %}
+}
+
+map "$ql_no_metrics_host:$uri" $ql_metrics_deny {
+    default 0;
+    "~*^1:/+metrics(/|$)" 1;
+}
+
+# HTTPS-only hosts (npm_access_log_https_only_hosts).
+map $host $ql_https_only_host {
+    default 0;
+{% for host in npm_access_log_https_only_hosts %}
+    {{ host }} 1;
+{% endfor %}
+}
+
+# Let's Encrypt checks over plain HTTP, so an ACME path is not redirected.
+map "$ql_https_only_host:$scheme:$ql_acme_challenge" $ql_https_redirect {
+    default 0;
+    "1:http:0" 1;
+}
+
+# Empty means no header is added, so other hosts keep what NPM sends.
+map "$ql_https_only_host:$scheme" $ql_hsts {
+    default "";
+    "1:https" "max-age=31536000";
+}

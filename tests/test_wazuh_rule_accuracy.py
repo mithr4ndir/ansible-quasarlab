@@ -119,6 +119,14 @@ class RuleDefinitions(unittest.TestCase):
             with self.subTest(loud=name):
                 self.assertIsNone(pattern.search(text))
 
+    def test_only_the_scanner_itself_may_scan(self):
+        rule = rules()["100202"]
+        self.assertEqual((rule.get("level"), rule.findtext("if_sid")), ("0", "100201"))
+        pattern = re.compile(rule.findtext("field"))
+        self.assertRegex("192.168.1.45", pattern)
+        for other in ("192.168.1.145", "192.168.1.4", "192.168.1.451", "192.168.3.45"):
+            self.assertNotRegex(other, pattern)
+
     def test_only_ha_heartbeats_are_ignored_not_ha_policy(self):
         m = re.search(r'<ignore type="sregex">(\^/etc/pve/ha/[^<]+)</ignore>', AGENT_CONF.read_text())
         self.assertIsNotNone(m)
@@ -144,8 +152,9 @@ out = {}
 for name, events in json.load(sys.stdin).items():
     token, got = None, []
     for location, line in events:
-        p = {"event": "2026-12-24T18:00:00.000000+00:00 host1 " + line,
-             "log_format": "syslog", "location": location}
+        raw = line.startswith("{")
+        p = {"event": line if raw else "2026-12-24T18:00:00.000000+00:00 host1 " + line,
+             "log_format": "json" if raw else "syslog", "location": location}
         if token: p["token"] = token
         d = call(p); token = d["token"]; r = d["output"].get("rule", {})
         got.append([r.get("id"), r.get("level")])
@@ -237,6 +246,31 @@ class RuleBehaviour(unittest.TestCase):
             "bad user, ten sources": "100060",
             "real user, ten hosts": "5760",
         })
+
+    def test_web_scan_from_inside(self):
+        def hit(client, status=404, n=0):
+            return ("(npm) any->/opt/npm/data/logs/json/access.log", json.dumps({
+                "time": "1798184817.123", "site": "graphy.herro.me", "requested_host": "graphy.herro.me",
+                "client": client, "method": "GET", "scheme": "https", "protocol": "HTTP/1.1",
+                "path": f"/x{n}", "status": status, "bytes": 1, "user_agent": "x"}))
+        got = self.run_cases({
+            "scan": [hit("192.168.1.77", n=i) for i in range(100)],
+            "one short": [hit("192.168.1.77", n=i) for i in range(99)],
+            "vpn": [hit("192.168.3.2", 403, i) for i in range(100)],
+            "scanner1": [hit("192.168.1.45", n=i) for i in range(100)],
+            "similar address": [hit("192.168.1.145", n=i) for i in range(100)],
+            "two clients": [hit(f"192.168.1.{70 + i % 2}", n=i) for i in range(120)],
+            "successful requests": [hit("192.168.1.77", 200, i) for i in range(100)],
+            "outside": [hit("45.110.3.4", n=i) for i in range(100)],
+        })
+        last = {n: ev[-1] for n, ev in got.items()}
+        for name in ("scan", "vpn", "similar address"):
+            self.assertEqual(last[name], ["100201", 12], name)
+        self.assertEqual(last["scanner1"], ["100202", 0])
+        for name in ("one short", "two clients"):
+            self.assertEqual(last[name][0], "100200", name)
+        for name in ("successful requests", "outside"):
+            self.assertNotIn(last[name][0], ("100200", "100201"), name)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,4 @@
+# Managed by Ansible (roles/unattended_upgrades)
+{% for unit in unattended_upgrades_needrestart_leave_running %}
+$nrconf{override_rc}{qr({{ unit }})} = 0;
+{% endfor %}

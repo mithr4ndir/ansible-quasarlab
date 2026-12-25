@@ -59,3 +59,7 @@ node_exporter_software_versions_pfsense_enabled: true
 # (roles/cmd_center/tasks/pfsense_syslog_heal.yml). Same reason: the secret
 # cache with pfsense_api_key lives on this host.
 cmd_center_pfsense_syslog_heal_enabled: true
+
+# The scheduled playbook runs, up to an hour long.
+unattended_upgrades_needrestart_leave_running:
+  - '^ansible-'

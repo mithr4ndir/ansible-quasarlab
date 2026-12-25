@@ -26,3 +26,7 @@ wazuh_agent_package_version: "4.14.11-1"
 #
 # Set for the detlab group in group_vars/detlab.yml.
 wazuh_agent_disable_active_response: false
+
+# The JSON access log of the npm_access_log role. Only refused requests (4xx)
+# are sent, for the web scan rules 100200 to 100202. Empty: no such log here.
+wazuh_agent_npm_access_log: ""
