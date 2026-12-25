@@ -1,0 +1,47 @@
+---
+# Ubuntu's own packages, so unattended-upgrades keeps them patched.
+- name: Install Docker with the compose plugin
+  ansible.builtin.apt:
+    name: [docker.io, docker-compose-v2]
+    state: present
+
+- name: Start Docker
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Create the directory for the OpenVAS containers
+  ansible.builtin.file:
+    path: /opt/openvas
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# gvmd takes this directory over when it starts, so the owner is not set here.
+# Its parent keeps everyone but the scanner account and root out.
+- name: Create the directory for the gvmd socket
+  ansible.builtin.file:
+    path: "{{ scanner_state_dir }}/gvmd-socket"
+    state: directory
+    mode: "0755"
+
+- name: Describe the OpenVAS containers
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: /opt/openvas/compose.yaml
+    owner: root
+    group: root
+    mode: "0644"
+    validate: docker compose -f %s config --quiet
+  when: not ansible_check_mode
+
+- name: Install the script that starts and stops the containers
+  ansible.builtin.copy:
+    src: openvas-stack.sh
+    dest: /usr/local/sbin/openvas-stack
+    owner: root
+    group: root
+    mode: "0755"

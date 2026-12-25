@@ -19,6 +19,7 @@
     - "{{ scanner_state_dir }}"
     - "{{ scanner_state_dir }}/nuclei"
     - "{{ scanner_state_dir }}/nmap"
+    - "{{ scanner_state_dir }}/openvas"
 
 - name: Send the scanned sites to the proxy
   ansible.builtin.blockinfile:
@@ -56,6 +57,9 @@
 - name: Install Nuclei
   ansible.builtin.include_tasks: nuclei.yml
 
+- name: Install OpenVAS
+  ansible.builtin.include_tasks: openvas.yml
+
 - name: Install the scan scripts
   ansible.builtin.copy:
     src: "{{ item }}.py"
@@ -66,6 +70,7 @@
   loop:
     - nuclei-scan
     - nmap-scan
+    - openvas-scan
 
 # The scripts cannot create files in the metrics directory, only fill these.
 - name: Create the metrics files the scans write
@@ -80,6 +85,7 @@
   loop:
     - scanner_nuclei.prom
     - scanner_nmap.prom
+    - scanner_openvas.prom
 
 - name: Install the scan services and timers
   ansible.builtin.template:
@@ -93,6 +99,8 @@
     - nuclei-scan.timer
     - nmap-scan.service
     - nmap-scan.timer
+    - openvas-scan.service
+    - openvas-scan.timer
   notify: Reload systemd for the scanner
 
 - name: Flush handlers so the timers start on the new units
@@ -108,4 +116,6 @@
       enabled: "{{ scanner_nuclei_timer_enabled }}"
     - name: nmap-scan.timer
       enabled: "{{ scanner_nmap_timer_enabled }}"
+    - name: openvas-scan.timer
+      enabled: "{{ scanner_openvas_timer_enabled }}"
   when: not ansible_check_mode

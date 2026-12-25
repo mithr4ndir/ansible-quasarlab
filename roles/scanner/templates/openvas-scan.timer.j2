@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/scanner)
+[Unit]
+Description=Check the LAN for known vulnerabilities every week
+
+[Timer]
+OnCalendar={{ scanner_openvas_on_calendar }}
+RandomizedDelaySec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

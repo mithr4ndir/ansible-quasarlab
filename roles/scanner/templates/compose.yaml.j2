@@ -1,0 +1,158 @@
+# Managed by Ansible (roles/scanner). Local edits are overwritten.
+# Greenbone Community Edition, cut down to what a scheduled scan needs. After
+# https://greenbone.github.io/docs/latest/_static/compose.yaml
+#
+# SECURITY: no web interface and no published port. The only way in is the
+# gvmd socket, in a directory only the scanner account and root can enter.
+# Left out as well: the SCAP and CERT data. The tests bring their own scores.
+#
+# openvas-stack starts this for a scan and stops it after, so nothing restarts
+# by itself.
+name: openvas
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-service: &service
+  restart: "no"
+  logging: *logging
+  mem_limit: 1500m
+  pids_limit: 1024
+
+services:
+  # The three feeds are not pinned: a scanner is worth what its newest tests
+  # are. Their content is signed and the scanner checks the signatures.
+  vulnerability-tests:
+    <<: *service
+    image: registry.community.greenbone.net/community/vulnerability-tests:latest
+    environment: {FEED_RELEASE: "24.10", KEEP_ALIVE: "1"}
+    volumes: ["vt_data:/mnt"]
+  notus-data:
+    <<: *service
+    image: registry.community.greenbone.net/community/notus-data:latest
+    environment: {KEEP_ALIVE: "1"}
+    volumes: ["notus_data:/mnt"]
+  data-objects:
+    <<: *service
+    image: registry.community.greenbone.net/community/data-objects:latest
+    environment: {FEED_RELEASE: "24.10", KEEP_ALIVE: "1"}
+    volumes: ["data_objects:/mnt"]
+  # Unused, but gvmd loads no scan profile when this directory is missing.
+  report-formats:
+    <<: *service
+    image: registry.community.greenbone.net/community/report-formats:latest
+    environment: {FEED_RELEASE: "24.10", KEEP_ALIVE: "1"}
+    volumes: ["data_objects:/mnt"]
+    depends_on:
+      data-objects: {condition: service_healthy}
+
+  gpg-data:
+    <<: *service
+    image: "{{ scanner_openvas_gpg_data_image }}"
+    volumes: ["gpg_data:/mnt"]
+
+  redis-server:
+    <<: *service
+    image: "{{ scanner_openvas_redis_image }}"
+    volumes: ["redis_socket:/run/redis/"]
+
+  pg-gvm-migrator:
+    <<: *service
+    image: "{{ scanner_openvas_pg_gvm_migrator_image }}"
+    volumes: ["psql_data:/var/lib/postgresql", "psql_socket:/var/run/postgresql"]
+  pg-gvm:
+    <<: *service
+    image: "{{ scanner_openvas_pg_gvm_image }}"
+    volumes: ["psql_data:/var/lib/postgresql", "psql_socket:/var/run/postgresql"]
+    depends_on:
+      pg-gvm-migrator: {condition: service_completed_successfully}
+
+  gvmd:
+    <<: *service
+    image: "{{ scanner_openvas_gvmd_image }}"
+    # Loading all tests into an empty database took 3.3 GB (2026-12-25).
+    mem_limit: 5g
+    volumes:
+      - "gvmd_data:/var/lib/gvm"
+      - "data_objects:/var/lib/gvm/data-objects/gvmd"
+      - "vt_data:/var/lib/openvas/plugins"
+      - "psql_data:/var/lib/postgresql"
+      - "psql_socket:/var/run/postgresql"
+      - "ospd_socket:/run/ospd"
+      - "{{ scanner_state_dir }}/gvmd-socket:/run/gvmd"
+    depends_on:
+      pg-gvm: {condition: service_started}
+      data-objects: {condition: service_healthy}
+      report-formats: {condition: service_healthy}
+
+  configure-openvas:
+    <<: *service
+    image: "{{ scanner_openvas_scanner_image }}"
+    volumes: ["openvas_data:/mnt", "openvas_log:/var/log/openvas"]
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf "table_driven_lsc = yes\nopenvasd_server = http://openvasd:80\n" > /mnt/openvas.conf
+        sed "s/127/128/" /etc/openvas/openvas_log.conf | sed 's/gvm/openvas/' > /mnt/openvas_log.conf
+        chmod 644 /mnt/openvas.conf /mnt/openvas_log.conf
+        : > /var/log/openvas/openvas.log
+        chmod 666 /var/log/openvas/openvas.log
+
+  openvasd:
+    <<: *service
+    image: "{{ scanner_openvas_scanner_image }}"
+    environment:
+      OPENVASD_MODE: service_notus
+      GNUPGHOME: /etc/openvas/gnupg
+      LISTENING: "0.0.0.0:80"
+    volumes:
+      - "openvas_data:/etc/openvas"
+      - "openvas_log:/var/log/openvas"
+      - "gpg_data:/etc/openvas/gnupg"
+      - "notus_data:/var/lib/notus"
+    depends_on: &feeds
+      vulnerability-tests: {condition: service_healthy}
+      notus-data: {condition: service_healthy}
+      configure-openvas: {condition: service_completed_successfully}
+      gpg-data: {condition: service_completed_successfully}
+
+  ospd-openvas:
+    <<: *service
+    image: "{{ scanner_openvas_ospd_image }}"
+    mem_limit: 4g
+    pids_limit: 4096
+    hostname: ospd-openvas.local
+    # SECURITY: raw sockets for its probes. Greenbone runs this one without the
+    # default seccomp and AppArmor profiles. It is why the scanner is a VM of
+    # its own that holds no credentials.
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: ["seccomp=unconfined", "apparmor=unconfined"]
+    command: [ospd-openvas, -f, --config, /etc/gvm/ospd-openvas.conf, --notus-feed-dir, /var/lib/notus/advisories, -m, "666"]
+    volumes:
+      - "gpg_data:/etc/openvas/gnupg"
+      - "vt_data:/var/lib/openvas/plugins"
+      - "notus_data:/var/lib/notus"
+      - "ospd_socket:/run/ospd"
+      - "redis_socket:/run/redis/"
+      - "openvas_data:/etc/openvas/"
+      - "openvas_log:/var/log/openvas"
+    depends_on:
+      <<: *feeds
+      redis-server: {condition: service_started}
+
+volumes:
+  data_objects:
+  gpg_data:
+  gvmd_data:
+  notus_data:
+  openvas_data:
+  openvas_log:
+  ospd_socket:
+  psql_data:
+  psql_socket:
+  redis_socket:
+  vt_data:

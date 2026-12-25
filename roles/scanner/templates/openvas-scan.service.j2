@@ -1,0 +1,50 @@
+# Managed by Ansible (roles/scanner)
+[Unit]
+Description=Check the open ports on the LAN for known vulnerabilities with OpenVAS
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User={{ scanner_user }}
+Group={{ scanner_user }}
+Environment=SCANNER_USER={{ scanner_user }}
+Environment=SOCKET={{ scanner_state_dir }}/gvmd-socket/gvmd.sock
+Environment=PASSWORD_FILE={{ scanner_state_dir }}/openvas/password
+Environment=STATE_DIR={{ scanner_state_dir }}/openvas
+Environment=METRICS_FILE={{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_openvas.prom
+Environment=NMAP_RESULTS={{ scanner_state_dir }}/nmap/latest.json
+Environment="SKIP={{ scanner_openvas_skip | join(' ') }}"
+Environment="ALWAYS_ON={{ scanner_nmap_always_on | join(' ') }}"
+Environment="EXCLUDED_FAMILIES={{ scanner_openvas_excluded_families | join('|') }}"
+Environment=MAX_HOSTS={{ scanner_openvas_max_hosts }}
+Environment=MAX_CHECKS={{ scanner_openvas_max_checks }}
+Environment=START_TIMEOUT={{ scanner_openvas_start_timeout_seconds }}
+Environment=SETTLE_TIME=120
+Environment=SCAN_TIMEOUT={{ scanner_openvas_timeout_seconds }}
+# The + runs these two as root and outside the restrictions below.
+ExecStartPre=+/usr/local/sbin/openvas-stack start
+ExecStart=/usr/bin/python3 /usr/local/bin/openvas-scan
+ExecStopPost=+/usr/local/sbin/openvas-stack stop
+# Longer than the script's own limits, so the script gets to report a timeout.
+TimeoutStartSec={{ scanner_openvas_start_timeout_seconds + scanner_openvas_timeout_seconds + 3600 }}
+TimeoutStopSec=300
+UMask=0077
+MemoryMax=1G
+# SECURITY: the script reads what a scan of the whole LAN brought back. It can
+# reach nothing but the gvmd socket, its own state and one metrics file.
+ReadWritePaths={{ scanner_state_dir }} {{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_openvas.prom
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+SystemCallArchitectures=native

@@ -1,6 +1,6 @@
 ---
 # Nuclei against the sites behind the reverse proxy, from inside the LAN, and
-# Nmap over the LAN itself.
+# Nmap over the LAN itself. OpenVAS then checks the ports Nmap found.
 #
 # SECURITY: this host runs community checks and parses hostile input, so it
 # gets no credentials for any other host. Keep it that way.
@@ -73,3 +73,34 @@ scanner_nmap_timeout_seconds: 10800
 scanner_nmap_timer_enabled: false
 # UTC. Over before the Nuclei scan starts at 07:20.
 scanner_nmap_on_calendar: "Sun *-*-* 04:00:00 UTC"
+
+# OpenVAS (Greenbone Community Edition) in containers that only run for a scan.
+scanner_openvas_gvmd_image: "registry.community.greenbone.net/community/gvmd:stable@sha256:ff520f8bc31a2e27532f2be70d9a2eba1900dcdff922ff0a28b0c00b196078e3"  # noqa: yaml[line-length]
+scanner_openvas_scanner_image: "registry.community.greenbone.net/community/openvas-scanner:stable@sha256:f1fd24242b56d475bb9494bb0182731983a315c3608b5e98b5b3574aeae92d97"  # noqa: yaml[line-length]
+scanner_openvas_ospd_image: "registry.community.greenbone.net/community/ospd-openvas:stable@sha256:31a85272abc77521c98451ce6834ed7d2f887e98ff1b26ff3fd94f00d000b169"  # noqa: yaml[line-length]
+scanner_openvas_pg_gvm_image: "registry.community.greenbone.net/community/pg-gvm:stable@sha256:4f03fb67e8d2fbe142402b5bbf78bda8c89ae5e2b0fa88d6c0a4aa0f72891ad0"  # noqa: yaml[line-length]
+scanner_openvas_pg_gvm_migrator_image: "registry.community.greenbone.net/community/pg-gvm-migrator:stable@sha256:c46ff32b25a94c1ce8040183d2ae7c3ce5cee700a2388e89457c3170d0a348a7"  # noqa: yaml[line-length]
+scanner_openvas_redis_image: "registry.community.greenbone.net/community/redis-server:latest@sha256:6da6a7c7221aa3ab231961fd6ca001d552b6a2c7727ac6201c6d8a360baa963a"  # noqa: yaml[line-length]
+scanner_openvas_gpg_data_image: "registry.community.greenbone.net/community/gpg-data:latest@sha256:af0a9d948c07feb07fb685f27406283988f1f93e90a1eaf77003fcfb25d89970"  # noqa: yaml[line-length]
+
+# Never run: password guessing, which would lock accounts and set off the login
+# alerts, tests that can stop a service, and Nmap scripts, which are unvetted.
+scanner_openvas_excluded_families:
+  - Brute force attacks
+  - Default Accounts
+  - Denial of Service
+  - Nmap NSE
+  - Nmap NSE net
+# MAC or IP addresses of devices that must not be probed.
+scanner_openvas_skip: []
+# Hosts at the same time, and tests at the same time per host.
+scanner_openvas_max_hosts: 4
+scanner_openvas_max_checks: 3
+# Loading the tests into an empty database took 4 minutes on 2026-12-25.
+scanner_openvas_start_timeout_seconds: 3600
+scanner_openvas_timeout_seconds: 43200
+# Off until the first results were reviewed.
+scanner_openvas_timer_enabled: false
+# UTC. After the Nmap scan it builds on and the Sunday maintenance window, and
+# over before the Nuclei scan on Monday.
+scanner_openvas_on_calendar: "Sun *-*-* 15:00:00 UTC"
