@@ -1,6 +1,5 @@
 # Login through authentik (docs/sso-breakglass.md). These are fields the upstream
-# manifest does not set, so the install task leaves them alone. argocd-server
-# notices the change by itself. The local admin account is not touched, and
+# manifest does not set, so the install task leaves them alone. The local admin account is not touched, and
 # argocd-server starts and serves it also while authentik is down.
 #
 # SECURITY: no client secret on purpose. The client is public with PKCE, so there
@@ -25,6 +24,7 @@
           enablePKCEAuthentication: true
           requestedScopes: [openid, profile, email]
     kubeconfig: "{{ kubeconfig_path }}"
+  register: argocd_login_on
   when: argocd_sso_enabled | bool
 
 - name: Take the authentik login out of Argo CD
@@ -55,4 +55,25 @@
         scopes: "[groups]"
         policy.csv: |
           g, {{ argocd_sso_admin_group }}, role:admin
+    kubeconfig: "{{ kubeconfig_path }}"
+
+# argocd-server picks the certificates it trusts once, when the pod starts. A pod
+# that started without oidc.config trusts only its own certificate, so it cannot
+# check authentik's tokens and sends people back to the login page forever. Its
+# restart within the process on a settings change does not help. This annotation
+# changes with the settings, which replaces the pods one at a time.
+- name: Replace the argocd-server pods when the login settings change
+  kubernetes.core.k8s:
+    state: patched
+    kind: Deployment
+    api_version: apps/v1
+    name: argocd-server
+    namespace: "{{ argocd_namespace }}"
+    merge_type: strategic-merge
+    definition:
+      spec:
+        template:
+          metadata:
+            annotations:
+              herro.me/login-settings: "{{ ((argocd_login_on.result | default({})).data | default({}))['oidc.config'] | default('off') | hash('sha256') }}"
     kubeconfig: "{{ kubeconfig_path }}"
