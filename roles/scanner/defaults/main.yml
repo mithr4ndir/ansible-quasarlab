@@ -107,3 +107,9 @@ scanner_openvas_timer_enabled: false
 # UTC. After the Nmap scan it builds on and the Sunday maintenance window, and
 # over before the Nuclei scan on Monday.
 scanner_openvas_on_calendar: "Sun *-*-* 15:00:00 UTC"
+
+# Docker turns on connection tracking, which then remembers every probe that
+# got no answer, by default for 120 seconds. At 2,000 probes per second that
+# filled the table of 262,144 and the kernel dropped packets (2026-12-25).
+scanner_conntrack_syn_sent_seconds: 15
+scanner_conntrack_max: 524288

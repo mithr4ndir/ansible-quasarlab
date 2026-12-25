@@ -210,6 +210,12 @@ def test_a_scan_of_a_full_lan_fits_in_the_time_a_host_gets():
     assert minutes * 60 < DEFAULTS["scanner_nmap_timeout_seconds"]
 
 
+def test_the_scan_cannot_fill_the_connection_table():
+    """It did on 2026-12-25, and the kernel dropped the scan's own packets."""
+    waiting = DEFAULTS["scanner_nmap_max_rate"] * DEFAULTS["scanner_conntrack_syn_sent_seconds"]
+    assert waiting < DEFAULTS["scanner_conntrack_max"] / 4
+
+
 def test_a_failed_scan_is_not_also_reported_as_a_service_that_is_down():
     """ServiceDown is critical and repeats every hour. The scans have their own alerts."""
     host = yaml.safe_load((REPO / "host_vars/scanner1/vars.yml").read_text())

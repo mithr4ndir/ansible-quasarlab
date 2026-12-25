@@ -12,6 +12,29 @@
     state: started
   when: not ansible_check_mode
 
+# The settings below only exist once the module is there.
+- name: Load connection tracking at boot, before the settings are applied
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/scanner-conntrack.conf
+    content: |
+      # Managed by Ansible (roles/scanner)
+      nf_conntrack
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Keep the port scan from filling the connection table
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-scanner-conntrack.conf
+  loop:
+    - name: net.netfilter.nf_conntrack_tcp_timeout_syn_sent
+      value: "{{ scanner_conntrack_syn_sent_seconds }}"
+    - name: net.netfilter.nf_conntrack_max
+      value: "{{ scanner_conntrack_max }}"
+  when: not ansible_check_mode
+
 - name: Create the directory for the OpenVAS containers
   ansible.builtin.file:
     path: /opt/openvas
