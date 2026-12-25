@@ -26,3 +26,20 @@
     update_cache: true
   tags:
     - packages
+
+# Installing iperf3 leaves an open server running. Start it when it is needed:
+# iperf3 -s
+- name: Gather which services exist
+  ansible.builtin.service_facts:
+  tags:
+    - iperf3
+
+- name: Do not keep an iperf3 server running
+  ansible.builtin.systemd:
+    name: iperf3
+    state: stopped
+    enabled: false
+  become: true
+  when: "'iperf3.service' in ansible_facts.services"
+  tags:
+    - iperf3

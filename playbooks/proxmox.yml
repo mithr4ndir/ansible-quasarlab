@@ -21,6 +21,8 @@
   roles:
     - role: pve/gpu_passthrough
       when: pve_gpu_passthrough | default(false)
+    - role: pve/openrgb
+      tags: [openrgb]
 
 - name: Configure GPU hookscripts and monitoring
   hosts: proxmox
