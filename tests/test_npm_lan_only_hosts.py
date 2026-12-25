@@ -73,7 +73,8 @@ def test_geo_and_host_maps_render_every_entry():
         "192.168.2.0/24 1;",
         "192.168.3.0/24 1;",
     ]
-    assert block(text, "map $host $ql_lan_only_host") == ["default 0;", "wazuh.herro.me 1;"]
+    assert block(text, "map $host $ql_lan_only_host") == [
+        "default 0;", "wazuh.herro.me 1;", "argocd.herro.me 1;"]
 
 
 def test_deny_only_lan_only_host_from_outside_and_not_acme():
