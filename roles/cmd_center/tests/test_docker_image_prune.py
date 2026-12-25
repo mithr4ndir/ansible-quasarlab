@@ -89,16 +89,25 @@ def test_unreadable_state_starts_over(tmp_path, text):
     assert prune.load_state(path) == {}
 
 
+# Docker 29.1.3's own words, captured on command-center1.
+IN_USE = ("Error response from daemon: conflict: unable to delete 7e9d0bd0f72b (must be forced) - "
+          "image is being used by stopped container e3b2d0e22c21")
+TAG_IN_USE = ('Error response from daemon: conflict: unable to remove repository reference "a:1" (must force) - '
+              "container e3b2d0e22c21 is using its referenced image 7e9d0bd0f72b")
+GONE = "Error response from daemon: No such image: a:1"
+BROKEN = "Error response from daemon: open /var/lib/docker/x: input/output error"
+
+
 class FakeDocker:
-    def __init__(self, tag_ids=None, refuse=()):
-        self.calls, self.tag_ids, self.refuse = [], tag_ids or {}, refuse
+    def __init__(self, tag_ids=None, refuse=(), error=IN_USE):
+        self.calls, self.tag_ids, self.refuse, self.error = [], tag_ids or {}, refuse, error
 
     def __call__(self, *args):
         self.calls.append(args)
         if args[:3] == ("image", "inspect", "--format"):
             return self.tag_ids[args[4]] + "\n"
         if args[:2] == ("image", "rm") and args[2] in self.refuse:
-            raise subprocess.CalledProcessError(1, "docker", stderr="image is being used by running container")
+            raise subprocess.CalledProcessError(1, "docker", stderr=self.error)
         return ""
 
 
@@ -115,6 +124,22 @@ def test_a_refusal_is_not_forced_or_fatal(monkeypatch, capsys):
     assert prune.remove_image("sha256:x", []) is False
     assert "being used" in capsys.readouterr().out
     assert not any(a in ("-f", "--force") for c in fake.calls for a in c)
+
+
+@pytest.mark.parametrize("error,code,failed", [
+    (IN_USE, 0, 0), (TAG_IN_USE, 0, 0), (GONE, 0, 0), (BROKEN, 1, 1),
+])
+def test_only_unexpected_failures_fail_the_run(monkeypatch, tmp_path, capsys, error, code, failed):
+    images = {i: image(i) for i in ("sha256:bad", "sha256:good")}
+    fake = FakeDocker(refuse=("sha256:bad",), error=error)
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({i: 0 for i in images}))
+    monkeypatch.setattr(prune, "docker", fake)
+    monkeypatch.setattr(prune, "load_images", lambda: images)
+    monkeypatch.setattr(prune, "used_images", set)
+    assert prune.main(["--state", str(state)]) == code
+    assert ("image", "rm", "sha256:good") in fake.calls  # one bad image does not stop the rest
+    assert f"removed=1 failed={failed}" in capsys.readouterr().out
 
 
 def _main(monkeypatch, tmp_path, *extra):

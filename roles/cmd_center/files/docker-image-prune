@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 
 DAY = 86400
+# Refusals that only mean the image was put to use, or removed, since the listing.
+HARMLESS = ("conflict: unable to", "no such image")
 
 
 def docker(*args: str) -> str:
@@ -97,7 +99,10 @@ def plan(images: dict[str, dict], used: set[str], state: dict[str, float], now: 
 
 
 def remove_image(iid: str, tags: list[str]) -> bool:
-    """Remove without force, so Docker refuses if a container appeared meanwhile."""
+    """Remove without force, so Docker refuses if a container appeared meanwhile.
+
+    Returns False for such a refusal. Any other Docker failure is raised.
+    """
     try:
         for tag in tags:
             # The tag may have moved to a newer image since the listing.
@@ -107,6 +112,8 @@ def remove_image(iid: str, tags: list[str]) -> bool:
             docker("image", "rm", iid)
         return True
     except subprocess.CalledProcessError as exc:
+        if not any(text in exc.stderr.lower() for text in HARMLESS):
+            raise
         print(f"kept {iid[7:19]} {tags}: {exc.stderr.strip()[:300]}")
         return False
 
@@ -127,16 +134,21 @@ def main(argv: list[str] | None = None) -> int:
                                      args.untagged_days, args.tagged_days, args.keep)
     if not args.dry_run:
         save_state(args.state, state)  # before removing, so a crash loses no ages
-    removed = 0
+    removed = failed = 0
     for iid in remove:
         tags = tags_of(images[iid])
         print(f"{'would remove' if args.dry_run else 'removing'} {iid[7:19]} {tags or 'untagged'}")
         if not args.dry_run:
-            removed += remove_image(iid, tags)
-    print(f"images={len(images)} due={len(remove)} removed={removed} waiting={len(state) - len(remove)}")
+            try:
+                removed += remove_image(iid, tags)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                failed += 1  # carry on with the rest, then fail the unit so ServiceDown fires
+                print(f"failed {iid[7:19]} {tags}: {(getattr(exc, 'stderr', None) or str(exc))[:300]}",
+                      file=sys.stderr)
+    print(f"images={len(images)} due={len(remove)} removed={removed} failed={failed} waiting={len(state) - len(remove)}")
     if local_only:
         print("kept, only copy is on this host: " + ", ".join(local_only))
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
