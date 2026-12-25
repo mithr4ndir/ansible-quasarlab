@@ -1,0 +1,68 @@
+name: security
+
+# Scans for leaked secrets and insecure code. Findings that were there before
+# are recorded, so a red check means this change adds something new.
+#
+# When a check is red:
+#   secrets   A real secret: revoke it first, this repository is public and
+#             deleting the line does not undo the leak. A false alarm: add the
+#             fingerprint from the log to .gitleaksignore, with the reason.
+#   semgrep   Fix the line, or end it with "# nosemgrep: <rule-id>" and say why.
+# The scanners are pinned by digest. Nothing here uses a repository secret.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, so a scanner update that knows a new kind of secret reads the
+    # old history too.
+    - cron: '23 8 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The containers run as root on a checkout owned by the runner's user, which
+  # git refuses without this.
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: safe.directory
+  GIT_CONFIG_VALUE_0: '*'
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the whole history is public, so all of it is read
+          persist-credentials: false
+      # SECURITY: --redact keeps the value out of the log, which is public too.
+      - name: Look for secrets in every commit
+        uses: docker://ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+        with:
+          args: git . --redact=100 --verbose --no-banner --log-opts=HEAD
+
+  semgrep:
+    # Compares with the base commit, which only a pull request has.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # for the base commit
+          persist-credentials: false
+      # The rules come from semgrep.dev at run time. The code is not sent there.
+      - name: Look for insecure code this change adds
+        uses: docker://semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+        with:
+          args: >-
+            semgrep scan --metrics=off --error --severity ERROR --severity WARNING
+            --config p/default --config p/python --config p/github-actions
+            --exclude .ansible --baseline-commit ${{ github.event.pull_request.base.sha }} .
