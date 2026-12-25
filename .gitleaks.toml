@@ -1,0 +1,8 @@
+# Gitleaks, run by .github/workflows/security.yml. Single known findings are in
+# .gitleaksignore.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Vendored Ansible collections: example keys in upstream docs and tests"
+paths = ['''^\.ansible/''']

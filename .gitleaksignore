@@ -1,0 +1,18 @@
+# Findings that were looked at and are harmless. commit:file:rule:line
+
+# Made-up values in tests, and public key fingerprints and checksums.
+2ce0c1926f95d455346b9d4e6056044f4305738e:roles/uptime_kuma/tests/test_kuma_admin.py:generic-api-key:37
+2ce0c1926f95d455346b9d4e6056044f4305738e:roles/uptime_kuma/tests/test_kuma_gate.py:generic-api-key:36
+65fd7c3f87d9d64dd7d6b244e02fd9a1358038f6:tests/test_agent_cmd_audit.py:curl-auth-header:120
+65fd7c3f87d9d64dd7d6b244e02fd9a1358038f6:tests/test_agent_cmd_audit.py:curl-auth-user:120
+65fd7c3f87d9d64dd7d6b244e02fd9a1358038f6:tests/test_agent_cmd_audit.py:generic-api-key:121
+65fd7c3f87d9d64dd7d6b244e02fd9a1358038f6:tests/test_agent_cmd_audit.py:slack-bot-token:127
+685890a9526542dd82fc96075bb56845cb9a5579:roles/cmd_center/defaults/main.yml:generic-api-key:39
+930f3ac8ad9b1b3bdf40ec8da9d7d9091c383523:tests/fixtures/opnsense-wg-search-26.7.11.json:generic-api-key:9
+c89d2ebd5722fcf2d87f0f5473f4cf6f5e7a0d8e:tests/test_opnsense_preseed.py:private-key:36
+dc48c9e017d166a9950085e63cd0b5fc2b40f736:roles/pve/truenas_plugin/defaults/main.yml:generic-api-key:26
+ea2b17c80ed3c7cdb3d219ead6d22282325cffe3:roles/monitoring/vector/defaults/main.yml:generic-api-key:37
+ea2b17c80ed3c7cdb3d219ead6d22282325cffe3:scripts/bootstrap-vector.sh:generic-api-key:15
+
+# An old API token. It was revoked and no longer exists on the server.
+31128876555627b4100b894769c9013db908d251:inventory.proxmox.yml:generic-api-key:6
