@@ -19,7 +19,9 @@ x-logging: &logging
 x-service: &service
   restart: "no"
   logging: *logging
+  # The same as mem_limit means no swap. Docker allows twice that by default.
   mem_limit: 1500m
+  memswap_limit: 1500m
   pids_limit: 1024
 
 services:
@@ -58,6 +60,7 @@ services:
     <<: *service
     image: "{{ scanner_openvas_redis_image }}"
     mem_limit: 4g
+    memswap_limit: {{ 4 + scanner_openvas_swap_gb }}g
     volumes: ["redis_socket:/run/redis/"]
 
   pg-gvm-migrator:
@@ -76,6 +79,7 @@ services:
     image: "{{ scanner_openvas_gvmd_image }}"
     # Loading all tests into an empty database took 3.3 GB (2026-12-25).
     mem_limit: 5g
+    memswap_limit: 5g
     volumes:
       - "gvmd_data:/var/lib/gvm"
       - "data_objects:/var/lib/gvm/data-objects/gvmd"
@@ -97,8 +101,9 @@ services:
       - /bin/sh
       - -c
       - |
+        # Greenbone sets the log to 128, debug. That was 787 MB for a third of a scan.
         printf "table_driven_lsc = yes\nopenvasd_server = http://openvasd:80\n" > /mnt/openvas.conf
-        sed "s/127/128/" /etc/openvas/openvas_log.conf | sed 's/gvm/openvas/' > /mnt/openvas_log.conf
+        sed 's/gvm/openvas/' /etc/openvas/openvas_log.conf > /mnt/openvas_log.conf
         chmod 644 /mnt/openvas.conf /mnt/openvas_log.conf
         : > /var/log/openvas/openvas.log
         chmod 666 /var/log/openvas/openvas.log
@@ -125,6 +130,7 @@ services:
     <<: *service
     image: "{{ scanner_openvas_ospd_image }}"
     mem_limit: 4g
+    memswap_limit: 4g
     pids_limit: 4096
     hostname: ospd-openvas.local
     # SECURITY: raw sockets for its probes. Greenbone runs this one without the

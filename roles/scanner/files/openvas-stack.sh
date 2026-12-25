@@ -5,6 +5,7 @@
 set -euo pipefail
 
 COMPOSE="${OPENVAS_COMPOSE_FILE:-/opt/openvas/compose.yaml}"
+SWAP="${OPENVAS_SWAP_FILE:-/var/lib/openvas.swap}"
 PASSWORD_FILE="${PASSWORD_FILE:?}"
 SCANNER_USER="${SCANNER_USER:?}"
 
@@ -16,6 +17,8 @@ case "${1:-}" in
         # that are too old, so a feed that stays broken does get noticed.
         compose pull --quiet vulnerability-tests notus-data data-objects report-formats \
             || echo "could not update the tests, using the ones that are here" >&2
+        # Room for the web pages Redis keeps. Still on if the last stop was cut short.
+        swapon --show=NAME --noheadings | grep -qxF "$SWAP" || swapon "$SWAP"
         compose up --detach
 
         # A new password for every run. gvmd starts out with admin/admin.
@@ -34,6 +37,7 @@ case "${1:-}" in
     stop)
         compose stop --timeout 15
         rm -f "$PASSWORD_FILE"
+        if swapon --show=NAME --noheadings | grep -qxF "$SWAP"; then swapoff "$SWAP"; fi
         # Every feed update leaves the previous image behind, over 2 GB a week.
         docker image prune --force >/dev/null
         ;;

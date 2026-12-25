@@ -99,6 +99,11 @@ scanner_openvas_skip: []
 # Hosts at the same time, and tests at the same time per host.
 scanner_openvas_max_hosts: 4
 scanner_openvas_max_checks: 3
+# Swap that is only on during a scan and that only Redis may use (compose.yaml).
+# OpenVAS keeps every web page it got in Redis until a device is done. TrueNAS
+# answers any address under /ui/ with a 76 KB page, which came to more than
+# 3.5 GB for that one device (2026-12-25).
+scanner_openvas_swap_gb: 12
 # Loading the tests into an empty database took 4 minutes on 2026-12-25.
 scanner_openvas_start_timeout_seconds: 3600
 scanner_openvas_timeout_seconds: 43200

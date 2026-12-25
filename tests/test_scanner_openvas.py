@@ -255,6 +255,10 @@ def stack(tmp_path):
     stub.write_text(f'#!/bin/sh\necho "$*" >> {tmp_path}/calls\n'
                     f'case "$*" in *" pull "*) [ ! -e {tmp_path}/no-pull ];; esac\n')
     stub.chmod(0o755)
+    for name, action in {"swapon": f'if [ "$1" = --show=NAME ]; then cat {tmp_path}/swaps 2>/dev/null; exit 0; fi; '
+                                   f'echo "$1" >> {tmp_path}/swaps', "swapoff": f"rm {tmp_path}/swaps"}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{action}\n")
+        (tmp_path / name).chmod(0o755)
     user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
 
     def run(action: str) -> subprocess.CompletedProcess:
@@ -299,8 +303,24 @@ def test_the_devices_to_skip_are_written_the_way_the_port_scan_reports_them():
     assert all(re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) for mac in skip)
 
 
-def test_redis_has_room_for_what_a_scan_finds():
-    """It holds everything known about the hosts being scanned. With 1.5 GB the first scan died at 6%."""
-    compose = (ROLE / "templates/compose.yaml.j2").read_text()
-    redis = compose.split("\n  redis-server:\n")[1].split("\n\n")[0]
-    assert "mem_limit: 4g" in redis
+def test_only_redis_has_room_in_swap_for_the_pages_a_scan_fetches(compose):
+    """1.5 GB was full at 6% and 4 GB at 29%: one device answered every address with a 76 KB page."""
+    for name, service in compose["services"].items():
+        if name != "redis-server":
+            assert service["memswap_limit"] == service["mem_limit"], name
+    redis = compose["services"]["redis-server"]
+    assert (redis["mem_limit"], redis["memswap_limit"]) == ("4g", f"{4 + DEFAULTS['scanner_openvas_swap_gb']}g")
+
+
+def test_the_swap_is_only_on_during_a_scan(stack):
+    swaps = stack.dir / "swaps"
+    for _ in range(2):  # a start after a stop that never came must not fail
+        assert stack("start").returncode == 0
+        assert swaps.read_text() == "/var/lib/openvas.swap\n"
+    for _ in range(2):
+        assert stack("stop").returncode == 0
+        assert not swaps.exists()
+
+
+def test_the_scanner_does_not_write_a_debug_log(compose):
+    assert "s/127/128/" not in str(compose["services"]["configure-openvas"]["command"])
