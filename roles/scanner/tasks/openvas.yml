@@ -51,6 +51,15 @@
     state: directory
     mode: "0755"
 
+# SECURITY: holds pages the scanner fetched, so only root can read it.
+- name: Create the swap file for the scan
+  ansible.builtin.command:
+    cmd: >-
+      sh -c 'umask 077 && rm -f /var/lib/openvas.swap.new
+      && fallocate -l {{ scanner_openvas_swap_gb | int }}G /var/lib/openvas.swap.new
+      && mkswap /var/lib/openvas.swap.new && mv /var/lib/openvas.swap.new /var/lib/openvas.swap'
+    creates: /var/lib/openvas.swap
+
 - name: Describe the OpenVAS containers
   ansible.builtin.template:
     src: compose.yaml.j2
