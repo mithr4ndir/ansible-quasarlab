@@ -5,6 +5,9 @@
       - auditd
       - audispd-plugins
     state: present
+    # A new VM has the package list of its template, which names versions the
+    # mirror no longer has.
+    cache_valid_time: 86400
 
 - name: Deploy audit rules for security monitoring
   ansible.builtin.copy:

@@ -35,7 +35,7 @@ All slots start at 11:30 UTC (03:30 Pacific), after the 10:00 UTC backups.
 
 | Window | Class | When | Length | Hosts |
 |---|---|---|---|---|
-| standalone | standalone | Tuesday 11:30 | 150 min | authentik, jellyfin, llm1, musicbot, npm, postgresql, timescaleDB, uptime-kuma, wazuh |
+| standalone | standalone | Tuesday 11:30 | 150 min | authentik, jellyfin, llm1, musicbot, npm, postgresql, scanner1, uptime-kuma, wazuh |
 | k8s | k8s | Wednesday 11:30 | 120 min | k8cluster1, k8cluster2, k8cluster3 (one at a time) |
 | nginx1 | lb | Thursday 11:30 | 60 min | nginx1 |
 | nginx2 | lb | Thursday 13:00 | 60 min | nginx2 |
