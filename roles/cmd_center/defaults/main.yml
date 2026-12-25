@@ -203,6 +203,17 @@ cmd_center_memory_sync_repo: "/home/{{ ansible_user }}/code/claude-config"
 cmd_center_memory_sync_schedule: "*-*-* 00/6:17:00"
 cmd_center_memory_sync_prom_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/memory_sync.prom"
 
+# Weekly cleanup of unused Docker images (files/docker-image-prune). Ages count
+# from when the job first saw the image unused, not from its build date.
+cmd_center_docker_prune_enabled: false
+cmd_center_docker_prune_schedule: "Sun *-*-* 11:30:00 UTC"
+cmd_center_docker_prune_untagged_days: 7
+cmd_center_docker_prune_tagged_days: 30
+# Tag patterns never removed. memory-sync.sh runs gitleaks with --rm, so its
+# image always looks unused.
+cmd_center_docker_prune_keep:
+  - "ghcr.io/gitleaks/gitleaks:*"
+
 # Restart pfSense syslogd when Loki reports pfSense silent
 # (tasks/pfsense_syslog_heal.yml). Off by default; enabled only for
 # command-center1, whose secret cache holds pfsense_api_key.
