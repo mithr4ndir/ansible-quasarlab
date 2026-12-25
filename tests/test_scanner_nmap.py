@@ -52,7 +52,7 @@ sys.exit(int((here / "rc").read_text()) if (here / "rc").exists() else 0)
     env = {"NMAP_BIN": str(stub), "STATE_DIR": str(state), "METRICS_FILE": str(tmp_path / "m.prom"),
            "NETWORK": "192.0.2.0/24", "EXCLUDE": "192.0.2.9", "ALWAYS_ON": "192.0.2.1",
            "SERVICE_RANGE": "192.0.2.200-192.0.2.210", "IGNORED_PORTS": "192.0.2.3:30000-32767",
-           "UDP_PORTS": "53,161", "MAX_RATE": "1000", "HOST_TIMEOUT": "1h", "SCAN_TIMEOUT": "30"}
+           "UDP_PORTS": "53,161", "MIN_RATE": "500", "MAX_RATE": "1000", "HOST_TIMEOUT": "1h", "SCAN_TIMEOUT": "30"}
 
     class Lan:
         dir = tmp_path
@@ -197,7 +197,24 @@ def test_the_scan_is_gentle(lan):
     args = (lan.dir / "args").read_text().split("\n")
     assert "--max-rate" in args
     assert not {"-sV", "-A", "-sC", "--script", "-O", "-T5"} & set(args)
-    assert DEFAULTS["scanner_nmap_max_rate"] <= 2000
+    assert DEFAULTS["scanner_nmap_min_rate"] < DEFAULTS["scanner_nmap_max_rate"] <= 3000
+
+
+def test_a_scan_of_a_full_lan_fits_in_the_time_a_host_gets():
+    """The first scan went too slowly and gave up on every host."""
+    assert "--min-rate" in (ROLE / "files/nmap-scan.py").read_text()
+    # 70 hosts, half of them dropping what is closed, so that is sent twice.
+    packets = 65535 * (35 + 35 * 2)
+    minutes = int(DEFAULTS["scanner_nmap_host_timeout"].removesuffix("m"))
+    assert packets / DEFAULTS["scanner_nmap_min_rate"] < minutes * 60 / 2
+    assert minutes * 60 < DEFAULTS["scanner_nmap_timeout_seconds"]
+
+
+def test_a_failed_scan_is_not_also_reported_as_a_service_that_is_down():
+    """ServiceDown is critical and repeats every hour. The scans have their own alerts."""
+    host = yaml.safe_load((REPO / "host_vars/scanner1/vars.yml").read_text())
+    units = host["node_exporter_systemd_units"]
+    assert units and all(unit.endswith(".timer") for unit in units)
 
 
 def test_raw_sockets_are_the_only_privilege():

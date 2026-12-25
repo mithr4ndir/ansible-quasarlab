@@ -94,7 +94,8 @@ def run_nmap(env: dict, state_dir: Path, output: Path) -> bool:
     command = [
         env["NMAP_BIN"], "-sS", "-sU", "-p", f"T:1-65535,U:{env['UDP_PORTS']}",
         # No version probes and no scripts: some devices crash on odd input.
-        "-T4", "--max-rate", env["MAX_RATE"], "--max-retries", "2", "--host-timeout", env["HOST_TIMEOUT"],
+        "-T4", "--min-rate", env["MIN_RATE"], "--max-rate", env["MAX_RATE"], "--max-retries", "1",
+        "--host-timeout", env["HOST_TIMEOUT"],
         "--stats-every", "5m", "--exclude", env["EXCLUDE"], "-oX", str(output), env["NETWORK"],
     ]
     with (state_dir / "scan.log").open("w") as log:

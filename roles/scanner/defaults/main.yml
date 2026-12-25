@@ -65,9 +65,12 @@ scanner_nmap_ignored_ports:
   - 192.168.1.91:30000-32767
 # DNS, DHCP, TFTP, NTP, NetBIOS, SNMP, IPMI, UPnP, mDNS.
 scanner_nmap_udp_ports: [53, 67, 69, 123, 137, 161, 623, 1900, 5353]
-# Packets per second over all hosts together.
-scanner_nmap_max_rate: 1500
-scanner_nmap_host_timeout: 90m
+# Packets per second over all hosts together. Without a minimum Nmap slows down
+# for every packet a firewall drops: the first scan (2026-12-25) went at 400 and
+# gave up on all 49 hosts after 90 minutes.
+scanner_nmap_min_rate: 2000
+scanner_nmap_max_rate: 2500
+scanner_nmap_host_timeout: 150m
 scanner_nmap_timeout_seconds: 10800
 # Off until the first results were reviewed.
 scanner_nmap_timer_enabled: false
