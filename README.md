@@ -94,7 +94,7 @@ and are configured by `playbooks/proxmox.yml` and
 | musicbot | 192.168.1.157 | Discord music bot, vm107. See the note below |
 | npm | 192.168.1.150 | Nginx Proxy Manager (reverse proxy) |
 | postgresql | 192.168.1.123 | PostgreSQL, vm119 |
-| timescaledb | 192.168.1.122 | TimescaleDB (Docker, port 5432) |
+| scanner1 | 192.168.1.45 | Vulnerability scanner (Nuclei) |
 | TrueNAS | 192.168.1.15 | NAS (NFS, iSCSI), corosync qdevice |
 | uptime-kuma | 192.168.1.129 | Uptime Kuma, the monitor outside the cluster: monitors as code via AutoKuma, NFS read probe, alerts straight to Discord. Static inventory; see `roles/uptime_kuma/README.md` |
 

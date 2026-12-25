@@ -523,7 +523,6 @@ no longer exist as VMs.
 | VMID | Name | Status | RAM | Role |
 |------|------|--------|-----|------|
 | 100 | npm | running | 6G | Nginx Proxy Manager |
-| 104 | timescaleDB | running | 6G | TimescaleDB |
 | 107 | musicbot | running | 4G | Discord music bot |
 | 110 | k8cluster1 | running | 16G | K8s control-plane + etcd member |
 | 112 | nginx1 | running | 4G | NGINX LB |

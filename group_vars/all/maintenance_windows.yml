@@ -112,7 +112,7 @@ maintenance_windows:
     class: standalone
     on_calendar: "Tue *-*-* 11:30:00 UTC"
     duration_minutes: 150
-    hosts: [authentik, jellyfin, llm1, musicbot, npm, postgresql, scanner1, timescaleDB, uptime-kuma, wazuh]
+    hosts: [authentik, jellyfin, llm1, musicbot, npm, postgresql, scanner1, uptime-kuma, wazuh]
 
   - name: k8s
     class: k8s
