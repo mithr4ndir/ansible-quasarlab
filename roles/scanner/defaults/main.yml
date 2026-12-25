@@ -24,7 +24,6 @@ scanner_sites:
   - graphy.herro.me
   - jelly.herro.me
   - jellysee.herro.me
-  - sqly.herro.me
   - wazuh.herro.me
 
 # Requests per second over all sites together, and checks at the same time.
