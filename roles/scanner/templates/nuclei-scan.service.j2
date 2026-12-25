@@ -17,7 +17,7 @@ Environment=RATE_LIMIT={{ scanner_nuclei_rate_limit }}
 Environment=CONCURRENCY={{ scanner_nuclei_concurrency }}
 Environment=EXCLUDED_TAGS={{ scanner_nuclei_excluded_tags | join(',') }}
 Environment=SCAN_TIMEOUT={{ scanner_nuclei_timeout_seconds }}
-ExecStart=/usr/bin/python3 /usr/local/bin/nuclei-scan
+ExecStart=/usr/bin/python3 /usr/local/lib/scanner/nuclei-scan.py
 # Longer than the script's own limit, so the script gets to report a timeout.
 TimeoutStartSec={{ scanner_nuclei_timeout_seconds + 1800 }}
 UMask=0077

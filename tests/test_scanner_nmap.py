@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,11 @@ REPO = Path(__file__).resolve().parents[1]
 ROLE = REPO / "roles/scanner"
 DEFAULTS = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
 
+sys.path.insert(0, str(ROLE / "files"))
 spec = importlib.util.spec_from_file_location("nmap_scan", ROLE / "files/nmap-scan.py")
 scan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan)
+import scanner_common as scan_common  # noqa: E402
 
 ROUTER, LAPTOP, NODE = "00:00:5E:00:53:01", "00:00:5E:00:53:02", "00:00:5E:00:53:03"
 
@@ -67,8 +70,22 @@ sys.exit(int((here / "rc").read_text()) if (here / "rc").exists() else 0)
             return int(line.split()[1])
 
         @staticmethod
-        def new() -> str:
-            return (state / "new.txt").read_text()
+        def open(kind: str) -> int:
+            line = next(x for x in (tmp_path / "m.prom").read_text().splitlines()
+                        if x.startswith(f'scanner_open_findings{{scan="nmap",kind="{kind}"}}'))
+            return int(line.split()[-1])
+
+        @staticmethod
+        def accept_all() -> None:
+            ledger = json.loads((state / "known.json").read_text())
+            for entry in ledger.values():
+                entry["accepted"] = True
+            (state / "known.json").write_text(json.dumps(ledger))
+
+        @staticmethod
+        def listed() -> str:
+            ledger = json.loads((state / "known.json").read_text())
+            return "\n".join(e["text"] for e in scan_common.to_review(ledger).values())
 
     return Lan
 
@@ -76,55 +93,73 @@ sys.exit(int((here / "rc").read_text()) if (here / "rc").exists() else 0)
 router = host("192.0.2.1", ROUTER, "53/tcp", "443/tcp", "161/udp/open|filtered", "22/tcp/closed")
 
 
-def test_first_scan_is_the_baseline(lan):
+def test_everything_is_listed_until_it_was_accepted(lan):
     assert lan.run(router) == 0
     assert (lan.metric("devices"), lan.metric("open_ports")) == (1, 2)
-    assert (lan.metric("new_devices"), lan.metric("new_ports")) == (0, 0)
-    assert lan.new() == ""
-
-
-def test_a_new_device_counts_once_and_not_again_for_its_ports(lan):
+    assert (lan.open("device"), lan.open("port")) == (1, 2)
+    lan.accept_all()
     lan.run(router)
-    lan.run(router, host("192.0.2.2", LAPTOP, "22/tcp", "80/tcp"))
-    assert (lan.metric("new_devices"), lan.metric("new_ports")) == (1, 0)
-    assert "new device: 192.0.2.2" in lan.new() and "22/tcp" in lan.new()
-    lan.run(router, host("192.0.2.2", LAPTOP, "22/tcp", "80/tcp"))
-    assert (lan.metric("new_devices"), lan.new()) == (0, "")
+    assert (lan.open("device"), lan.open("port")) == (0, 0)
 
 
-def test_a_new_port_on_a_known_device(lan):
+def test_a_port_is_open_until_it_is_closed(lan):
     lan.run(host("192.0.2.1", ROUTER, "443/tcp"))
-    lan.run(host("192.0.2.1", ROUTER, "443/tcp", "4444/tcp"))
-    assert (lan.metric("new_devices"), lan.metric("new_ports")) == (0, 1)
-    assert lan.new().startswith("new open port: 4444/tcp on 192.0.2.1")
+    lan.accept_all()
+    for _ in range(3):
+        lan.run(host("192.0.2.1", ROUTER, "443/tcp", "4444/tcp"))
+        assert (lan.open("device"), lan.open("port")) == (0, 1)
+        assert lan.listed().startswith("4444/tcp on 192.0.2.1")
+    lan.run(host("192.0.2.1", ROUTER, "443/tcp"))
+    assert lan.open("port") == 0
+
+
+def test_a_port_on_a_device_that_sleeps_is_not_closed(lan):
+    lan.run(router)
+    lan.accept_all()
+    lan.run(router, host("192.0.2.2", LAPTOP, "22/tcp"))
+    assert (lan.open("device"), lan.open("port")) == (1, 1)
+    lan.run(router)
+    assert (lan.open("device"), lan.open("port")) == (0, 1)
+    lan.run(router, host("192.0.2.2", LAPTOP, timed_out=True))
+    assert (lan.open("device"), lan.open("port")) == (1, 1)
+    lan.run(router, host("192.0.2.2", LAPTOP))
+    assert (lan.open("device"), lan.open("port")) == (1, 0)
 
 
 def test_a_known_device_with_another_address_is_not_new(lan):
     lan.run(router, host("192.0.2.2", LAPTOP, "22/tcp"))
+    lan.accept_all()
     lan.run(router, host("192.0.2.77", LAPTOP, "22/tcp"))
-    assert lan.new() == ""
+    assert lan.listed() == ""
 
 
 def test_a_service_address_that_moves_to_another_node_is_not_new(lan):
     lan.run(router, host("192.0.2.3", NODE), host("192.0.2.201", ROUTER, "80/tcp"))
+    lan.accept_all()
     lan.run(router, host("192.0.2.3", NODE), host("192.0.2.201", NODE, "80/tcp"))
-    assert lan.new() == ""
+    assert lan.listed() == ""
     assert lan.metric("devices") == 2
     lan.run(router, host("192.0.2.201", NODE, "80/tcp", "81/tcp"))
-    assert lan.metric("new_ports") == 1
+    assert lan.open("port") == 1
+
+
+def test_a_service_that_was_removed_is_closed(lan):
+    lan.run(router, host("192.0.2.201", NODE, "80/tcp"))
+    assert lan.open("port") == 3
+    lan.run(router)
+    assert lan.open("port") == 2
 
 
 def test_ignored_ports_are_ignored_on_that_host_only(lan):
-    lan.run(router, host("192.0.2.3", NODE))
-    lan.run(host("192.0.2.1", ROUTER, "53/tcp", "443/tcp", "31000/tcp"), host("192.0.2.3", NODE, "31000/tcp", "29999/tcp"))
-    assert lan.metric("new_ports") == 2
-    assert "31000/tcp on 192.0.2.1" in lan.new() and "29999/tcp on 192.0.2.3" in lan.new()
+    lan.run(host("192.0.2.1", ROUTER, "31000/tcp"), host("192.0.2.3", NODE, "31000/tcp", "29999/tcp"))
+    assert lan.open("port") == 2
+    assert "31000/tcp on 192.0.2.1" in lan.listed() and "29999/tcp on 192.0.2.3" in lan.listed()
 
 
 @pytest.mark.parametrize("broken", ["exit code", "router missing", "router timed out"])
 def test_a_broken_scan_reports_failure_and_keeps_what_was_known(lan, broken):
     lan.run(router)
-    before = {n: (lan.state_dir / n).read_text() for n in ("known.json", "latest.json", "new.txt")}
+    before = {n: (lan.state_dir / n).read_text() for n in ("known.json", "latest.json")}
     hosts = [router]
     if broken == "exit code":
         (lan.dir / "rc").write_text("1")
@@ -155,13 +190,6 @@ def test_metrics_do_not_name_a_device(lan):
     lan.run(router, host("192.0.2.2", LAPTOP, "22/tcp"))
     text = (lan.dir / "m.prom").read_text().lower()
     assert "192.0.2" not in text and LAPTOP.lower() not in text
-
-
-def test_what_was_away_for_three_months_is_new_again():
-    known: dict = {}
-    assert scan.update_known(known, {"k": ""}, 1000) == ["k"]
-    scan.update_known(known, {}, 1000 + scan.FORGET_AFTER + 1)
-    assert scan.update_known(known, {"k": ""}, 1000 + scan.FORGET_AFTER + 2) == ["k"]
 
 
 def test_the_scan_is_gentle(lan):

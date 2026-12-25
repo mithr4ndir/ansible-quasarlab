@@ -22,7 +22,7 @@ Environment=UDP_PORTS={{ scanner_nmap_udp_ports | join(',') }}
 Environment=MAX_RATE={{ scanner_nmap_max_rate }}
 Environment=HOST_TIMEOUT={{ scanner_nmap_host_timeout }}
 Environment=SCAN_TIMEOUT={{ scanner_nmap_timeout_seconds }}
-ExecStart=/usr/bin/python3 /usr/local/bin/nmap-scan
+ExecStart=/usr/bin/python3 /usr/local/lib/scanner/nmap-scan.py
 # Longer than the script's own limit, so the script gets to report a timeout.
 TimeoutStartSec={{ scanner_nmap_timeout_seconds + 600 }}
 UMask=0077

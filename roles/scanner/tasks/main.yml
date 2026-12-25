@@ -60,17 +60,34 @@
 - name: Install OpenVAS
   ansible.builtin.include_tasks: openvas.yml
 
+- name: Create the directory for the scan scripts
+  ansible.builtin.file:
+    path: /usr/local/lib/scanner
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install the scan scripts
   ansible.builtin.copy:
-    src: "{{ item }}.py"
-    dest: "/usr/local/bin/{{ item }}"
+    src: "{{ item }}"
+    dest: "/usr/local/lib/scanner/{{ item }}"
     owner: root
     group: root
     mode: "0755"
   loop:
-    - nuclei-scan
-    - nmap-scan
-    - openvas-scan
+    - scanner_common.py
+    - nuclei-scan.py
+    - nmap-scan.py
+    - openvas-scan.py
+    - scan-review.py
+
+- name: Make scan-review a command
+  ansible.builtin.file:
+    src: /usr/local/lib/scanner/scan-review.py
+    dest: /usr/local/sbin/scan-review
+    state: link
+  when: not ansible_check_mode
 
 # The scripts cannot create files in the metrics directory, only fill these.
 - name: Create the metrics files the scans write
@@ -105,6 +122,16 @@
 
 - name: Flush handlers so the timers start on the new units
   ansible.builtin.meta: flush_handlers
+
+# Where they were until 2026-12-25.
+- name: Remove the scan scripts from their old place
+  ansible.builtin.file:
+    path: "/usr/local/bin/{{ item }}"
+    state: absent
+  loop:
+    - nuclei-scan
+    - nmap-scan
+    - openvas-scan
 
 - name: Set the scan timers
   ansible.builtin.systemd:
