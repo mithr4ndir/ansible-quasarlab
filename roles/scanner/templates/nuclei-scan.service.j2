@@ -1,0 +1,41 @@
+# Managed by Ansible (roles/scanner)
+[Unit]
+Description=Scan the sites behind the reverse proxy with Nuclei
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ scanner_user }}
+Group={{ scanner_user }}
+Environment=HOME={{ scanner_state_dir }}
+Environment=NUCLEI_BIN=/opt/nuclei/{{ scanner_nuclei_version }}/nuclei
+Environment=STATE_DIR={{ scanner_state_dir }}/nuclei
+Environment=METRICS_FILE={{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_nuclei.prom
+Environment="SITES={{ scanner_sites | join(' ') }}"
+Environment=RATE_LIMIT={{ scanner_nuclei_rate_limit }}
+Environment=CONCURRENCY={{ scanner_nuclei_concurrency }}
+Environment=EXCLUDED_TAGS={{ scanner_nuclei_excluded_tags | join(',') }}
+Environment=SCAN_TIMEOUT={{ scanner_nuclei_timeout_seconds }}
+ExecStart=/usr/bin/python3 /usr/local/bin/nuclei-scan
+# Longer than the script's own limit, so the script gets to report a timeout.
+TimeoutStartSec={{ scanner_nuclei_timeout_seconds + 1800 }}
+UMask=0077
+Nice=10
+MemoryMax=4G
+# SECURITY: the scanner parses what its targets answer. It can write its own
+# state and one metrics file, and nothing else.
+ReadWritePaths={{ scanner_state_dir }} {{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_nuclei.prom
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+SystemCallArchitectures=native

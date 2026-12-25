@@ -1,0 +1,49 @@
+---
+# Nuclei against the sites behind the reverse proxy, from inside the LAN.
+#
+# SECURITY: this host runs community checks and parses hostile input, so it
+# gets no credentials for any other host. Keep it that way.
+
+# The checksum must change with the version. It is in the release's
+# nuclei_<version>_checksums.txt.
+# renovate: datasource=github-releases depName=projectdiscovery/nuclei extractVersion=^v(?<version>.+)$
+scanner_nuclei_version: "3.11.1"
+scanner_nuclei_zip_sha256: "ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6"
+
+scanner_user: scanner
+scanner_state_dir: /var/lib/scanner
+
+# Every site is pinned to the proxy in /etc/hosts. From inside, a name without
+# a DNS override resolves to the public address, which does not answer here,
+# and that address changes hands when the ISP changes it.
+scanner_proxy_address: 192.168.1.150
+scanner_sites:
+  - argocd.herro.me
+  - auth.herro.me
+  - gc.herro.me
+  - graphy.herro.me
+  - jelly.herro.me
+  - jellysee.herro.me
+  - wazuh.herro.me
+
+# Requests per second over all sites together, and checks at the same time.
+scanner_nuclei_rate_limit: 30
+scanner_nuclei_concurrency: 10
+
+# Never run: checks that can stop a service, guess passwords (they would lock
+# accounts and set off the login alerts), or ask third parties about us.
+scanner_nuclei_excluded_tags:
+  - dos
+  - fuzz
+  - intrusive
+  - brute-force
+  - bruteforce
+  - default-login
+  - osint
+  - token-spray
+
+# Off until the first results were looked at.
+scanner_nuclei_timer_enabled: false
+# UTC. Clear of the backups (10:10) and the maintenance windows (11:30).
+scanner_nuclei_on_calendar: "*-*-* 07:20:00 UTC"
+scanner_nuclei_timeout_seconds: 10800

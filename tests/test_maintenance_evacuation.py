@@ -275,7 +275,7 @@ def test_the_shipped_settings_are_the_ones_these_tests_assume():
     assert SETTINGS["enabled"] is True
     assert SETTINGS["clusters"] == ["k8s_control_plane"]
     assert SETTINGS["cross_vendor_live"] is False
-    assert SETTINGS["sheddable"] == ["llm1"]
+    assert SETTINGS["sheddable"] == ["llm1", "scanner1"]
     assert SETTINGS["soak_seconds"] == 300
     assert SETTINGS["bwlimit_kib"] == 512000
     assert "host" not in SETTINGS["cross_vendor_cpu_types"]

@@ -1,0 +1,97 @@
+---
+- name: Create the scanner account
+  ansible.builtin.user:
+    name: "{{ scanner_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ scanner_state_dir }}"
+    create_home: false
+
+# SECURITY: the findings are a list of the lab's weak spots.
+- name: Create the private state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ scanner_user }}"
+    group: "{{ scanner_user }}"
+    mode: "0700"
+  loop:
+    - "{{ scanner_state_dir }}"
+    - "{{ scanner_state_dir }}/nuclei"
+
+- name: Send the scanned sites to the proxy
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} scanner sites (Ansible)"
+    block: "{{ scanner_proxy_address }} {{ scanner_sites | join(' ') }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# cloud-init rewrites /etc/hosts at every boot when this is on.
+- name: Keep cloud-init away from /etc/hosts
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/99-quasarlab-keep-hosts.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (roles/scanner)
+      manage_etc_hosts: false
+
+- name: Install unzip
+  ansible.builtin.apt:
+    name: unzip
+    state: present
+
+- name: Create a directory for this Nuclei version
+  ansible.builtin.file:
+    path: "/opt/nuclei/{{ scanner_nuclei_version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install Nuclei
+  ansible.builtin.include_tasks: nuclei.yml
+
+- name: Install the scan script
+  ansible.builtin.copy:
+    src: nuclei-scan.py
+    dest: /usr/local/bin/nuclei-scan
+    owner: root
+    group: root
+    mode: "0755"
+
+# The script cannot create files in the metrics directory, only fill this one.
+- name: Create the metrics file the scan writes
+  ansible.builtin.file:
+    path: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/scanner_nuclei.prom"
+    state: touch
+    access_time: preserve
+    modification_time: preserve
+    owner: "{{ scanner_user }}"
+    group: "{{ scanner_user }}"
+    mode: "0644"
+
+- name: Install the scan service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - nuclei-scan.service
+    - nuclei-scan.timer
+  notify: Reload systemd for the scanner
+
+- name: Flush handlers so the timer starts on the new units
+  ansible.builtin.meta: flush_handlers
+
+- name: Set the scan timer
+  ansible.builtin.systemd:
+    name: nuclei-scan.timer
+    enabled: "{{ scanner_nuclei_timer_enabled }}"
+    state: "{{ 'started' if scanner_nuclei_timer_enabled else 'stopped' }}"
+  when: not ansible_check_mode
