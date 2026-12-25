@@ -252,4 +252,25 @@
     <description>Scheduled scan by scanner1</description>
   </rule>
 
+  <!-- OpenVAS on scanner1 tries made-up and built-in account names every week.
+       SECURITY: exactly this address, and only for accounts that do not exist.
+       Guessing at real accounts from scanner1 (100061) stays critical, and
+       100001 still records these. -->
+  <rule id="100211" level="5">
+    <if_sid>100060</if_sid>
+    <srcip>192.168.1.45</srcip>
+    <description>Scan by scanner1: logins as nonexistent users on $(hostname)</description>
+  </rule>
+
+  <!-- 5108 also matches a container or service that reached its own memory limit,
+       which says nothing about the machine. Still logged, and the Prometheus
+       alert OOMKillDetected reports it. "Out of memory: Killed process", the
+       kernel's line for the whole machine, stays at level 12. -->
+  <rule id="100210" level="5">
+    <if_sid>5108</if_sid>
+    <program_name>^kernel$</program_name>
+    <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?Memory cgroup out of memory: Killed process \d+ \(</regex>
+    <description>A container or service reached its own memory limit on $(hostname)</description>
+  </rule>
+
 </group>

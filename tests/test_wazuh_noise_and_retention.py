@@ -43,6 +43,15 @@ class RuleFile(unittest.TestCase):
         self.assertEqual(dupes, [])
 
 
+class OutOfMemory(unittest.TestCase):
+    def test_only_a_reached_container_limit_is_lowered(self):
+        """It is still logged, and a machine that runs out stays critical."""
+        lowered = {i: r for i, r in rules().items() if r.findtext("if_sid") == "5108"}
+        self.assertEqual(list(lowered), ["100210"])
+        self.assertEqual(lowered["100210"].get("level"), "5")
+        self.assertIn(")?Memory cgroup out of memory: ", lowered["100210"].findtext("regex"))
+
+
 class SudoNoise(unittest.TestCase):
     def test_sudo_session_lines_are_silenced(self):
         r = rules()

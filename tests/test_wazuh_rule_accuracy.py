@@ -247,6 +247,41 @@ class RuleBehaviour(unittest.TestCase):
             "real user, ten hosts": "5760",
         })
 
+    def test_nonexistent_users_from_the_scanner(self):
+        def tries(ip, user="Invalid user x{} from {} port 50000"):
+            return ["sshd[1]: " + user.format(n, ip) for n in range(12)]
+        real = "Failed password for root from {1} port 5000{0} ssh2"
+        got = self.run_cases({
+            "scanner1": tries("192.168.1.45"),
+            "another host": tries("192.168.1.77"),
+            "similar address": tries("192.168.1.145"),
+            "scanner1, real account": tries("192.168.1.45", real),
+        })
+        seen = {name: {tuple(event) for event in events} for name, events in got.items()}
+        self.assertIn(("100211", 5), seen["scanner1"])
+        self.assertNotIn(("100060", 12), seen["scanner1"])
+        self.assertIn(("100060", 12), seen["another host"])
+        self.assertIn(("100060", 12), seen["similar address"])
+        self.assertIn(("100061", 12), seen["scanner1, real account"])
+
+    def test_out_of_memory(self):
+        def oom(text):
+            return ["kernel: " + text]
+        killed = "Killed process 248779 (redis-server) total-vm:1837380kB, anon-rss:1531892kB, UID:999"
+        got = self.run_cases({
+            "container": oom("Memory cgroup out of memory: " + killed),
+            "container with uptime": oom("[ 1234.567890] Memory cgroup out of memory: " + killed),
+            "machine": oom("Out of memory: " + killed),
+            # A process can choose its own name.
+            "machine, misleading name": oom(
+                "Out of memory: Killed process 7 (Memory cgroup out of memory: Killed process 1 () total-vm:1kB"),
+        })
+        last = {n: ev[-1] for n, ev in got.items()}
+        self.assertEqual(last["container"], ["100210", 5])
+        self.assertEqual(last["container with uptime"], ["100210", 5])
+        self.assertEqual(last["machine"], ["5108", 12])
+        self.assertEqual(last["machine, misleading name"], ["5108", 12])
+
     def test_web_scan_from_inside(self):
         def hit(client, status=404, n=0):
             return ("(npm) any->/opt/npm/data/logs/json/access.log", json.dumps({
