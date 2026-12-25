@@ -81,6 +81,10 @@ kubectl -n argocd patch cm argocd-cm --type merge -p '{"data":{"oidc.config":nul
 
 Merge the switch as well, or the next run turns the login on again.
 
+If the Argo CD login goes round in circles, argocd-server does not trust the
+certificate of authentik (`unknown authority` in its log). Restart it:
+`kubectl -n argocd rollout restart deploy/argocd-server`.
+
 Wazuh: set `wazuh_sso_enabled: false` in `roles/wazuh_manager/defaults/main.yml`.
 That removes the button. The indexer keeps the setting until an older one is
 loaded. The role saves the settings to `/var/backups/wazuh-security/<time>/` before
