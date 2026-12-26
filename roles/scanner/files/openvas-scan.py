@@ -273,7 +273,9 @@ def main(env: dict) -> int:
         remove_old(gmp)
         config = create_config(gmp, set(env["EXCLUDED_FAMILIES"].split("|")))
         results = run_task(gmp, env, config, hosts)
-        missing = set(env["ALWAYS_ON"].split()) - {r["ip"] for r in results}
+        # A device that is skipped on purpose cannot have results.
+        skipped = {h["ip"] for h in seen if {h["ip"], h["id"]} & skip}
+        missing = set(env["ALWAYS_ON"].split()) - skipped - {r["ip"] for r in results}
         if missing:
             raise ScanError(f"no results for {' '.join(sorted(missing))}")
         found = {finding_key(r): r for r in results if r["severity"] != "info"}
