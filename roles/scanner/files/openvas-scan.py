@@ -35,6 +35,7 @@ MAX_PORT_SCAN_AGE = 8 * 86400
 # How long gvmd may give no answer during a scan before the scan is given up.
 MAX_SILENCE = 1800
 RETRY_DELAY = 10
+PAGE = 1000
 
 
 class ScanError(Exception):
@@ -189,6 +190,26 @@ def port_range(hosts: list[dict]) -> str:
                     for protocol, numbers in ports.items() if numbers)
 
 
+def read_results(gmp: Gmp, report: str) -> list:
+    """Every result of a scan.
+
+    gvmd never sends more than 1,000 rows and does not say that it left some
+    out, not even for rows=-1. That hid every finding from the letter S on.
+    """
+    found: dict[str, object] = {}
+    while True:
+        # Below 70 percent quality of detection it is a guess from a version number.
+        wanted = quoteattr(f"report_id={report} apply_overrides=0 min_qod=70 levels=chmlg sort=created "
+                           f"first={len(found) + 1} rows={PAGE}")
+        answer = gmp(f'<get_results filter={wanted} details="1"/>')
+        before, total = len(found), int(answer.findtext("result_count/filtered"))
+        found.update((r.get("id"), r) for r in answer.findall("result"))
+        if len(found) == total:
+            return list(found.values())
+        if len(found) == before or len(found) > total:
+            raise ScanError(f"gvmd has {total} results but sent {len(found)}")
+
+
 def run_task(gmp: Gmp, env: dict, config: str, hosts: list[dict]) -> list[dict]:
     ports = gmp(f"<create_port_list><name>{NAME}</name><port_range>{port_range(hosts)}</port_range>"
                 "</create_port_list>").get("id")
@@ -217,11 +238,9 @@ def run_task(gmp: Gmp, env: dict, config: str, hosts: list[dict]) -> list[dict]:
         gmp(f'<stop_task task_id="{task}"/>')
         raise ScanError(f"the scan did not end within {env['SCAN_TIMEOUT']} s")
 
-    # Below 70 percent quality of detection it is a guess from a version number.
-    wanted = quoteattr(f"report_id={report} apply_overrides=0 min_qod=70 levels=chmlg rows=-1")
     names = {h["ip"]: h for h in hosts}
     results = []
-    for result in gmp(f'<get_results filter={wanted} details="1"/>').findall("result"):
+    for result in read_results(gmp, report):
         ip = (result.find("host").text or "").strip()
         score = float(result.findtext("severity") or 0)
         tags = dict(t.split("=", 1) for t in (result.findtext("nvt/tags") or "").split("|") if "=" in t)
