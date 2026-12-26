@@ -37,17 +37,22 @@ def result(test: str, score: float, ip: str = "192.0.2.1", port: str = "443/tcp"
 class FakeGvmd:
     """Answers like gvmd did in a rehearsal on 2026-12-25 (GMP 22.7)."""
 
-    def __init__(self, results=(), status="Done", obeys=True, feed=None, profiles_after=0):
+    def __init__(self, results=(), status="Done", obeys=True, feed=None, profiles_after=0,
+                 crashes=()):
         self.results, self.status, self.obeys = results, status, obeys
         self.feed = feed or time.strftime("%Y%m%d%H%M", time.gmtime())
         self.kept = list(FAMILIES)
         self.profiles_after = profiles_after
+        self.crashes = list(crashes)
         self.requests: list[str] = []
 
     def __call__(self, request: str):
         self.requests.append(request)
         name = re.match(r"<(\w+)", request).group(1)
         body = ""
+        if self.crashes and self.crashes[0] in request:
+            self.crashes.pop(0)
+            raise TimeoutError("timed out")
         if name == "get_feeds":
             body = f"<feed><type>NVT</type><version>{self.feed}</version></feed>"
         elif name == "get_nvt_families":
@@ -168,6 +173,23 @@ def test_it_waits_for_the_scan_profiles(lab):
     """gvmd refuses to look up a profile it has not loaded. The first scan stopped there."""
     assert lab.run(result("one", 5.0), profiles_after=3) == 0
     assert lab.metric("success") == 1
+
+
+def test_a_lost_connection_does_not_end_the_scan(lab, monkeypatch):
+    """gvmd's process for the connection crashed at 67% while the scan went on."""
+    monkeypatch.setattr(scan, "RETRY_DELAY", 0)
+    assert lab.run(result("one", 5.0), crashes=["<get_tasks task_id", "<authenticate", "<get_results"]) == 0
+    assert lab.metric("success") == 1
+    requests = [re.match(r"<(\w+)", r).group(1) for r in lab.gvmd.requests]
+    assert requests.count("start_task") == 1
+    assert requests.count("authenticate") == 4  # the first login, two for the poll, one for the results
+
+
+def test_a_gvmd_that_stays_silent_ends_the_scan(lab, monkeypatch):
+    monkeypatch.setattr(scan, "RETRY_DELAY", 0)
+    monkeypatch.setattr(scan, "MAX_SILENCE", 0)
+    assert lab.run(result("one", 5.0), crashes=["<get_tasks task_id"]) == 1
+    assert lab.metric("success") == 0
 
 
 def test_only_its_own_leftovers_are_removed(lab):
