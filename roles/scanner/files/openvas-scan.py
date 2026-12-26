@@ -32,6 +32,9 @@ SCANNER = "08b69003-5fc2-4037-a479-93b440211c73"
 NAME = "lab"
 MAX_FEED_AGE = 14 * 86400
 MAX_PORT_SCAN_AGE = 8 * 86400
+# How long gvmd may give no answer during a scan before the scan is given up.
+MAX_SILENCE = 1800
+RETRY_DELAY = 10
 
 
 class ScanError(Exception):
@@ -67,6 +70,38 @@ class Gmp:
             return element
 
 
+def log_in(env: dict) -> Gmp:
+    gmp = Gmp(env["SOCKET"])
+    password = Path(env["PASSWORD_FILE"]).read_text().strip()
+    gmp(f"<authenticate><credentials><username>admin</username><password>{escape(password)}"
+        "</password></credentials></authenticate>")
+    return gmp
+
+
+class PatientGmp:
+    """Connects again when gvmd does not answer. Only for requests that are safe to repeat.
+
+    gvmd has a process per connection. One of them crashed 3 hours into a scan
+    on 2026-12-26. The scan went on, but waiting on that connection ended it.
+    """
+
+    def __init__(self, env: dict, gmp: Gmp) -> None:
+        self._env, self._gmp = env, gmp
+
+    def __call__(self, request: str):
+        end = time.time() + MAX_SILENCE
+        while True:
+            try:
+                self._gmp = self._gmp or log_in(self._env)
+                return self._gmp(request)
+            except (OSError, ScanError) as error:
+                self._gmp = None
+                if time.time() >= end:
+                    raise ScanError(f"gvmd stopped answering: {error}") from error
+                print(f"no answer from gvmd, connecting again: {error}", file=sys.stderr, flush=True)
+                time.sleep(RETRY_DELAY)
+
+
 def severity(score: float) -> str:
     for name, limit in (("critical", 9.0), ("high", 7.0), ("medium", 4.0), ("low", 0.1)):
         if score >= limit:
@@ -81,10 +116,7 @@ def wait_for_gvmd(env: dict) -> Gmp:
     ready_since, settle = None, int(env["SETTLE_TIME"])
     while time.time() < end:
         try:
-            gmp = Gmp(env["SOCKET"])
-            password = Path(env["PASSWORD_FILE"]).read_text().strip()
-            gmp(f"<authenticate><credentials><username>admin</username><password>{escape(password)}"
-                "</password></credentials></authenticate>")
+            gmp = log_in(env)
             feed = feed_age(gmp)
             if feed is None:
                 ready_since, reason = None, "the feed is still loading"
@@ -168,6 +200,7 @@ def run_task(gmp: Gmp, env: dict, config: str, hosts: list[dict]) -> list[dict]:
                f'<scanner id="{SCANNER}"/><preferences>{speed}</preferences></create_task>').get("id")
     report = gmp(f'<start_task task_id="{task}"/>').findtext("report_id")
 
+    gmp = PatientGmp(env, gmp)
     end, status = time.time() + int(env["SCAN_TIMEOUT"]), ""
     while time.time() < end:
         found = gmp(f'<get_tasks task_id="{task}"/>').find("task")
