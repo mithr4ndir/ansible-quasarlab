@@ -175,6 +175,15 @@ def test_it_waits_for_the_scan_profiles(lab):
     assert lab.metric("success") == 1
 
 
+def test_a_skipped_device_that_is_always_on_is_not_missed(lab, monkeypatch):
+    """The router is both. The first scan that finished was thrown away for it."""
+    monkeypatch.setitem(lab.environment, "ALWAYS_ON", "192.0.2.1 192.0.2.4")
+    assert lab.run(result("one", 5.0)) == 0
+    assert lab.metric("success") == 1
+    monkeypatch.setitem(lab.environment, "ALWAYS_ON", "192.0.2.1 192.0.2.2 192.0.2.4")
+    assert lab.run(result("one", 5.0)) == 1
+
+
 def test_a_lost_connection_does_not_end_the_scan(lab, monkeypatch):
     """gvmd's process for the connection crashed at 67% while the scan went on."""
     monkeypatch.setattr(scan, "RETRY_DELAY", 0)
