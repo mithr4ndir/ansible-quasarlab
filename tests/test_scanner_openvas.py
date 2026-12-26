@@ -38,12 +38,13 @@ class FakeGvmd:
     """Answers like gvmd did in a rehearsal on 2026-12-25 (GMP 22.7)."""
 
     def __init__(self, results=(), status="Done", obeys=True, feed=None, profiles_after=0,
-                 crashes=()):
+                 crashes=(), loses=0):
         self.results, self.status, self.obeys = results, status, obeys
         self.feed = feed or time.strftime("%Y%m%d%H%M", time.gmtime())
         self.kept = list(FAMILIES)
         self.profiles_after = profiles_after
         self.crashes = list(crashes)
+        self.loses = loses
         self.requests: list[str] = []
 
     def __call__(self, request: str):
@@ -73,7 +74,11 @@ class FakeGvmd:
         elif name == "get_tasks":
             body = '<task id="old"><name>lab</name></task><task id="other"><name>by hand</name></task>'
         elif name == "get_results":
-            body = "".join(self.results)
+            # Like the real one: never more than 1,000, whatever was asked for.
+            first = int(re.search(r"first=(\d+)", request).group(1)) - 1
+            sent = list(enumerate(self.results))[:len(self.results) - self.loses][first:first + 1000]
+            body = "".join(r.replace("<result>", f'<result id="{i}">', 1) for i, r in sent)
+            body += f"<result_count>9999<filtered>{len(self.results)}</filtered></result_count>"
         return ElementTree.fromstring(f'<{name}_response status="200" id="new">{body}</{name}_response>')
 
 
@@ -182,6 +187,19 @@ def test_a_skipped_device_that_is_always_on_is_not_missed(lab, monkeypatch):
     assert lab.metric("success") == 1
     monkeypatch.setitem(lab.environment, "ALWAYS_ON", "192.0.2.1 192.0.2.2 192.0.2.4")
     assert lab.run(result("one", 5.0)) == 1
+
+
+def test_findings_after_the_first_thousand_results_count(lab):
+    """gvmd cuts every answer at 1,000. A high finding was lost that way."""
+    noise = [result(f"log{i}", 0.0) for i in range(2300)]
+    assert lab.run(*noise, result("late", 7.5)) == 0
+    assert lab.open("high") == 1
+
+
+@pytest.mark.parametrize("amount", [3, 1000, 1500])
+def test_a_scan_with_missing_results_fails(lab, amount):
+    assert lab.run(*[result(f"t{i}", 5.0) for i in range(amount)], loses=1) == 1
+    assert lab.metric("success") == 0
 
 
 def test_a_lost_connection_does_not_end_the_scan(lab, monkeypatch):
