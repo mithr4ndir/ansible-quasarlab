@@ -72,6 +72,29 @@
   failed_when: false
   when: pbs_package.changed
 
+# PBS only hands Postfix mail from this host, so it listens on loopback, like on
+# the PVE hosts. It needs a restart, not a reload, to change its listeners.
+- name: Read which addresses Postfix listens on
+  ansible.builtin.command: postconf -h inet_interfaces
+  register: pbs_postfix_interfaces
+  changed_when: false
+  check_mode: false
+  tags: [pbs-mail]
+
+- name: Take mail from this host only
+  ansible.builtin.command: postconf -e inet_interfaces=loopback-only
+  when: pbs_postfix_interfaces.stdout | trim != 'loopback-only'
+  register: pbs_postfix_changed
+  changed_when: true
+  tags: [pbs-mail]
+
+- name: Restart Postfix
+  ansible.builtin.systemd:
+    name: postfix
+    state: restarted
+  when: pbs_postfix_changed is changed
+  tags: [pbs-mail]
+
 # ---------------------------------------------------------------------------
 # Datastore disk resolution. Guarded, because the next step formats it.
 # ---------------------------------------------------------------------------

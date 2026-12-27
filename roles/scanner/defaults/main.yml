@@ -72,8 +72,7 @@ scanner_nmap_min_rate: 2000
 scanner_nmap_max_rate: 2500
 scanner_nmap_host_timeout: 150m
 scanner_nmap_timeout_seconds: 10800
-# Off until the first results were reviewed.
-scanner_nmap_timer_enabled: false
+scanner_nmap_timer_enabled: true
 # UTC. Over before the Nuclei scan starts at 07:20.
 scanner_nmap_on_calendar: "Sun *-*-* 04:00:00 UTC"
 
@@ -107,8 +106,7 @@ scanner_openvas_swap_gb: 12
 # Loading the tests into an empty database took 4 minutes on 2026-12-25.
 scanner_openvas_start_timeout_seconds: 3600
 scanner_openvas_timeout_seconds: 43200
-# Off until the first results were reviewed.
-scanner_openvas_timer_enabled: false
+scanner_openvas_timer_enabled: true
 # UTC. After the Nmap scan it builds on and the Sunday maintenance window, and
 # over before the Nuclei scan on Monday.
 scanner_openvas_on_calendar: "Sun *-*-* 15:00:00 UTC"

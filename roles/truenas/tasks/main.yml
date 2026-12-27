@@ -215,6 +215,33 @@
   changed_when: true
 
 # ---------------------------------------------------------------------------
+# SSH ciphers
+#
+# Current ciphers only. The middleware writes sshd_config, so it is set there.
+# Open sessions stay open.
+# ---------------------------------------------------------------------------
+
+- name: Read the TrueNAS SSH settings
+  ansible.builtin.command:
+    cmd: midclt call ssh.config
+  become: true
+  register: truenas_ssh_raw
+  changed_when: false
+  check_mode: false
+
+- name: Turn off the weak SSH ciphers
+  ansible.builtin.command:
+    # argv, not cmd: see the note on the syslog task.
+    argv:
+      - midclt
+      - call
+      - ssh.update
+      - "{{ {'weak_ciphers': []} | to_json }}"
+  become: true
+  when: (truenas_ssh_raw.stdout | from_json).weak_ciphers | length > 0
+  changed_when: true
+
+# ---------------------------------------------------------------------------
 # SSD TRIM
 #
 # See the long note in defaults/main.yml for the measurement this comes from.

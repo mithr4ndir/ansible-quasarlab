@@ -622,6 +622,21 @@ If the run stops, no further node is touched and the message says whether the
 node is still cordoned. Any cordoned node fails the next run's first gate, so
 once the node is healthy run `kubectl uncordon <node>` before starting again.
 
+### Renewing the kubelet and Argo CD certificates
+
+Each kubelet and Argo CD make their own certificate once, valid for a year, and
+never renew it. The weekly OpenVAS scan reports one that has expired
+("Certificate Expired" on port 10250, or on the Argo CD address). Renew
+everything with less than 30 days left, one node at a time behind the reboot
+gates:
+
+```bash
+ansible-playbook playbooks/k8s_serving_certs.yml --check   # shows what is due
+ansible-playbook playbooks/k8s_serving_certs.yml
+```
+
+Add `-e k8s_serving_cert_days=90` to renew earlier.
+
 ### Upgrading Calico
 
 Calico comes from the upstream `manifests/calico.yaml`, applied by
