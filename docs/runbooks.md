@@ -626,9 +626,10 @@ once the node is healthy run `kubectl uncordon <node>` before starting again.
 
 Each kubelet and Argo CD make their own certificate once, valid for a year, and
 never renew it. The weekly OpenVAS scan reports one that has expired
-("Certificate Expired" on port 10250, or on the Argo CD address). Renew
-everything with less than 30 days left, one node at a time behind the reboot
-gates:
+("Certificate Expired" on port 10250, or on the Argo CD address).
+
+The weekly k8s maintenance window renews everything with less than 30 days left,
+one node at a time behind the reboot gates. By hand:
 
 ```bash
 ansible-playbook playbooks/k8s_serving_certs.yml --check   # shows what is due
