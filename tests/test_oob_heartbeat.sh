@@ -19,7 +19,13 @@ esac
 FAKE
 chmod +x "$WORK/curl"
 cat > "$WORK/network.sh" <<'FAKE'
-network_get_device() { [ "$2" = modem ] && eval "$1=wwan0"; }
+# Like OpenWrt 24.10: reads a variable that was never set, and unsets the
+# destination when the network is down.
+network_get_device() {
+    [ -z "$__NETWORK_CACHE" ] && export __NETWORK_CACHE=dump
+    [ "$2" = modem ] || { unset "$1"; return 1; }
+    eval "$1=wwan0"
+}
 FAKE
 
 # run <kvm exit> <ping exit> <ping url> <network>
@@ -50,6 +56,7 @@ check "the error does not show the secret" '! grep -q abc-123 "$WORK/out"'
 
 run 0 0 "$URL" gone
 check "nothing is sent when the modem is down" '[ $code = 1 ] && [ ! -s "$WORK/log" ]'
+check "the log says that the modem is down" 'grep -q "network gone is down" "$WORK/out"'
 
 run 0 0 http://hc-ping.com/abc-123 modem
 check "a plain http address is refused" '[ $code = 1 ] && [ ! -s "$WORK/log" ]'

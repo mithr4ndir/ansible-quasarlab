@@ -30,11 +30,14 @@ esac
 
 # The logical network keeps its name, the device behind it can change.
 [ -r "$NETWORK_LIB" ] || fail "cannot read $NETWORK_LIB"
+# OpenWrt's library reads variables it never set, so set -u would end the
+# script here. It also unsets CELL_DEVICE when the network is down.
+set +u
 # shellcheck source=/dev/null
 . "$NETWORK_LIB"
-CELL_DEVICE=''
-network_get_device CELL_DEVICE "$CELL_NETWORK"
-[ -n "$CELL_DEVICE" ] || fail "network $CELL_NETWORK is down"
+network_get_device CELL_DEVICE "$CELL_NETWORK" || CELL_DEVICE=''
+set -u
+[ -n "${CELL_DEVICE:-}" ] || fail "network $CELL_NETWORK is down"
 
 # Any HTTP answer counts, a login page included. -k because the KVM has a
 # self-signed certificate; nothing secret is sent to it.
