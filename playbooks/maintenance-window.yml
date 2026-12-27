@@ -20,7 +20,8 @@
 #   2. One Alertmanager silence per host and label (instance, node, and the
 #      guest name PveGuestDown uses), lasting the window's length.
 #   3. Patch, then reboot only when the host needs it, one host at a time.
-#      Kubernetes nodes go through playbooks/k8s_rolling_reboot.yml.
+#      Kubernetes nodes go through playbooks/k8s_rolling_reboot.yml, then
+#      playbooks/k8s_serving_certs.yml renews the certificates that are due.
 #      A Proxmox host is evacuated first: sheddable guests on the target shut
 #      down if memory is short, then the control node, then each control-plane
 #      member beyond the first, one at a time with gates and a soak of the API
@@ -262,6 +263,12 @@
   # k8s_rolling_reboot.yml does not apply. Its placement is still shown.
   vars:
     k8s_rolling_reboot_guests_only: true
+
+# After the reboots, so a kubelet restarts on a node that passed its gates.
+# Does nothing until a certificate has less than 30 days left.
+- name: Renew the kubelet and Argo CD certificates that are due
+  ansible.builtin.import_playbook: k8s_serving_certs.yml
+  when: groups['mw_k8s'] | default([]) | length > 0
 
 # The evacuation, for a Proxmox window whose plan moves something. The plan
 # and every refusal came first, in the open play, before any change. In every

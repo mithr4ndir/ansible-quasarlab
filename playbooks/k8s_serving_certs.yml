@@ -8,8 +8,9 @@
 # A certificate with more than k8s_serving_cert_days left is not touched, so a
 # rerun changes nothing. Restarting a kubelet does not restart its containers.
 #
-# Run from command-center1 as the user who owns ~/.kube/config, with the same
-# inventory as k8s_rolling_reboot.yml (docs/runbooks.md). No timer runs it.
+# The weekly k8s maintenance window imports it. By hand, run it from
+# command-center1 as the user who owns ~/.kube/config, with the same inventory
+# as k8s_rolling_reboot.yml (docs/runbooks.md).
 #
 #   ansible-playbook playbooks/k8s_serving_certs.yml --check   # shows what is due
 #   ansible-playbook playbooks/k8s_serving_certs.yml

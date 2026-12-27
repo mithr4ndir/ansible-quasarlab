@@ -82,7 +82,10 @@ def test_the_k8s_window_is_the_one_exception_and_reboots_one_node_at_a_time():
     rolling = yaml.safe_load((REPO / "playbooks/k8s_rolling_reboot.yml").read_text())
     assert rolling[0]["serial"] == 1
     imported = [p for p in PLAYBOOK if "ansible.builtin.import_playbook" in p]
-    assert [p["ansible.builtin.import_playbook"] for p in imported] == ["k8s_rolling_reboot.yml"]
+    assert [p["ansible.builtin.import_playbook"] for p in imported] == [
+        "k8s_rolling_reboot.yml", "k8s_serving_certs.yml"]
+    # Every other window skips both.
+    assert {p["when"] for p in imported} == {"groups['mw_k8s'] | default([]) | length > 0"}
 
 
 def test_every_cluster_member_has_a_window_and_only_one():
