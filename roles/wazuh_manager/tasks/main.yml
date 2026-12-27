@@ -132,6 +132,20 @@
     group: wazuh
   notify: Restart wazuh-manager
 
+# The packaged file is only comments, and Wazuh fills in every option that is
+# not set, so the block is all there is to it.
+- name: Allow only current ciphers on the Wazuh API
+  ansible.builtin.blockinfile:
+    path: /var/ossec/api/configuration/api.yaml
+    marker: "# {mark} ANSIBLE MANAGED: ciphers"
+    block: |
+      https:
+        ssl_ciphers: "{{ wazuh_api_ciphers | join(':') }}"
+    owner: root
+    group: wazuh
+    mode: '0660'
+  notify: Restart wazuh-manager
+
 - name: Create custom rules directory
   ansible.builtin.file:
     path: /var/ossec/etc/rules

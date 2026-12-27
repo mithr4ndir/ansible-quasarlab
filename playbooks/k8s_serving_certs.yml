@@ -1,0 +1,176 @@
+---
+# Renew the self-signed certificates that nothing else renews: the one each
+# kubelet serves on port 10250, and the one Argo CD serves on its own address.
+#
+# Both are made once, valid for a year, and kept until somebody removes them.
+# rotateCertificates in the kubelet config only covers the certificate the
+# kubelet logs in to the API server with.
+# A certificate with more than k8s_serving_cert_days left is not touched, so a
+# rerun changes nothing. Restarting a kubelet does not restart its containers.
+#
+# Run from command-center1 as the user who owns ~/.kube/config, with the same
+# inventory as k8s_rolling_reboot.yml (docs/runbooks.md). No timer runs it.
+#
+#   ansible-playbook playbooks/k8s_serving_certs.yml --check   # shows what is due
+#   ansible-playbook playbooks/k8s_serving_certs.yml
+
+- name: Renew the certificate the kubelet serves, one node at a time
+  hosts: k8s
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  vars: &cert_vars
+    k8s_serving_cert_days: 30
+    k8s_kubectl:
+      - kubectl
+      - "--kubeconfig={{ kubeconfig_path }}"
+    k8s_kubelet_pki: /var/lib/kubelet/pki
+  tasks:
+    - name: Check that the inventory is complete
+      ansible.builtin.assert:
+        that:
+          - groups['k8s'] | length >= 3
+          - groups['lb'] | length >= 1
+        fail_msg: The k8s or lb group is short, so the gates cannot be trusted. {{ inventory_hostname }} was not touched.
+        quiet: true
+
+    - name: Gate the cluster before touching this node
+      ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+      vars:
+        k8s_gate_since: 0
+        k8s_gate_retries: 3
+
+    # openssl also ends with 1 when it cannot read the file, so the answer
+    # counts and not the exit code.
+    - name: Check how long the kubelet certificate is valid
+      ansible.builtin.command:
+        argv: [openssl, x509, -noout, -checkend, "{{ k8s_serving_cert_days | int * 86400 }}", -in, "{{ k8s_kubelet_pki }}/kubelet.crt"]
+      become: true
+      register: k8s_kubelet_cert
+      changed_when: "'Certificate will expire' in k8s_kubelet_cert.stdout"
+      failed_when: "'Certificate will' not in k8s_kubelet_cert.stdout"
+      check_mode: false
+
+    - name: Renew it
+      when: k8s_kubelet_cert is changed and not ansible_check_mode
+      become: true
+      block:
+        # The kubelet makes a new pair only when both files are missing.
+        - name: Move the old pair aside
+          ansible.builtin.command:
+            argv: [mv, "{{ k8s_kubelet_pki }}/{{ item }}", "{{ k8s_kubelet_pki }}/{{ item }}.old"]
+          loop: [kubelet.crt, kubelet.key]
+          changed_when: true
+
+        - name: Restart the kubelet
+          ansible.builtin.systemd:
+            name: kubelet
+            state: restarted
+
+        - name: Wait for the kubelet to be healthy
+          ansible.builtin.uri:
+            url: http://127.0.0.1:10248/healthz
+          register: k8s_kubelet_health
+          until: k8s_kubelet_health.status == 200
+          retries: 24
+          delay: 5
+
+        - name: Check that it serves a certificate that is not about to expire
+          ansible.builtin.shell: |
+            set -o pipefail
+            openssl s_client -connect 127.0.0.1:10250 </dev/null 2>/dev/null |
+              openssl x509 -noout -checkend {{ k8s_serving_cert_days | int * 86400 }}
+          args:
+            executable: /bin/bash
+          changed_when: false
+          register: k8s_kubelet_served
+          until: k8s_kubelet_served.rc == 0
+          retries: 6
+          delay: 5
+
+        - name: Remove the old pair
+          ansible.builtin.file:
+            path: "{{ k8s_kubelet_pki }}/{{ item }}.old"
+            state: absent
+          loop: [kubelet.crt, kubelet.key]
+      rescue:
+        - name: Put the old pair back
+          ansible.builtin.shell: |
+            cd {{ k8s_kubelet_pki }}
+            for f in kubelet.crt kubelet.key; do
+              if [ -e "$f.old" ]; then mv "$f.old" "$f"; fi
+            done
+            systemctl restart kubelet
+          changed_when: true
+
+        - name: Stop
+          ansible.builtin.fail:
+            msg: The certificate of {{ inventory_hostname }} was not renewed. The old one is back and no other node was touched.
+
+    - name: Gate the cluster before the next node
+      ansible.builtin.import_tasks: tasks/k8s_reboot_gates.yml
+      vars:
+        k8s_gate_since: 0
+        k8s_gate_retries: 30
+
+- name: Renew the certificate Argo CD serves on its own address
+  hosts: localhost
+  gather_facts: false
+  become: false
+  vars: *cert_vars
+  tasks:
+    # tls.crt is the public half. The key is never read.
+    - name: Read the Argo CD certificate
+      ansible.builtin.command:
+        argv: "{{ k8s_kubectl + ['-n', argocd_namespace, 'get', 'secret', 'argocd-secret', '-o', 'jsonpath={.data.tls\\.crt}'] }}"
+      register: argocd_cert
+      changed_when: false
+      check_mode: false
+
+    - name: Check how long it is valid
+      ansible.builtin.command:
+        argv: [openssl, x509, -noout, -checkend, "{{ k8s_serving_cert_days | int * 86400 }}"]
+        stdin: "{{ argocd_cert.stdout | b64decode }}"
+      register: argocd_cert_check
+      changed_when: "'Certificate will expire' in argocd_cert_check.stdout"
+      failed_when: "'Certificate will' not in argocd_cert_check.stdout"
+      check_mode: false
+
+    - name: Renew it
+      when: argocd_cert_check is changed and not ansible_check_mode
+      block:
+        # argocd-server makes a new pair at its start when there is none.
+        # Only these two keys go: the secret also holds the admin password and
+        # the key that signs the sessions.
+        - name: Remove the old pair from the secret
+          ansible.builtin.command:
+            argv: >-
+              {{ k8s_kubectl + ['-n', argocd_namespace, 'patch', 'secret', 'argocd-secret', '--type=json',
+                 '-p', '[{"op":"remove","path":"/data/tls.crt"},{"op":"remove","path":"/data/tls.key"}]'] }}
+          changed_when: true
+
+        - name: Restart argocd-server
+          ansible.builtin.command:
+            argv: "{{ k8s_kubectl + ['-n', argocd_namespace, 'rollout', 'restart', 'deployment/argocd-server'] }}"
+          changed_when: true
+
+        - name: Wait for argocd-server
+          ansible.builtin.command:
+            argv: "{{ k8s_kubectl + ['-n', argocd_namespace, 'rollout', 'status', 'deployment/argocd-server', '--timeout=300s'] }}"
+          changed_when: false
+
+        - name: Read the new certificate
+          ansible.builtin.command:
+            argv: "{{ k8s_kubectl + ['-n', argocd_namespace, 'get', 'secret', 'argocd-secret', '-o', 'jsonpath={.data.tls\\.crt}'] }}"
+          register: argocd_cert_new
+          changed_when: false
+          until: argocd_cert_new.stdout | length > 0
+          retries: 12
+          delay: 5
+
+        - name: Check that the new one is not about to expire
+          ansible.builtin.command:
+            argv: [openssl, x509, -noout, -checkend, "{{ k8s_serving_cert_days | int * 86400 }}"]
+            stdin: "{{ argocd_cert_new.stdout | b64decode }}"
+          changed_when: false
