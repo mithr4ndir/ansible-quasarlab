@@ -1,0 +1,13 @@
+# The same collections as requirements-ci.yml, for when galaxy.ansible.com is
+# down: name, version, GitHub repository, commit of that version's tag.
+# scripts/ci-install-collections.sh reads it, tests/test_ci_config.py keeps it
+# in step. Get the commit of a new version with:
+#   gh api repos/REPOSITORY/commits/VERSION --jq .sha
+ansible.posix 1.5.4 ansible-collections/ansible.posix f48515aad3f253fd7f8a2830b42b0bd0fa6cd727
+community.docker 3.7.0 ansible-collections/community.docker 810bf738d7f5d6883a8bdc256935aa93bac48df2
+community.general 8.3.0 ansible-collections/community.general 983b4d70e0ece99c89d641801f0e84f08c3c39a9
+community.library_inventory_filtering_v1 1.0.0 ansible-collections/community.library_inventory_filtering db3f43ac3fc275848fecdf60453046f84bf79863
+community.postgresql 3.3.0 ansible-collections/community.postgresql 227a875a9bfb627240f82246e7f0ef504838dc69
+community.proxmox 1.6.0 ansible-collections/community.proxmox 7c9e571f28b5c1ed59022bf3455bda6d1dc0d3bb
+kubernetes.core 2.4.0 ansible-collections/kubernetes.core 1527469cb51b9fec12bac4ca01ab29047a7794dd
+oxlorg.opnsense 26.1.11 O-X-L/ansible-opnsense 7de29c528f9326b10ba74184e64a214d961c4811
