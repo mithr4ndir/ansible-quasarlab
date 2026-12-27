@@ -9,6 +9,7 @@ Encrypted variables for ansible-quasarlab. Decryption uses `scripts/vault-pass.s
 | `vault_proxmox_api_token` | `group_vars/all/vault.yml` | `scripts/lib/proxmox-vault.sh` (sourced by `run-proxmox.sh`, `run-security.sh`, `sync-prometheus-targets.sh`) | Proxmox API token secret for the dynamic inventory plugin (`ansible@pve!inventory`). Replaced the runtime `op read` lookup that drained 1P rate limits per fork (issue #124). |
 | `vault_elasticsearch_password` | `group_vars/vault.yml` | (legacy, may be unused since the Wazuh password moved to op-secret-cache) | Old Elasticsearch password from the pre-Wazuh stack. Verify usage before removing. |
 | `vault_pve_api_token_value` | `group_vars/proxmox/vault.yml` | (none, stale dead code) | Old token value, **does not match production**, kept until a follow-up cleanup PR removes it. |
+| `vault_scanner_openvas_skip` | `host_vars/scanner1/vault.yml` | `scanner_openvas_skip` in `host_vars/scanner1/vars.yml` | Devices the OpenVAS scan leaves alone. Not a password, but nothing for a public repository. |
 
 The non-secret token identity (`user: ansible@pve`, `token_id: inventory`) lives in `inventory.proxmox.yml`. Only the secret value is encrypted.
 
@@ -59,7 +60,7 @@ To rotate `vault_proxmox_api_token`:
 Different from variable rotation. The vault password itself decrypts the `$ANSIBLE_VAULT;1.1;AES256` files. To rotate:
 
 ```bash
-ansible-vault rekey group_vars/all/vault.yml group_vars/vault.yml group_vars/proxmox/vault.yml \
+ansible-vault rekey group_vars/all/vault.yml group_vars/vault.yml group_vars/proxmox/vault.yml host_vars/scanner1/vault.yml \
     --vault-password-file scripts/vault-pass.sh \
     --new-vault-password-file /tmp/new-pass
 ```
