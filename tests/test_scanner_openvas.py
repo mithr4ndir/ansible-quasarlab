@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ansible.parsing.dataloader import DataLoader
+from ansible.playbook.conditional import Conditional
+from ansible.template import Templar
 from defusedxml import ElementTree
 from jinja2 import Environment
 
@@ -344,12 +347,34 @@ def test_stop_stops_the_containers_and_forgets_the_password(stack):
     assert " stop " in calls and "down" not in calls
 
 
-def test_the_devices_to_skip_are_written_the_way_the_port_scan_reports_them():
+def skip_list_is_accepted(skip) -> bool:
+    check = yaml.safe_load((ROLE / "tasks/openvas.yml").read_text())[0]
+    variables = {**check["vars"], "scanner_openvas_skip": skip}
+    conditional = Conditional(loader=DataLoader())
+    conditional.when = check["ansible.builtin.assert"]["that"]
+    return conditional.evaluate_conditional(Templar(loader=DataLoader(), variables=variables), variables)
+
+
+@pytest.mark.parametrize("skip, accepted", [
+    ([], True),
+    (["02:00:00:00:00:01", "192.0.2.1"], True),
+    (["02:00:00:00:00:0A"], False),
+    (["02-00-00-00-00-01"], False),
+    (["02:00:00:00:00:01 "], False),
+    ("02:00:00:00:00:01", False),
+])
+def test_the_devices_to_skip_are_written_the_way_the_port_scan_reports_them(skip, accepted):
     """An entry that matches nothing would be scanned after all."""
-    host = yaml.safe_load((REPO / "host_vars/scanner1/vars.yml").read_text())
-    skip = host["scanner_openvas_skip"]
-    assert len(skip) == len(set(skip)) == 5
-    assert all(re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) for mac in skip)
+    assert skip_list_is_accepted(skip) is accepted
+
+
+def test_the_devices_to_skip_are_not_readable_in_the_repository():
+    host = REPO / "host_vars/scanner1"
+    assert (host / "vault.yml").read_text().startswith("$ANSIBLE_VAULT;")
+    text = (host / "vars.yml").read_text()
+    # A plain reference: a default() would scan everything when the vault is missing.
+    assert yaml.safe_load(text)["scanner_openvas_skip"] == "{{ vault_scanner_openvas_skip }}"
+    assert not re.search(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}", text)
 
 
 def test_only_redis_has_room_in_swap_for_the_pages_a_scan_fetches(compose):
