@@ -1,0 +1,72 @@
+# windows_exporter for the workstation, installed by install.ps1.
+# Left out on purpose: process and service (names of everything that runs) and
+# dmi (serial numbers). Prometheus has no login on the lab network.
+collectors:
+  enabled: cpu,cpu_info,memory,pagefile,logical_disk,physical_disk,net,os,system,gpu,performancecounter,wmi
+collector:
+  performancecounter:
+    objects: |-
+      - name: thermalzone
+        object: "Thermal Zone Information"
+        instances: ["*"]
+        instance_label: name
+        type: formatted
+        counters:
+          - name: "High Precision Temperature"
+            type: "gauge"
+            metric: windows_thermalzone_temperature_decikelvin
+          - name: "% Passive Limit"
+            type: "gauge"
+            metric: windows_thermalzone_percent_passive_limit
+          - name: "Throttle Reasons"
+            type: "gauge"
+            metric: windows_thermalzone_throttle_reasons
+      - name: energymeter
+        object: "Energy Meter"
+        instances: ["*"]
+        instance_label: name
+        type: formatted
+        counters:
+          - name: "Power"
+            type: "gauge"
+            metric: windows_energymeter_power_milliwatts
+  wmi:
+    queries: |-
+      - name: battery
+        namespace: root/wmi
+        class: BatteryStatus
+        properties:
+          - name: ChargeRate
+            metric: windows_battery_charge_rate_milliwatts
+            help: Power going into the battery.
+          - name: DischargeRate
+            metric: windows_battery_discharge_rate_milliwatts
+            help: Power coming out of the battery.
+          - name: RemainingCapacity
+            metric: windows_battery_remaining_capacity_milliwatt_hours
+            help: Energy left in the battery.
+          - name: Voltage
+            metric: windows_battery_voltage_millivolts
+            help: Battery voltage.
+          - name: PowerOnline
+            metric: windows_battery_power_online
+            help: Whether the charger is connected.
+      - name: battery_full
+        namespace: root/wmi
+        class: BatteryFullChargedCapacity
+        properties:
+          - name: FullChargedCapacity
+            metric: windows_battery_full_charged_capacity_milliwatt_hours
+            help: Energy in a full battery, falls as it ages.
+      - name: disk_health
+        namespace: root/Microsoft/Windows/Storage
+        class: MSFT_PhysicalDisk
+        label_properties:
+          - name: DeviceId
+            label: disk
+          - name: FriendlyName
+            label: model
+        properties:
+          - name: HealthStatus
+            metric: windows_physical_disk_health_status
+            help: 0 healthy, 1 warning, 2 unhealthy, 5 unknown.
