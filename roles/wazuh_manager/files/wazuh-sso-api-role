@@ -4,7 +4,8 @@
 Gives people who log in through authentik the Wazuh API role "administrator".
 The dashboard passes the backend role "admin" of the login on to the API, which
 otherwise knows only the local user "admin". Reads {"user": ..., "password": ...}
-from stdin. Prints "changed" or "unchanged".
+from stdin. Prints "changed" or "unchanged". Exits with 75 (try again later)
+when the API stays at its request limit.
 """
 
 import base64
@@ -23,6 +24,10 @@ RULE = {"FIND": {"backend_roles": "admin"}}
 ADMINISTRATOR = 1
 ATTEMPTS = 6
 PAUSE = 2
+# The API counts requests per minute, for all clients together. Its count starts
+# again within this time, and one run waits no longer than this in total.
+BUSY_SECONDS = 75
+TRY_LATER = 75  # EX_TEMPFAIL
 
 # SECURITY: the API has a self-signed certificate and is reached on loopback only.
 TLS = ssl._create_unverified_context()
@@ -43,14 +48,18 @@ def main() -> int:
     login = json.load(sys.stdin)
     basic = "Basic " + base64.b64encode(f"{login['user']}:{login['password']}".encode()).decode()
 
+    give_up = time.monotonic() + BUSY_SECONDS
+
     def call(method: str, path: str, body: dict | None = None) -> dict:
         # Changing a rule revokes every token, also those issued in the same
         # second. So each call logs in again, and waits when it is refused. An
         # API that is still starting gets the same patience.
         reason = ""
-        for attempt in range(ATTEMPTS):
-            if attempt:
+        attempt = 0
+        while attempt < ATTEMPTS:
+            if reason:
                 time.sleep(PAUSE)
+            attempt += 1
             step = "login"
             try:
                 token = send("POST", "/security/user/authenticate", basic)["data"]["token"]
@@ -58,6 +67,12 @@ def main() -> int:
                 return send(method, path, "Bearer " + token, body)
             except urllib.error.HTTPError as error:
                 reason = f"{step}: HTTP {error.code}"
+                if error.code == 429:
+                    if time.monotonic() >= give_up:
+                        print(f"Wazuh API, {reason}", file=sys.stderr)
+                        raise SystemExit(TRY_LATER) from None
+                    attempt -= 1
+                    continue
                 if error.code not in (401, 500, 502, 503):
                     break
             except OSError as error:

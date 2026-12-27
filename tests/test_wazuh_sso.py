@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -243,11 +243,18 @@ class ApiRole(unittest.TestCase):
         self.module = module_from_spec(spec_from_loader(loader.name, loader))
         with mock.patch.object(sys, "dont_write_bytecode", True):
             loader.exec_module(self.module)
-        self.module.PAUSE = 0
+        self.clock = 0.0
+        self.module.time = mock.Mock(monotonic=lambda: self.clock, sleep=self.sleep)
         self.rules, self.attached, self.errors = [], [1, 2], []
+        self.busy_until = 0
         self.module.send = self.send
 
+    def sleep(self, seconds):
+        self.clock += seconds
+
     def send(self, method, path, auth, body=None):
+        if self.clock < self.busy_until:
+            raise self.http(429)
         if path.endswith("/authenticate"):
             return {"data": {"token": "t"}}
         if self.errors:
@@ -286,6 +293,50 @@ class ApiRole(unittest.TestCase):
     def test_revoked_tokens_and_a_starting_api_are_waited_for(self):
         self.errors = [self.http(401), ConnectionRefusedError()]
         self.assertEqual(self.run_main(), "changed")
+
+    def test_a_busy_api_is_waited_for_until_its_limit_starts_again(self):
+        self.busy_until = 61
+        self.assertEqual(self.run_main(), "changed")
+
+    def test_an_api_that_stays_busy_is_left_for_the_next_run(self):
+        self.busy_until = float("inf")
+        with self.assertRaises(SystemExit) as stopped, redirect_stderr(io.StringIO()) as err:
+            self.run_main()
+        self.assertEqual(stopped.exception.code, 75)
+        self.assertEqual(err.getvalue().strip(), "Wazuh API, login: HTTP 429")
+        self.assertLessEqual(self.clock, 80)
+
+    def test_waiting_is_limited_for_all_calls_together(self):
+        real, self.busy_until = self.send, 50
+
+        def busy_again(method, path, auth, body=None):
+            answer = real(method, path, auth, body)
+            if not path.endswith("/authenticate"):
+                self.busy_until = self.clock + 50
+            return answer
+
+        self.module.send = busy_again
+        with self.assertRaises(SystemExit) as stopped, redirect_stderr(io.StringIO()):
+            self.run_main()
+        self.assertEqual(stopped.exception.code, 75)
+        self.assertLessEqual(self.clock, 80)
+
+    def test_only_a_busy_api_is_no_failure_and_only_a_change_is_a_change(self):
+        named = {t["name"]: t for t in SSO_TASKS}
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.tests["skipped"] = lambda result: result.get("skipped", False)
+        accepted = named["Report an administrator role that could not be given"]["ansible.builtin.assert"]["that"]
+        changed = named["Give authentik logins the administrator role in the Wazuh API"]["changed_when"]
+
+        def check(expression, **result):
+            return env.compile_expression(expression)(wazuh_sso_api=result)
+
+        for rc, ok in ((0, True), (75, True), (1, False), (2, False)):
+            self.assertIs(check(accepted, rc=rc), ok, rc)
+        self.assertIs(check(accepted, msg="no rc"), False)
+        self.assertIs(check(accepted, skipped=True), True)
+        for stdout, is_change in (("changed", True), ("unchanged", False), ("", False)):
+            self.assertIs(check(changed, rc=0, stdout=stdout), is_change, stdout)
 
     def test_failure_names_the_step_and_not_the_password(self):
         self.errors = [self.http(403)]
