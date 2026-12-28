@@ -16,7 +16,7 @@
   changed_when: false
   check_mode: false
 
-# Three votes: pve, pve2 and the QDevice. A restart with one vote missing is
+# Three votes: pve, pve2 and pve3. A restart with one vote missing is
 # a restart that can fence a node.
 - name: Assert quorum and a clean HA state ({{ ha_check_when }})
   ansible.builtin.assert:

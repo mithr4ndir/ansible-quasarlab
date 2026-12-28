@@ -58,7 +58,7 @@ detonation alerts can be filtered out of real telemetry with
 | pve | 192.168.1.10 | Primary node |
 | pve2 | 192.168.1.11 | Hosts 2 of the 3 etcd members, so rebooting it takes the K8s control plane with it |
 
-**Roles:** Networking, HA (qdevice on TrueNAS), iSCSI integration, hookscripts.
+**Roles:** Networking, HA (three votes, qdevice retired), iSCSI integration, hookscripts.
 
 No VM has held a GPU since 2026-05-31. `pve_gpu_vms` is empty, which means the
 hookscripts role tears the passthrough machinery down instead of deploying it;
@@ -95,7 +95,7 @@ and are configured by `playbooks/proxmox.yml` and
 | npm | 192.168.1.150 | Nginx Proxy Manager (reverse proxy) |
 | postgresql | 192.168.1.123 | PostgreSQL, vm119 |
 | scanner1 | 192.168.1.45 | Vulnerability scanner (Nuclei, Nmap, OpenVAS) |
-| TrueNAS | 192.168.1.15 | NAS (NFS, iSCSI), corosync qdevice |
+| TrueNAS | 192.168.1.15 | NAS (NFS, iSCSI), hosts the pve3 VM |
 | uptime-kuma | 192.168.1.129 | Uptime Kuma, the monitor outside the cluster: monitors as code via AutoKuma, NFS read probe, alerts straight to Discord. Static inventory; see `roles/uptime_kuma/README.md` |
 
 This table is orientation, not an inventory. The authoritative per-node VM list,
