@@ -44,6 +44,7 @@ opnsense_domain: home.arpa
 # OPNsense interface identifiers after bootstrap assignment. Same physical
 # ports as pfSense: igb0 WAN (AT&T), igb1 LAN, igb2 OPT1 (Comcast), igb3 unused.
 opnsense_if_lan: lan
+opnsense_if_lan_name: LAN
 opnsense_if_wan: wan
 opnsense_if_opt1: opt1
 opnsense_lan_network: 192.168.1.0/24

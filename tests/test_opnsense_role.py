@@ -66,6 +66,17 @@ def test_dhcp_pool_matches_pfsense_and_avoids_the_router_and_switch():
         assert not start <= ipaddress.ip_address(fixed) <= end
 
 
+def test_dhcp_range_names_the_interface_the_way_the_module_looks_it_up():
+    # dnsmasq_range matches the display name ("LAN"), dnsmasq_general the id ("lan").
+    # With the id the run stops before the range exists, so nobody gets an address.
+    tasks = yaml.safe_load((ROLE / "tasks" / "dhcp.yml").read_text())
+    (dhcp_range,) = [t["oxlorg.opnsense.dnsmasq_range"] for t in tasks if "oxlorg.opnsense.dnsmasq_range" in t]
+    (general,) = [t["oxlorg.opnsense.dnsmasq_general"] for t in tasks if "oxlorg.opnsense.dnsmasq_general" in t]
+    assert dhcp_range["interface"] == "{{ opnsense_if_lan_name }}"
+    assert general["interfaces"] == ["{{ opnsense_if_lan }}"]
+    assert (DEFAULTS["opnsense_if_lan"], DEFAULTS["opnsense_if_lan_name"]) == ("lan", "LAN")
+
+
 def test_dhcp_uses_dnsmasq_with_dns_disabled():
     # Dnsmasq pings before offering; Kea would not, and the pool holds static
     # VM addresses. Port 0 keeps Dnsmasq off 53 so Unbound stays the resolver.

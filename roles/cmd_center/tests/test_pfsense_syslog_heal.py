@@ -323,12 +323,12 @@ def test_timer_interval_is_shorter_than_the_cooldown():
     assert _values()["cmd_center_pfsense_syslog_heal_cooldown_secs"] > 5 * 60
 
 
-def test_enabled_only_on_the_command_center():
+def test_disabled_everywhere_since_the_router_is_opnsense():
     assert _values()["cmd_center_pfsense_syslog_heal_enabled"] is False
     hv = yaml.safe_load((REPO / "host_vars" / "command-center1" / "vars.yml").read_text())
-    assert hv["cmd_center_pfsense_syslog_heal_enabled"] is True
-    # Same host as the pfSense version reader, which owns the same cache entry.
+    assert hv["cmd_center_pfsense_syslog_heal_enabled"] is False
     assert hv["node_exporter_software_versions_pfsense_enabled"] is True
+    assert hv["node_exporter_software_versions_router_api"] == "opnsense"
 
 
 def test_pinned_certificate_source_exists_and_matches_api_name():

@@ -13,7 +13,8 @@
 - name: Dnsmasq DHCP range on LAN
   oxlorg.opnsense.dnsmasq_range:
     description: LAN pool
-    interface: "{{ opnsense_if_lan }}"
+    # This module looks the interface up by its display name, not by its id.
+    interface: "{{ opnsense_if_lan_name }}"
     start_addr: "{{ opnsense_dhcp_range.start }}"
     end_addr: "{{ opnsense_dhcp_range.end }}"
     lease_time: "{{ opnsense_dhcp_range.lease_time }}"
