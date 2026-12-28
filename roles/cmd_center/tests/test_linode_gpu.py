@@ -14,12 +14,11 @@ sys.path.insert(0, str(FILES))
 import linode_gpu_job as job  # noqa: E402
 import linode_gpu_watch as w  # noqa: E402
 
-NOW = time.time()
-
 
 def vm(age=60, expires=3600):
-    return {"id": 1, "label": "gpujob-x", "tags": [job.TAG, f"expires-{int(NOW + expires)}"],
-            "created": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(NOW - age))}
+    now = time.time()  # not at import: a full suite can load this long before running it
+    return {"id": 1, "label": "gpujob-x", "tags": [job.TAG, f"expires-{int(now + expires)}"],
+            "created": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - age))}
 
 
 class Watch(unittest.TestCase):
