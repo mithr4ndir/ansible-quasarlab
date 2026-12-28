@@ -114,12 +114,18 @@
   vars:
     api: "{{ (wazuh_dashboard_app.content | b64decode | from_yaml).hosts[0].default }}"
   register: wazuh_sso_api
-  changed_when: "'unchanged' not in wazuh_sso_api.stdout"
+  changed_when: "wazuh_sso_api.stdout | default('') == 'changed'"
   failed_when: false
   no_log: true
 
 - name: Report an administrator role that could not be given
   ansible.builtin.assert:
-    that: wazuh_sso_api is skipped or wazuh_sso_api.rc | default(1) == 0
+    # 75: the API was at its request limit all the time. The next run tries again.
+    that: wazuh_sso_api is skipped or wazuh_sso_api.rc | default(1) in [0, 75]
     fail_msg: "{{ wazuh_sso_api.stderr | default('no output') }}"
     quiet: true
+
+- name: Say that the administrator role waits for the next run
+  ansible.builtin.debug:
+    msg: "The Wazuh API is busy, the next run tries again: {{ wazuh_sso_api.stderr }}"
+  when: wazuh_sso_api.rc | default(0) == 75
