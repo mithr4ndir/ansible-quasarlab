@@ -88,6 +88,19 @@ def test_teardown_cases():
     assert r.returncode == 0 and "ALL PASSED" in r.stdout, r.stdout + r.stderr
 
 
+def run_list(api):
+    env = dict(os.environ, LINODE_TOKEN="tok-123", LINODE_API=api)
+    return subprocess.run([sys.executable, "-B", str(FILES / "linode_gpu_job.py"), "list"],
+                          env=env, capture_output=True, text=True, timeout=20)
+
+
+def test_token_is_never_sent_to_an_unsafe_api_address():
+    for api in ("file:///etc", "http://example.invalid/v4", "http://127.0.0.1.example.invalid:80/",
+                "http://127.0.0.1:80@example.invalid/", "https://api.linode.com@example.invalid/", "ftp://x/", ""):
+        r = run_list(api)
+        assert r.returncode == 1 and "LINODE_API must be https" in r.stderr, (api, r.stderr)
+
+
 def start_watch(tmp_path, killswitch=1, remaining="900", token="tok-123", op_err=""):
     """Run the start script with a fake op, kill switch and watcher."""
     lib, home, app = tmp_path / "lib", tmp_path / "bin", tmp_path / "app"

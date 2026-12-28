@@ -73,7 +73,9 @@ open(f"{tmp}/key.pub", "w").write("ssh-ed25519 AAAA test\n")
 open(f"{tmp}/bin/ssh", "w").write(
     '#!/bin/bash\nfor l; do :; done\n[ "$l" = true ] && exit 0\nexec bash -c "$FAKE_JOB"\n')
 open(f"{tmp}/bin/scp", "w").write("#!/bin/bash\nexit ${FAKE_SCP:-0}\n")
-for f in ("ssh", "scp"): os.chmod(f"{tmp}/bin/{f}", 0o755)
+# Stand-in programs must be executable. Owner only, in a private temp directory.
+for f in ("ssh", "scp"):
+    os.chmod(f"{tmp}/bin/{f}", 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
 
 
 def start(args, job="exit 0"):

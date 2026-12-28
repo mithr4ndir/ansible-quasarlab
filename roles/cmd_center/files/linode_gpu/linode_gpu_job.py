@@ -34,6 +34,10 @@ import urllib.error
 import urllib.request
 
 API = os.environ.get("LINODE_API", "https://api.linode.com/v4")
+# SECURITY: every request carries the token, so never send it unencrypted off this
+# host or to a file:// URL. Plain http is only for the fake API in the tests.
+if not re.match(r"https://[^/@]+(/|$)|http://127\.0\.0\.1:\d+(/|$)", API):
+    sys.exit("LINODE_API must be https, or http://127.0.0.1:<port> for tests.")
 TAG = "gpu-job-ephemeral"
 PLANS = {
     "nano": "g6-nanode-1",                          # pennies: tests the plumbing
@@ -67,7 +71,8 @@ def api(method, path, body=None):
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        # The scheme and host are restricted where API is defined.
+        with urllib.request.urlopen(req, timeout=30) as r:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             reply = json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
