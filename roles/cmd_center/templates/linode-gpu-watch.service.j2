@@ -1,0 +1,19 @@
+[Unit]
+Description=Export metrics about VMs left running by linode_gpu_job.py
+
+[Service]
+WorkingDirectory={{ cmd_center_linode_gpu_dir }}
+# /usr/local/bin first, so op resolves to the attribution shim.
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Environment=WATCH_PROM_FILE={{ cmd_center_linode_gpu_prom_file }}
+Environment=LINODE_GPU_OP_LIB_DIR={{ ansible_automation_repo_path }}/scripts/lib
+Environment=LINODE_GPU_TOKEN_REF={{ cmd_center_linode_gpu_op_reference }}
+ExecStart={{ cmd_center_linode_gpu_dir }}/linode-gpu-watch.sh
+Restart=always
+# Long enough that a crash loop cannot use up the 1Password read quota.
+RestartSec=300
+Nice=10
+
+[Install]
+WantedBy=default.target

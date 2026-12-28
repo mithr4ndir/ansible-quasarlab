@@ -214,6 +214,14 @@ cmd_center_docker_prune_tagged_days: 30
 cmd_center_docker_prune_keep:
   - "ghcr.io/gitleaks/gitleaks:*"
 
+# Throwaway Linode VMs for GPU jobs, and the watcher that reports any left
+# running (tasks/linode_gpu.yml). Off by default. The reference names the
+# 1Password field holding the Linode API token.
+cmd_center_linode_gpu_enabled: false
+cmd_center_linode_gpu_dir: "/home/{{ ansible_user }}/linode-gpu"
+cmd_center_linode_gpu_op_reference: ""
+cmd_center_linode_gpu_prom_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/linode_gpu.prom"
+
 # Restart pfSense syslogd when Loki reports pfSense silent
 # (tasks/pfsense_syslog_heal.yml). Off by default; enabled only for
 # command-center1, whose secret cache holds pfsense_api_key.

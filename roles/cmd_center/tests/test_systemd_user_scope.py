@@ -53,6 +53,7 @@ EXPECTED_USER_SCOPE_TASKS = {
     ("tasks/herdr.yml", "Enable herdr user service"),
     ("tasks/herdr.yml", "Enable and start herdr health collector timer"),
     ("tasks/memory_sync.yml", "Enable and start the memory sync timer"),
+    ("tasks/linode_gpu.yml", "Enable and start the Linode GPU watch service"),
 }
 
 

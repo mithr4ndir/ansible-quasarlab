@@ -25,6 +25,7 @@ management + spec-workflow dashboard workstation). Applied by
 | Herdr health | `herdr-health-collector.timer` user timer writing `herdr.service` state to the node_exporter textfile `herdr.prom` every minute |
 | Docker image cleanup | `docker-image-prune.timer` system timer (Sundays 11:30 UTC): removes untagged images unused for 7 days and re-downloadable tagged ones unused for 30. Images whose only copy is here, volumes and containers are never touched. Preview: `sudo docker-image-prune --state /var/lib/docker-image-prune/state.json --dry-run` |
 | Memory write-back | `memory-sync.timer` user timer (every 6h) running `/usr/local/bin/memory-sync.sh`: commits `~/code/claude-config/memory` through a gitleaks-scanned, squash-merged PR; heartbeat in `memory_sync.prom` |
+| Linode GPU jobs | `~/linode-gpu/linode_gpu_job.py` runs one job on a throwaway Linode and deletes it. The `linode-gpu-watch.service` user unit writes `linode_gpu.prom` every 5 minutes so a VM left running alerts; it only reads from Linode. The token is read from 1Password once per start and kept in memory. Only when `cmd_center_linode_gpu_enabled` is true. |
 
 `op` (1Password CLI) is installed by the separate `onepassword_cli` role,
 which is already listed in `playbooks/cmd_center.yml`.
@@ -75,6 +76,7 @@ Available tags per task file:
 - `herdr`
 - `changelog`
 - `cmd_audit`
+- `linode_gpu`
 
 ## Idempotency
 
