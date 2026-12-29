@@ -20,8 +20,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "roles" / "monitoring" / "drive_wear" / "files" / "drive-wear-metrics.py"
 FIXTURES = REPO / "tests" / "fixtures" / "drive_wear"
@@ -66,6 +64,7 @@ def run(tmp_path: Path, host: str, devices: list[str], overrides=None) -> tuple[
         TEXTFILE_DIR=str(out_dir),
         DW_SMARTCTL=str(stub_smartctl(tmp_path, host, overrides)),
         DW_DEVICES=f"{dev_dir}/nvme?n1 {dev_dir}/sd?",
+        DW_SYS_BLOCK=str(tmp_path / "sys"),
     )
     subprocess.run([sys.executable, str(SCRIPT)], env=env, check=True, timeout=60)
     text = (out_dir / "drive_wear.prom").read_text()
@@ -179,8 +178,63 @@ def test_exposition_is_valid_for_the_textfile_collector(tmp_path):
     assert "drive_wear_last_run_timestamp_seconds" in names
 
 
-@pytest.mark.parametrize("glob", ["/dev/nvme?n1"])
-def test_default_devices_on_pve_are_nvme_only(glob):
+SAMSUNG = {
+    "smartctl": {"exit_status": 0}, "device": {"name": "/dev/sda", "protocol": "ATA"},
+    "model_name": "Samsung SSD 860 QVO 1TB", "serial_number": "TESTSERIAL",
+    "smart_status": {"passed": True}, "temperature": {"current": 38}, "power_on_time": {"hours": 37574},
+    "ata_smart_attributes": {"table": [
+        {"id": 5, "value": 100, "raw": {"value": 0}}, {"id": 177, "value": 95, "raw": {"value": 36}},
+        {"id": 199, "value": 99, "raw": {"value": 682}}, {"id": 241, "value": 99, "raw": {"value": 43327943236}}]},
+}
+
+
+def test_sata_drive_in_a_pve_host_reports_health_but_no_guessed_wear(tmp_path):
+    _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (0, json.dumps(SAMSUNG))})
+    got = {n: v for (n, d), (_l, v) in s.items() if d == "sda"}
+    assert got == {"drive_wear_scrape_ok": 1, "drive_health_passed": 1, "drive_temperature_celsius": 38,
+                   "drive_power_on_hours": 37574, "drive_reallocated_sectors": 0, "drive_crc_errors_total": 682}
+
+
+def test_failing_drive_is_reported_as_failing(tmp_path):
+    # smartctl sets exit bit 3 when the verdict is "failing"; the output is still complete.
+    bad = {**SAMSUNG, "smart_status": {"passed": False}}
+    _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (8, json.dumps(bad))})
+    assert s[("drive_health_passed", "sda")][1] == 0
+
+
+def test_missing_values_are_left_out_not_zero(tmp_path):
+    bare = {k: v for k, v in SAMSUNG.items() if k not in ("smart_status", "temperature", "power_on_time", "ata_smart_attributes")}
+    _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (0, json.dumps(bare))})
+    assert {n for (n, d) in s if d == "sda"} == {"drive_wear_scrape_ok"}
+
+
+def test_real_drives_report_what_their_capture_holds(tmp_path):
+    _, s = run(tmp_path, "truenas", NAS)
+    seen = 0
+    for d in NAS:
+        data = json.loads((FIXTURES / f"truenas-{d}.json").read_text())
+        for metric, want in (("drive_health_passed", (data.get("smart_status") or {}).get("passed")),
+                             ("drive_temperature_celsius", (data.get("temperature") or {}).get("current"))):
+            # Not every capture kept both fields.
+            assert s.get((metric, d), (None, None))[1] == (None if want is None else int(want))
+            seen += want is not None
+    assert seen
+    assert ("drive_crc_errors_total", "nvme0n1") not in s
+
+
+def test_iscsi_luns_are_never_opened(tmp_path):
+    """They would count as unreadable here, since the stub has no answer for sdb."""
+    lun = tmp_path / "devices/platform/host9/session3/target9:0:0/9:0:0:1/block/sdb"
+    disk = tmp_path / "devices/pci0000:00/ata1/host0/target0:0:0/0:0:0:0/block/sda"
+    (tmp_path / "sys").mkdir()
+    for p in (lun, disk):
+        p.mkdir(parents=True)
+        (tmp_path / "sys" / p.name).symlink_to(p)
+    _, s = run(tmp_path, "pve", ["sda", "sdb"], overrides={"sda": (0, json.dumps(SAMSUNG))})
+    assert ("drive_wear_scrape_ok", "sda") in s
+    assert not any(d == "sdb" for (_n, d) in s)
+
+
+def test_default_devices_include_local_sata_everywhere():
     defaults = (REPO / "roles" / "monitoring" / "drive_wear" / "defaults" / "main.yml").read_text()
-    assert "nvme?n1" in defaults
-    assert glob in defaults
+    assert "monitoring_drive_wear_devices: /dev/nvme?n1 /dev/sd?\n" in defaults
