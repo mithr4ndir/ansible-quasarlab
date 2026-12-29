@@ -1,0 +1,86 @@
+---
+- name: Check the deploy mode
+  ansible.builtin.assert:
+    that: deploy_on_merge_mode in ['report', 'live']
+    fail_msg: deploy_on_merge_mode must be report or live.
+    quiet: true
+  tags:
+    - deploy_on_merge
+
+- name: Create the program directory
+  ansible.builtin.file:
+    path: /usr/local/lib/deploy-on-merge
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - deploy_on_merge
+
+- name: Create the working directory
+  ansible.builtin.file:
+    path: "{{ deploy_on_merge_root }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0750'
+  tags:
+    - deploy_on_merge
+
+# No handler restarts the service. This role can be running because the service
+# started it, and a restart would cut that deploy in half. The service notices
+# the changed files and restarts itself between two playbooks.
+- name: Install the program
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/lib/deploy-on-merge/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - impact.py
+    - deploy_on_merge.py
+    - fetch-token.sh
+  tags:
+    - deploy_on_merge
+
+- name: Link the command
+  ansible.builtin.file:
+    src: /usr/local/lib/deploy-on-merge/deploy_on_merge.py
+    dest: /usr/local/bin/deploy-on-merge
+    state: link
+  when: not ansible_check_mode
+  tags:
+    - deploy_on_merge
+
+- name: Write the settings
+  ansible.builtin.template:
+    src: deploy-on-merge.json.j2
+    dest: /etc/deploy-on-merge.json
+    owner: root
+    group: root
+    mode: '0644'
+  tags:
+    - deploy_on_merge
+
+- name: Install the service unit
+  ansible.builtin.template:
+    src: deploy-on-merge.service.j2
+    dest: /etc/systemd/system/deploy-on-merge.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: deploy_on_merge_unit
+  tags:
+    - deploy_on_merge
+
+- name: Start the service
+  ansible.builtin.systemd:
+    name: deploy-on-merge.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  # The systemd module fails in check mode on a unit that does not exist yet.
+  when: not (ansible_check_mode and deploy_on_merge_unit is changed)
+  tags:
+    - deploy_on_merge

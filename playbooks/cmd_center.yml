@@ -15,3 +15,6 @@
       tags: [argocd]
     - k8s_maintenance
     - op_ratelimit_collector
+    # Last: it starts the service that deploys merges.
+    - role: deploy_on_merge
+      tags: [deploy_on_merge]

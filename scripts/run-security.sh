@@ -48,6 +48,8 @@ source "${REPO_DIR}/scripts/lib/op-killswitch.sh"
 source "${REPO_DIR}/scripts/lib/op-secret-cache.sh"
 # shellcheck source=lib/proxmox-vault.sh
 source "${REPO_DIR}/scripts/lib/proxmox-vault.sh"
+# shellcheck source=lib/playbook-lock.sh
+source "${REPO_DIR}/scripts/lib/playbook-lock.sh"
 # shellcheck source=lib/ara-run-links.sh
 source "${REPO_DIR}/scripts/lib/ara-run-links.sh"
 # If 1P is currently rate-limited (known via the shared lock file),
@@ -104,11 +106,13 @@ declare -A playbook_failed_hosts
 declare -A playbook_changed_hosts
 declare -A playbook_total_changed
 
-for playbook in wazuh.yml crowdsec.yml; do
+# ANSIBLE_RUN_PLAYBOOKS narrows the run to the playbooks a merge affects. Set by
+# roles/deploy_on_merge, never by the timers.
+for playbook in ${ANSIBLE_RUN_PLAYBOOKS:-wazuh.yml crowdsec.yml}; do
     echo "=== Running ${playbook} ===" >> "$LOGFILE"
     tmpfile=$(mktemp)
     # shellcheck disable=SC2086  # INVENTORY_ARGS is a word list by design
-    ansible-playbook "playbooks/${playbook}" $INVENTORY_ARGS ${MAINTENANCE_LIMIT:+"$MAINTENANCE_LIMIT"} --diff > "$tmpfile" 2>&1
+    with_playbook_lock ansible-playbook "playbooks/${playbook}" $INVENTORY_ARGS ${MAINTENANCE_LIMIT:+"$MAINTENANCE_LIMIT"} --diff > "$tmpfile" 2>&1
     rc=$?
     cat "$tmpfile" >> "$LOGFILE"
     playbook_results["${playbook}"]=$rc

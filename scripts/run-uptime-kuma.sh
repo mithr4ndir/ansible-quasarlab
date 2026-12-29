@@ -127,6 +127,8 @@ fi
 source "${REPO_DIR}/scripts/lib/op-killswitch.sh"
 # shellcheck source=lib/op-secret-cache.sh
 source "${REPO_DIR}/scripts/lib/op-secret-cache.sh"
+# shellcheck source=lib/playbook-lock.sh
+source "${REPO_DIR}/scripts/lib/playbook-lock.sh"
 
 # Exported before the pre-flight, which reads the quota with `op service-account
 # ratelimit` and fails open without a token. Reading the file costs no op call.
@@ -173,7 +175,7 @@ cd "$REPO_DIR" || exit 1
 echo "=== Running ${PLAYBOOK} -i ${INVENTORY} ${passthrough[*]} ===" | tee -a "$LOGFILE"
 tmpfile=$(mktemp)
 UPTIME_KUMA_DISCORD_WEBHOOK_URL="$webhook" \
-    ansible-playbook "playbooks/${PLAYBOOK}" -i "$INVENTORY" "${passthrough[@]}" 2>&1 | tee "$tmpfile"
+    with_playbook_lock ansible-playbook "playbooks/${PLAYBOOK}" -i "$INVENTORY" "${passthrough[@]}" 2>&1 | tee "$tmpfile"
 rc=${PIPESTATUS[0]}
 cat "$tmpfile" >> "$LOGFILE"
 # A run that hit the rate limit trips the kill switch for everything else. The

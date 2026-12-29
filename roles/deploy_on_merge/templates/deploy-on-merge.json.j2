@@ -1,0 +1,13 @@
+{{ {
+  'mode': deploy_on_merge_mode,
+  'repository': deploy_on_merge_repository,
+  'remote': deploy_on_merge_remote,
+  'environment': deploy_on_merge_environment,
+  'root': deploy_on_merge_root,
+  'automatic': deploy_on_merge_automatic,
+  'inventories': [deploy_on_merge_timer_checkout ~ '/inventory-cache.ini'],
+  'vault_pass': deploy_on_merge_timer_checkout ~ '/.vault_pass',
+  'maintenance_lock': deploy_on_merge_state_root ~ '/maintenance/window.lock',
+  'token_file': deploy_on_merge_state_root ~ '/secrets/' ~ deploy_on_merge_token_slug,
+  'prom_file': deploy_on_merge_prom_file,
+} | to_json(indent=2, sort_keys=False) }}
