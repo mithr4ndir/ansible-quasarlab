@@ -228,3 +228,8 @@ def test_near_silence_is_not_blown_up_into_noise():
 def test_broken_samples_are_refused(bad):
     with pytest.raises(ValueError):
         load("worker").level(Samples([bad, bad]))
+
+
+def test_the_math_libraries_stay_within_the_guest_cpu():
+    unit = (ROLE / "templates" / "soundgen@.service.j2").read_text()
+    assert re.search(r"^Environment=.*\bMKL_ENABLE_INSTRUCTIONS=AVX2\b", unit, re.M)
