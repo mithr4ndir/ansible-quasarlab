@@ -15,14 +15,16 @@
     - wazuh-apply-login-config
     - wazuh-sso-api-role
 
-# The indexer never reads this directory. The script below copies from it.
+# The script below copies from here. The indexer never uses these files, but at
+# start it walks all of /etc/wazuh-indexer and quits at a directory it cannot
+# list. So it may list this one; the files in it stay readable by root only.
 - name: Create the staging directory
   ansible.builtin.file:
     path: "{{ wazuh_sso_staging_dir }}"
     state: directory
     owner: root
-    group: root
-    mode: '0700'
+    group: wazuh-indexer
+    mode: '0750'
 
 # Signs the session tokens. It never leaves this host, a lost one costs a login.
 - name: Create the key that signs dashboard sessions

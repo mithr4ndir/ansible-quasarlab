@@ -54,6 +54,22 @@ def entry(id_: str) -> dict:
     return found
 
 
+class StagingDirectory(unittest.TestCase):
+    def test_indexer_can_list_it_but_not_read_the_secrets(self):
+        """At start the indexer walks all of /etc/wazuh-indexer looking for logging
+        settings, and one directory it cannot list stops it. On 2026-12-28 a 0700
+        root directory kept it down after a reboot, days after it was created."""
+        self.assertTrue(DEFAULTS["wazuh_sso_staging_dir"].startswith("/etc/wazuh-indexer/"))
+        (made,) = [t["ansible.builtin.file"] for t in SSO_TASKS
+                   if t.get("ansible.builtin.file", {}).get("path") == "{{ wazuh_sso_staging_dir }}"]
+        self.assertEqual((made["owner"], made["group"], made["mode"]), ("root", "wazuh-indexer", "0750"))
+        stored = [t[m] for t in SSO_TASKS for m in ("ansible.builtin.copy", "ansible.builtin.template")
+                  if "wazuh_sso_staging_dir" in t.get(m, {}).get("dest", "")]
+        self.assertEqual(len(stored), 2)
+        for file in stored:
+            self.assertEqual((file["owner"], file["group"], file["mode"]), ("root", "root", "0600"))
+
+
 class Authentik(unittest.TestCase):
     def test_group_and_second_factor_are_both_required(self):
         self.assertEqual(entry("wazuh-app")["attrs"]["policy_engine_mode"], "all")
