@@ -50,25 +50,18 @@ def check_manifest(manifest):
             raise Refused(f"path leaves the model directory: {path}")
         if path.suffix not in ALLOWED:
             raise Refused(f"file type not allowed: {path}")
-        if not re.fullmatch(r"[0-9a-f]{64}", f.get("sha256", "")) and not re.fullmatch(r"[0-9a-f]{40}", f.get("git_sha1", "")):
+        if not re.fullmatch(r"[0-9a-f]{64}", f.get("sha256", "")):
             raise Refused(f"no checksum for {path}")
-
-
-def digest_for(entry):
-    """Large files have a sha256. Small ones only have git's own blob hash."""
-    if "sha256" in entry:
-        return hashlib.sha256(), entry["sha256"]
-    return hashlib.sha1(b"blob %d\0" % entry["size"], usedforsecurity=False), entry["git_sha1"]
 
 
 def matches(path, entry):
     if not path.is_file() or path.stat().st_size != entry["size"]:
         return False
-    digest, want = digest_for(entry)
+    digest = hashlib.sha256()
     with path.open("rb") as f:
         while block := f.read(CHUNK):
             digest.update(block)
-    return digest.hexdigest() == want
+    return digest.hexdigest() == entry["sha256"]
 
 
 def download(opener, url, token, target, entry):
@@ -76,7 +69,7 @@ def download(opener, url, token, target, entry):
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     part = target.with_name(target.name + ".part")
-    digest, want = digest_for(entry)
+    digest = hashlib.sha256()
     size = 0
     try:
         with opener.open(request, timeout=60) as response, part.open("wb") as out:
@@ -86,8 +79,8 @@ def download(opener, url, token, target, entry):
                     raise Refused(f"{entry['path']} is bigger than published")
                 digest.update(block)
                 out.write(block)
-        if size != entry["size"] or digest.hexdigest() != want:
-            raise Refused(f"{entry['path']} does not match its published checksum")
+        if size != entry["size"] or digest.hexdigest() != entry["sha256"]:
+            raise Refused(f"{entry['path']} does not match its pinned checksum")
         part.chmod(0o440)
         part.replace(target)
     finally:
@@ -113,7 +106,7 @@ def main(manifest_path, model_dir, token, opener=None):
     # download is never used.
     (root / "refs").mkdir(parents=True, exist_ok=True)
     (root / "refs" / "main").write_text(revision)
-    print("all files match their published checksums")
+    print("all files match their pinned checksums")
 
 
 if __name__ == "__main__":

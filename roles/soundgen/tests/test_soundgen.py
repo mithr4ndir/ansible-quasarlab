@@ -76,13 +76,11 @@ def test_changed_bytes_are_refused_and_not_kept(tmp_path, sent):
     assert not [p for p in (tmp_path / "m").rglob("*") if p.is_file()]
 
 
-def test_small_files_are_checked_with_gits_own_hash(tmp_path):
-    entry = {"path": "a.json", "size": 5, "git_sha1": "ce013625030ba8dba906f756967f9e9ca394464a"}
-    target = tmp_path / "a.json"
-    target.write_bytes(b"hello")
-    assert not fetch.matches(target, entry)
-    target.write_bytes(b"hello\n")
-    assert fetch.matches(target, {**entry, "size": 6})
+def test_only_sha256_counts_as_a_checksum(tmp_path):
+    entry = {"path": "a.json", "size": 6, "git_sha1": "ce013625030ba8dba906f756967f9e9ca394464a"}
+    with pytest.raises(fetch.Refused, match="no checksum"):
+        fetch.check_manifest({"repo": "maker/model", "revision": "a" * 40, "files": [entry]})
+    fetch.check_manifest(json.loads((ROLE / "files" / "manifest.json").read_text()))
 
 
 @pytest.mark.parametrize("name", ["model.ckpt", "model.pt", "model.bin", "run.py", "../out.json", "/etc/x.json"])

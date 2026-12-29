@@ -5,17 +5,17 @@
     {
       "path": "LICENSE.md",
       "size": 11852,
-      "git_sha1": "1d9ce2ee1067327543544de197291726e4fc57a4"
+      "sha256": "d6f6b1a4dce5c852bd6d7d9482d002baf0ccdb71e662250b73be9eec8764ee8d"
     },
     {
       "path": "LICENSE_GEMMA.md",
       "size": 10541,
-      "git_sha1": "d483de1f58e5de355d8d184f6a7bf42f05875b63"
+      "sha256": "e77acc0d3163bb7534675045c584b4d04b387b529239fc4b3647da0a01ba4745"
     },
     {
       "path": "NOTICE",
       "size": 97,
-      "git_sha1": "27fe1d325f98f3f4643f3ba5735584cffd2553dd"
+      "sha256": "66f856d7da72797f528fca46b7c80634ab481f917bfe020960e123d84b19f75f"
     },
     {
       "path": "model.safetensors",
@@ -25,17 +25,17 @@
     {
       "path": "model_config.json",
       "size": 10454,
-      "git_sha1": "0321320a34e3e0ceda48e47c2c36b70234df746f"
+      "sha256": "a8aa5d45ae3d6524d3cd4e85e0d6e7d8d401267e7c6f28214bca8aae7b77bdeb"
     },
     {
       "path": "t5gemma-b-b-ul2/config.json",
       "size": 2540,
-      "git_sha1": "f5282e2a2964d231e0f19cb2a23f39e08de83128"
+      "sha256": "575334409716886ac2952f5a275ed92868deef8a0ea560258d9970a431c6fb3a"
     },
     {
       "path": "t5gemma-b-b-ul2/generation_config.json",
       "size": 156,
-      "git_sha1": "a1afbdafc25667679ab591fc9aca56d4a0b91c3d"
+      "sha256": "1068b94599a94ceea097dd3936819f108c2e70806d7c6cc5ec425610af347625"
     },
     {
       "path": "t5gemma-b-b-ul2/model.safetensors",
@@ -45,7 +45,7 @@
     {
       "path": "t5gemma-b-b-ul2/special_tokens_map.json",
       "size": 636,
-      "git_sha1": "8d6368f7e735fbe4781bf6e956b7c6ad0586df80"
+      "sha256": "baec30ea10906f16adb8c18af7a34023002c1746542612b8b41c9f09e1351351"
     },
     {
       "path": "t5gemma-b-b-ul2/tokenizer.json",
@@ -60,7 +60,7 @@
     {
       "path": "t5gemma-b-b-ul2/tokenizer_config.json",
       "size": 46437,
-      "git_sha1": "4d625a54ce31c6629f25dadcc7d878e771b40ef7"
+      "sha256": "9546baec0dfefec0e29873edea9488ecde153f846e18c06ea48cb44587bf408f"
     }
   ]
 }
