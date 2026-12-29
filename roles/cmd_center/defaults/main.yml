@@ -86,18 +86,15 @@ cmd_center_herdr_bin_path: "/home/{{ ansible_user }}/.local/bin/herdr"
 cmd_center_herdr_link_path: /usr/local/bin/herdr
 
 # Pinned herdr release (stable channel, linux-x86_64 static-pie binary).
-# The checksum is for that one asset. Recorded 2026-09-12 for 0.9.0, where
-# it matched in three places: the sha256 map in https://herdr.dev/latest.json
-# (what herdr's own installer verifies against), a fresh download of
-# cmd_center_herdr_url, and the binary already installed on command-center1.
-# herdrdev/herdr also holds a GitHub attestation record for this digest,
-# which was seen but not cryptographically verified.
+# The checksum is for that one asset. Recorded 2026-12-29 for 0.9.5, where
+# the digest GitHub lists for the release asset and the binary already installed
+# on command-center1 were the same.
 #
 # Upgrades are explicit, never automatic: bump both values together, then
 # run with -e cmd_center_herdr_upgrade=true. Without the flag, a binary
 # that does not match the pin fails the play rather than being replaced.
-cmd_center_herdr_version: "0.9.0"
-cmd_center_herdr_sha256: "4fa1a01158dd8043da92d31b270780b0dcc10603038d9b61cac4d81ab63fb71f"
+cmd_center_herdr_version: "0.9.5"
+cmd_center_herdr_sha256: "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d"
 cmd_center_herdr_url: "https://github.com/herdrdev/herdr/releases/download/v{{ cmd_center_herdr_version }}/herdr-linux-x86_64"
 cmd_center_herdr_upgrade: false
 
