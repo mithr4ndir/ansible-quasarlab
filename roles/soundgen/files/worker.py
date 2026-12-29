@@ -75,6 +75,10 @@ def make(job: dict, out: Path) -> None:
     import torch
 
     torch.set_num_threads(int(os.environ["SOUNDGEN_THREADS"]))
+    # MKL looks up the CPU type on its first call. When 12 threads make that call
+    # together, some read a half-finished answer, run AVX-512 code this guest does
+    # not have, and the job dies. One call this small stays on one thread.
+    torch.cos(torch.zeros(8))
     from stable_audio_3 import StableAudioModel
 
     start = time.monotonic()
