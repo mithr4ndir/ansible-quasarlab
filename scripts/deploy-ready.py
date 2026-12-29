@@ -35,7 +35,8 @@ class Api:
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {self.token}"},
         )
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310  # nosec B310 (fixed https base)
+        # The scheme and host are fixed above, so this can only reach GitHub.
+        with urllib.request.urlopen(request, timeout=30) as response:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             return json.load(response)
 
 

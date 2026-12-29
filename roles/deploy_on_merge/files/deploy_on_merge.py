@@ -69,7 +69,6 @@ class Config:
         self.maintenance_lock = Path(data["maintenance_lock"])
         self.prom_file = Path(data["prom_file"])
         self.token_file = Path(data["token_file"])
-        self.api: str = data.get("api", "https://api.github.com")
         for name in self.automatic:
             if not PLAYBOOK.fullmatch(name):
                 raise ValueError(f"not a playbook name: {name}")
@@ -90,7 +89,7 @@ class GitHub:
 
     def _call(self, path: str, body: dict[str, Any] | None = None, etag: str = "") -> tuple[Any, str]:
         request = urllib.request.Request(
-            f"{self.cfg.api}/repos/{self.cfg.repository}/{path}",
+            f"https://api.github.com/repos/{self.cfg.repository}/{path}",
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Accept": "application/vnd.github+json", "User-Agent": "deploy-on-merge"},
         )
@@ -98,7 +97,8 @@ class GitHub:
             request.add_header("Authorization", f"Bearer {self.token}")
         if etag:
             request.add_header("If-None-Match", etag)
-        with urllib.request.urlopen(request, timeout=15) as response:  # noqa: S310  # nosec B310 (fixed https base)
+        # The scheme and host are fixed above, so this can only reach GitHub.
+        with urllib.request.urlopen(request, timeout=15) as response:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             return json.load(response), response.headers.get("ETag", "")
 
     def newest_deployment(self) -> tuple[int, str] | None:
