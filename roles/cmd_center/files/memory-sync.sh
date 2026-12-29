@@ -15,9 +15,9 @@
 #      another clone added upstream;
 #   2. secret-scans the result with gitleaks and refuses to push on any finding;
 #   3. commits on a memory-sync/<time> branch, opens a PR, squash-merges it;
-#   4. moves the live checkout's HEAD to the new origin/main WITHOUT touching
-#      its working tree (git reset --mixed), so uncommitted non-memory work in
-#      that checkout is left exactly as it was.
+#   4. moves the live checkout to the new origin/main. Files merged elsewhere
+#      are pulled in, except that nothing moves when one of them also has
+#      uncommitted edits here. Other uncommitted work is left as it was.
 #
 # Only memory/ is ever staged. Writes a node_exporter textfile heartbeat.
 set -euo pipefail
@@ -93,24 +93,47 @@ done < <(git -C "$REPO" ls-files -z --deleted -- memory)
 git -C "$SYNC_WT" add -A -- memory
 files_changed="$(git -C "$SYNC_WT" diff --cached --name-only | wc -l | tr -d " ")"
 
+# Is the file on disk the same as in commit $1? Absent in both counts as same.
+same_as() {
+    local want have=""
+    want="$(git -C "$REPO" rev-parse -q --verify "$1:$2" || true)"
+    if [ -e "$REPO/$2" ] || [ -L "$REPO/$2" ]; then
+        have="$(git -C "$REPO" hash-object -- "$2" 2>/dev/null || echo unreadable)"
+    fi
+    [ "$want" = "$have" ]
+}
+
 update_live_checkout() {
-    # Move HEAD and index to origin/main, never the working tree. Guarded so it
-    # can only fast-forward a clean-index main and can never drop a commit.
-    local branch before after restore
+    # Guarded so it can only fast-forward a clean-index main, and can never drop
+    # a commit or overwrite an uncommitted edit.
+    local branch before after restore p
+    local -a incoming=()
     branch="$(git -C "$REPO" symbolic-ref --quiet --short HEAD || true)"
     if [ "$branch" != main ]; then log "live checkout is on '$branch', not moving it"; return 0; fi
     if ! git -C "$REPO" diff --cached --quiet; then log "live checkout has staged changes, not moving it"; return 0; fi
     if ! git -C "$REPO" merge-base --is-ancestor HEAD "$REMOTE/main"; then
         log "live main has commits origin/main lacks, not moving it"; return 0
     fi
-    # Upstream changes outside memory/ (merged PRs nobody pulled here) would,
-    # after a --mixed reset, make this checkout's older files look like
-    # reverts and deletions, which one careless `git add -A` would commit.
-    # Pulling those is a person's job; the sync stays correct without it,
-    # because deletions are always judged against this checkout's own HEAD.
-    if [ -n "$(git -C "$REPO" diff --name-only HEAD "$REMOTE/main" -- . ':(exclude)memory')" ]; then
-        log "origin/main has non-memory changes this checkout never pulled; not moving HEAD"; return 0
-    fi
+    # Merged PRs that nobody pulled here. All or nothing: after a --mixed reset,
+    # a file left at its old version would look like a revert, which one
+    # careless `git add -A` would commit.
+    mapfile -d '' -t incoming < <(git -C "$REPO" diff -z --name-only --no-renames HEAD "$REMOTE/main" -- . ':(exclude)memory')
+    for p in "${incoming[@]}"; do
+        # Already equal to origin/main: a local edit that has since been merged,
+        # or an earlier run that stopped halfway.
+        if ! same_as HEAD "$p" && ! same_as "$REMOTE/main" "$p"; then
+            log "$p was changed both here and on origin/main; not moving HEAD. Commit or drop the edit here."
+            return 0
+        fi
+    done
+    # Files before HEAD, so a run that dies in between is finished by the next.
+    for p in "${incoming[@]}"; do
+        if git -C "$REPO" cat-file -e "$REMOTE/main:$p" 2>/dev/null; then
+            git -C "$REPO" restore --source="$REMOTE/main" --worktree -- ":(literal)$p"
+        else
+            rm -f -- "$REPO/$p"
+        fi
+    done
     before="$(git -C "$REPO" ls-files --deleted -- memory | sort)"
     git -C "$REPO" reset -q --mixed "$REMOTE/main"
     after="$(git -C "$REPO" ls-files --deleted -- memory | sort)"
