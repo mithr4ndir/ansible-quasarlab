@@ -52,10 +52,19 @@ COPY_TIMEOUT = 1200
 REAP_GRACE = COPY_TRIES * COPY_TIMEOUT + 1800
 
 
+# `reap` exit code for "Linode's API is down, try again later" (EX_TEMPFAIL).
+API_DOWN = 75
+
+
 class ApiError(Exception):
     def __init__(self, code, body):
         super().__init__(f"API {code}: {body}")
         self.code = code
+
+    @property
+    def outage(self):
+        """Linode answered that it cannot serve requests: nothing to fix on our side."""
+        return 500 <= self.code <= 599
 
 
 def log(msg):
@@ -266,7 +275,15 @@ def show(a):
 
 
 def reap(a):
-    due = [v for v in ours() if a.all or deadline(v) < time.time()]
+    try:
+        vms = ours()
+    except ApiError as e:
+        if not e.outage:
+            raise
+        # Only for the list. A VM known to be due that cannot be deleted is exit 99.
+        log(f"Linode's API is down, nothing was checked: {e}")
+        sys.exit(API_DOWN)
+    due = [v for v in vms if a.all or deadline(v) < time.time()]
     if not due:
         log("Nothing to reap.")
     ok = True

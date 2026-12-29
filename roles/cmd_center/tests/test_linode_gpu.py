@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 FILES = Path(__file__).resolve().parents[1] / "files" / "linode_gpu"
 sys.path.insert(0, str(FILES))
 
@@ -59,6 +61,12 @@ class Watch(unittest.TestCase):
             last, m = self.check([err], 0, last)
             self.assertEqual((m["linode_gpu_orphan_vms"], m["linode_gpu_watch_success"]), (1, 0))
 
+    def test_only_a_linode_server_error_counts_as_an_outage(self):
+        for err, want in ((job.ApiError(502, "x"), 1), (job.ApiError(500, "x"), 1), (job.ApiError(401, "x"), 0),
+                          (job.ApiError(429, "x"), 0), (job.ApiError(0, "garbled"), 0), (OSError("down"), 0)):
+            self.assertEqual(self.check([err], 0)[1]["linode_gpu_api_outage"], want, err)
+        self.assertEqual(self.check([[]], 0)[1]["linode_gpu_api_outage"], 0)
+
     def test_failure_on_first_check_reports_failure_not_zero(self):
         _, m = self.check([OSError("down")], 0)
         self.assertEqual(m["linode_gpu_watch_success"], 0)
@@ -85,6 +93,24 @@ def test_teardown_cases():
     r = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("linode_gpu_teardown_check.py"))],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and "ALL PASSED" in r.stdout, r.stdout + r.stderr
+
+
+def reap(ours, gone=True):
+    """Exit code of `reap`, with the API answers given."""
+    with mock.patch.object(job, "ours", side_effect=ours), mock.patch.object(job, "destroy", return_value=gone), \
+            mock.patch.object(sys, "argv", ["linode_gpu_job.py", "reap"]), pytest.raises(SystemExit) as e:
+        job.main()
+    return e.value.code
+
+
+def test_reap_tells_a_linode_outage_from_a_real_failure():
+    assert reap([[]]) == 0
+    assert reap([job.ApiError(502, "x")]) == job.API_DOWN == 75
+    assert reap([[vm(expires=-60)]], gone=False) == 99
+    for err in (job.ApiError(401, "bad token"), job.ApiError(0, "garbled"), OSError("no network")):
+        with pytest.raises(type(err)), mock.patch.object(job, "ours", side_effect=err), \
+                mock.patch.object(sys, "argv", ["linode_gpu_job.py", "reap"]):
+            job.main()
 
 
 def run_list(api):

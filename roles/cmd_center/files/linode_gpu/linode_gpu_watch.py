@@ -56,9 +56,10 @@ def measure(vms: list, jobs: int, now: float) -> dict:
     }
 
 
-def render(values: dict, ok: bool, now: float) -> str:
+def render(values: dict, ok: bool, outage: bool, now: float) -> str:
     rows = [(k, HELP[k], v) for k, v in values.items()]
     rows += [("watch_success", "1 if the last Linode API check worked.", int(ok)),
+             ("api_outage", "1 if the last check failed because Linode answered with a server error.", int(outage)),
              ("watch_timestamp_seconds", "Unix time of the last check.", int(now))]
     return "".join(f"# HELP linode_gpu_{k} {h}\n# TYPE linode_gpu_{k} gauge\nlinode_gpu_{k} {v}\n"
                    for k, h, v in rows)
@@ -79,15 +80,16 @@ def write_atomic(path: Path, text: str) -> None:
 def check_once(last: dict) -> dict:
     """Publish one reading. On an API failure keep the last known counts, so a
     leftover-VM alert cannot clear itself just because Linode is unreachable."""
-    now, ok = time.time(), True
+    now, ok, outage = time.time(), True, False
     try:
         # Jobs are counted first: a job that starts in between must not hide a VM.
         jobs = running_jobs()
         last = measure(job.ours(), jobs, now)
     except (job.ApiError, OSError, KeyError, TypeError, ValueError) as e:
         ok = False
+        outage = isinstance(e, job.ApiError) and e.outage
         job.log(f"check failed: {type(e).__name__}: {e}")
-    write_atomic(PROM_FILE, render(last, ok, now))
+    write_atomic(PROM_FILE, render(last, ok, outage, now))
     return last
 
 

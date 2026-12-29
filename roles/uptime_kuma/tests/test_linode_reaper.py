@@ -59,6 +59,11 @@ def test_command_passes_the_credential_as_the_token(tmp_path: Path) -> None:
     assert out == "not-a-real-token|-I /usr/local/lib/linode-gpu-reaper/linode_gpu_job.py reap"
 
 
+def test_only_a_linode_outage_is_not_a_failure() -> None:
+    [code] = re.findall(r"^API_DOWN = (\d+)$", SCRIPT.read_text(), re.M)
+    assert re.findall(r"^SuccessExitStatus=(.*)$", unit(), re.M) == [code]
+
+
 def test_run_ends_before_the_next_timer_tick() -> None:
     limit = int(re.search(r"^TimeoutStartSec=(\d+)$", unit(), re.M).group(1))
     timer = (ROLE / "templates" / "linode-gpu-reaper.timer.j2").read_text()
