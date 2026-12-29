@@ -1,0 +1,10 @@
+# Managed by Ansible (roles/uptime_kuma). Local edits are overwritten.
+[Unit]
+Description=Delete expired Linode GPU job VMs every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

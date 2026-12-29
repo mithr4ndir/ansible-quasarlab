@@ -1,0 +1,39 @@
+# Managed by Ansible (roles/uptime_kuma). Local edits are overwritten.
+[Unit]
+Description=Delete Linode GPU job VMs past their deadline
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists={{ uptime_kuma_linode_reaper_credential }}
+
+[Service]
+Type=oneshot
+# Decrypted by systemd into memory for this run only.
+LoadCredentialEncrypted=linode_token:{{ uptime_kuma_linode_reaper_credential }}
+# Only VMs tagged gpu-job-ephemeral whose expires tag has passed. Exit 99 means
+# a VM could not be confirmed deleted, which leaves the unit failed.
+ExecStart=/bin/sh -c 'LINODE_TOKEN="$$(cat "$$CREDENTIALS_DIRECTORY/linode_token")" exec /usr/bin/python3 -I /usr/local/lib/linode-gpu-reaper/linode_gpu_job.py reap'
+# Under the 10 minute timer, so a stuck run cannot block the next one.
+TimeoutStartSec=540
+
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+MemoryMax=128M
+TasksMax=16
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
