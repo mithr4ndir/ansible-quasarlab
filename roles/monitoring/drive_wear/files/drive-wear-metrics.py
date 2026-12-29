@@ -75,6 +75,7 @@ METRICS = {
     "smart_ata_life_remaining_percent": ("gauge", "SATA vendor life-left counter. reliable=false means it is known not to move; do not alert on it."),
     "drive_health_passed": ("gauge", "The drive's own overall health verdict: 1 passed, 0 failing."),
     "drive_temperature_celsius": ("gauge", "Current drive temperature."),
+    "drive_temperature_limit_celsius": ("gauge", "Maximum operating temperature for the drive model (datasheet, or the drive's own warning threshold)."),
     "drive_power_on_hours": ("counter", "Power on hours. Wrong on WD Blue SA510 firmware 530400WD."),
     "drive_reallocated_sectors": ("gauge", "SATA raw count of reallocated sectors (attribute 5)."),
     "drive_crc_errors_total": ("counter", "SATA interface CRC errors over the drive's life (attribute 199): cable or connector."),
@@ -97,6 +98,24 @@ ATA_MODELS = {
         "smart_ata_host_written_bytes": (241, GIB, {}),
         "smart_ata_life_remaining_percent": (169, 1, {"reliable": "false"}),
     },
+}
+
+
+# model prefix -> maximum operating temperature in Celsius, as the drive
+# reports it. From the manufacturer's datasheet unless noted, and never above
+# what the drive itself declares. A model that is missing here exports no limit,
+# which the DriveTemperatureLimitUnknown alert reports: look it up, do not guess.
+# The Inland SATA SSD is left out on purpose: its sensor always reads 40.
+TEMP_LIMITS = {
+    "WDC WD120EFGX": 65,         # WD Red Plus datasheet; ATA statistics page 5 agrees
+    "WD Blue SA510": 70,         # SA510 datasheet; the drive counts over 65 as over-temperature
+    "WD_BLACK SN850X": 85,       # SN850X datasheet; NVMe warning threshold is 90
+    "WDC WDS100T2B0C": 70,       # SN550 datasheet; NVMe warning threshold is 80
+    "Samsung SSD 870 QVO": 70,   # datasheet rev 1.1; SCT limit agrees
+    "Samsung SSD 860 QVO": 70,   # datasheet rev 1.0; SCT limit agrees
+    "Samsung SSD 850 EVO": 70,   # M.2 datasheet; SCT limit of the SATA drive agrees
+    "YSR128GHLCV": 70,           # no public datasheet: NVMe warning threshold
+    "NE-512": 90,                # no public datasheet: NVMe warning threshold
 }
 
 
@@ -168,6 +187,9 @@ def collect() -> list[str]:
         attrs = {a.get("id"): a for a in (data.get("ata_smart_attributes") or {}).get("table", [])}
         for metric, value in common(data, attrs).items():
             samples[metric].append(f"{fmt(lbl)} {value}")
+        limit = next((v for prefix, v in TEMP_LIMITS.items() if lbl["model"].startswith(prefix)), None)
+        if limit is not None:
+            samples["drive_temperature_limit_celsius"].append(f"{fmt(lbl)} {limit}")
         if protocol == "NVMe":
             log = data.get("nvme_smart_health_information_log") or {}
             for metric, key, mult in (

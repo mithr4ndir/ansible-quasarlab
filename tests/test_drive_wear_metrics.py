@@ -20,6 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "roles" / "monitoring" / "drive_wear" / "files" / "drive-wear-metrics.py"
 FIXTURES = REPO / "tests" / "fixtures" / "drive_wear"
@@ -192,6 +194,7 @@ def test_sata_drive_in_a_pve_host_reports_health_but_no_guessed_wear(tmp_path):
     _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (0, json.dumps(SAMSUNG))})
     got = {n: v for (n, d), (_l, v) in s.items() if d == "sda"}
     assert got == {"drive_wear_scrape_ok": 1, "drive_health_passed": 1, "drive_temperature_celsius": 38,
+                   "drive_temperature_limit_celsius": 70,
                    "drive_power_on_hours": 37574, "drive_reallocated_sectors": 0, "drive_crc_errors_total": 682}
 
 
@@ -205,7 +208,7 @@ def test_failing_drive_is_reported_as_failing(tmp_path):
 def test_missing_values_are_left_out_not_zero(tmp_path):
     bare = {k: v for k, v in SAMSUNG.items() if k not in ("smart_status", "temperature", "power_on_time", "ata_smart_attributes")}
     _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (0, json.dumps(bare))})
-    assert {n for (n, d) in s if d == "sda"} == {"drive_wear_scrape_ok"}
+    assert {n for (n, d) in s if d == "sda"} == {"drive_wear_scrape_ok", "drive_temperature_limit_celsius"}
 
 
 def test_real_drives_report_what_their_capture_holds(tmp_path):
@@ -238,3 +241,14 @@ def test_iscsi_luns_are_never_opened(tmp_path):
 def test_default_devices_include_local_sata_everywhere():
     defaults = (REPO / "roles" / "monitoring" / "drive_wear" / "defaults" / "main.yml").read_text()
     assert "monitoring_drive_wear_devices: /dev/nvme?n1 /dev/sd?\n" in defaults
+
+
+@pytest.mark.parametrize(("model", "limit"), [
+    ("WDC WD120EFGX-68CPHN0", 65), ("WD Blue SA510 2.5 4TB", 70), ("WD_BLACK SN850X 4000GB", 85),
+    ("WDC WDS100T2B0C-00PXH0", 70), ("Samsung SSD 870 QVO 1TB", 70), ("Samsung SSD 860 QVO 1TB", 70),
+    ("Samsung SSD 850 EVO 500GB", 70), ("YSR128GHLCV-E3C-1", 70), ("NE-512 2280", 90),
+    ("Inland SATA SSD", None), ("New Drive", None)])
+def test_temperature_limit_per_model_and_never_a_guess(tmp_path, model, limit):
+    _, s = run(tmp_path, "truenas", ["sda"], overrides={"sda": (0, json.dumps({**SAMSUNG, "model_name": model}))})
+    assert s[("drive_temperature_celsius", "sda")][1] == 38
+    assert s.get(("drive_temperature_limit_celsius", "sda"), (None, None))[1] == limit
