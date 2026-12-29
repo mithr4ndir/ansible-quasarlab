@@ -1,0 +1,74 @@
+---
+# Keep the Kubernetes apt signing key pinned and unexpired.
+#
+# Kubernetes extends the end date of its key instead of replacing it, so the
+# copy on disk expires unless it is fetched again. On 2026-12-29 that failed
+# every play with an apt cache update on the four hosts that use this source.
+# vm_baseline runs this hourly on those hosts, before its first cache update.
+
+- name: Ensure apt keyrings directory exists
+  ansible.builtin.file:
+    path: "{{ kubernetes_apt_key_keyring | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  become: true
+
+- name: Check the Kubernetes apt key is the pinned one and not about to expire
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../cmd_center/files/apt_pinned_key.py check
+      --keyring {{ kubernetes_apt_key_keyring | quote }}
+      --fingerprint {{ kubernetes_apt_key_fingerprint | quote }}
+      --renew-before-days {{ kubernetes_apt_key_renew_before_days | int }}
+    executable: python3
+  become: true
+  register: kubernetes_apt_key_check
+  changed_when: false
+  # Read-only, so it also runs under --check.
+  check_mode: false
+  failed_when: kubernetes_apt_key_check.rc not in [0, 1]
+
+- name: Renew the Kubernetes apt key
+  when: kubernetes_apt_key_check.rc == 1
+  become: true
+  block:
+    # check_mode: false, because tempfile has no check mode and the tasks below
+    # need the path. The directory is removed again under --check too.
+    - name: Create private scratch directory for the Kubernetes key download
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: kubernetes-apt-key-
+      register: kubernetes_apt_key_tmp
+      changed_when: false
+      check_mode: false
+
+    - name: Download the Kubernetes apt signing key
+      ansible.builtin.get_url:
+        url: "{{ kubernetes_apt_key_url }}"
+        dest: "{{ kubernetes_apt_key_tmp.path }}/kubernetes.asc"
+        mode: '0600'
+        force: true
+      changed_when: false
+
+    # Not a change when the vendor has not extended the key yet.
+    - name: Install only the pinned Kubernetes key into the keyring
+      ansible.builtin.script:
+        cmd: >-
+          {{ role_path }}/../cmd_center/files/apt_pinned_key.py install
+          --source {{ (kubernetes_apt_key_tmp.path ~ '/kubernetes.asc') | quote }}
+          --keyring {{ kubernetes_apt_key_keyring | quote }}
+          --fingerprint {{ kubernetes_apt_key_fingerprint | quote }}
+        executable: python3
+      register: kubernetes_apt_key_install
+      changed_when: "'unchanged:' not in kubernetes_apt_key_install.stdout | default('')"
+
+  always:
+    - name: Remove Kubernetes key scratch directory
+      ansible.builtin.file:
+        path: "{{ kubernetes_apt_key_tmp.path }}"
+        state: absent
+      when: kubernetes_apt_key_tmp.path is defined
+      changed_when: false
+      check_mode: false

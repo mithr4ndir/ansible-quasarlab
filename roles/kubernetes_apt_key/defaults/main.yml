@@ -1,0 +1,8 @@
+---
+kubernetes_apt_key_keyring: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+# The same key signs every channel. Confirmed on 2026-12-29: the copy installed
+# in 2025 and the renewed one (ends 2029-02-22) have this fingerprint.
+kubernetes_apt_key_fingerprint: DE15B14486CD377B9E876E1A234654DA9A296436
+kubernetes_apt_key_url: "https://pkgs.k8s.io/core:/stable:/v{{ kube_version.split('.')[:2] | join('.') }}/deb/Release.key"
+# Fetch a new copy this long before the installed one ends.
+kubernetes_apt_key_renew_before_days: 30

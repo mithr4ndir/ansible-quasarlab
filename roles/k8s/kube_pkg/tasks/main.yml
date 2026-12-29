@@ -5,30 +5,9 @@
   ansible.builtin.set_fact:
     kube_pkg_short_version: "{{ kube_version.split('.')[0] }}.{{ kube_version.split('.')[1] }}"
 
-- name: Ensure /etc/apt/keyrings exists
-  ansible.builtin.file:
-    path: /etc/apt/keyrings
-    state: directory
-    mode: '0755'
-
-- name: Download Kubernetes APT signing key
-  ansible.builtin.get_url:
-    url: https://pkgs.k8s.io/core:/stable:/v{{ kube_pkg_short_version }}/deb/Release.key
-    dest: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-    mode: '0644'
-
-- name: Check if key is ASCII-armored
-  ansible.builtin.shell: grep -q "BEGIN PGP PUBLIC KEY BLOCK" /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-  register: key_format_check
-  failed_when: false
-  changed_when: false
-
-- name: Convert to binary if ASCII-armored
-  ansible.builtin.shell: |
-    gpg --dearmor < /etc/apt/keyrings/kubernetes-apt-keyring.gpg > /etc/apt/keyrings/kubernetes-apt-keyring.gpg.tmp
-    mv /etc/apt/keyrings/kubernetes-apt-keyring.gpg.tmp /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-  when: key_format_check.rc == 0
-  become: true
+- name: Keep the Kubernetes APT signing key pinned and unexpired
+  ansible.builtin.import_role:
+    name: kubernetes_apt_key
 
 # The whole file, not ansible.builtin.apt_repository: that module adds a line
 # per channel and never removes the old one, so the 1.33 to 1.35 pin on

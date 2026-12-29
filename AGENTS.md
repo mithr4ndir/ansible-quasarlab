@@ -58,6 +58,7 @@ pytest roles/common/vm_baseline/tests
 pytest roles/k8s/common/tests
 pytest roles/k8s/etcd_image/tests            # etcd static pod image bump, health and snapshot gates
 pytest roles/k8s/containerd/tests            # pinned upstream containerd + runc, cordon guard
+pytest roles/kubernetes_apt_key/tests       # signing key renewed before it expires
 pytest roles/op_ratelimit_collector/tests
 pytest roles/pbs/tests                      # backup freshness collector, pull replication
 pytest roles/pve/gpu_passthrough/tests

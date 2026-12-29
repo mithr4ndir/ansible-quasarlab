@@ -1,4 +1,15 @@
 ---
+# Before the first cache update: an expired key fails that update.
+- name: Check whether this host uses the Kubernetes apt source
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/kubernetes.list
+  register: vm_baseline_kubernetes_source
+
+- name: Keep the Kubernetes apt signing key from expiring
+  ansible.builtin.include_role:
+    name: kubernetes_apt_key
+  when: vm_baseline_kubernetes_source.stat.exists
+
 - name: Install baseline packages
   ansible.builtin.apt:
     name: "{{ vm_baseline_packages }}"
