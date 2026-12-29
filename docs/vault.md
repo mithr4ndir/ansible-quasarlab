@@ -1,12 +1,12 @@
 # Ansible Vault Reference
 
-Encrypted variables for ansible-quasarlab. Decryption uses `scripts/vault-pass.sh`, which fetches the vault password from 1Password (cached 12h on disk) and falls back to a local `.vault_pass` file.
+Encrypted variables for ansible-quasarlab. Decryption uses `scripts/vault-pass.sh`, which fetches the vault password from 1Password (cached 48h on disk) and falls back to a local `.vault_pass` file.
 
 ## Variable inventory
 
 | Variable | File | Used by | Purpose |
 |---|---|---|---|
-| `vault_proxmox_api_token` | `group_vars/all/vault.yml` | `scripts/lib/proxmox-vault.sh` (sourced by `run-proxmox.sh`, `run-security.sh`, `sync-prometheus-targets.sh`) | Proxmox API token secret for the dynamic inventory plugin (`ansible@pve!inventory`). Replaced the runtime `op read` lookup that drained 1P rate limits per fork (issue #124). |
+| `vault_proxmox_api_token` | `group_vars/all/vault.yml` | `scripts/lib/proxmox-vault.sh` (sourced by `run-proxmox.sh`, `run-security.sh`, `run-maintenance-window.sh`, `run-cmd-center.sh`, `run-ups-shutdown.sh`, `sync-prometheus-targets.sh`) | Proxmox API token secret for the dynamic inventory plugin (`ansible@pve!inventory`). Replaced the runtime `op read` lookup that drained 1P rate limits per fork (issue #124). |
 | `vault_elasticsearch_password` | `group_vars/vault.yml` | (legacy, may be unused since the Wazuh password moved to op-secret-cache) | Old Elasticsearch password from the pre-Wazuh stack. Verify usage before removing. |
 | `vault_pve_api_token_value` | `group_vars/proxmox/vault.yml` | (none, stale dead code) | Old token value, **does not match production**, kept until a follow-up cleanup PR removes it. |
 | `vault_scanner_openvas_skip` | `host_vars/scanner1/vault.yml` | `scanner_openvas_skip` in `host_vars/scanner1/vars.yml` | Devices the OpenVAS scan leaves alone. Not a password, but nothing for a public repository. |
@@ -17,11 +17,14 @@ The non-secret token identity (`user: ansible@pve`, `token_id: inventory`) lives
 
 To rotate `vault_proxmox_api_token`:
 
-1. **Mint a new token in Proxmox**
+1. **Give the token a new secret in Proxmox** (PVE 9)
    ```
-   pveum user token add ansible@pve inventory-new --privsep=0
+   pveum user token modify ansible@pve inventory --regenerate 1
+   pveum user token list ansible@pve      # privsep must still be 0
    ```
-   Copy the secret value shown (Proxmox displays it exactly once).
+   Copy the secret value shown (Proxmox displays it exactly once). The old secret
+   stops working at once, so the timers cannot read the inventory from Proxmox
+   until step 4 is merged. Do all steps in one go.
 
 2. **Update vault**
    ```bash
@@ -48,12 +51,10 @@ To rotate `vault_proxmox_api_token`:
    ```
    CI does not check this file: it has no vault password and replaces vault files with an empty mapping. The validation in the previous step is the only check before merge.
 
-5. **Revoke the old token in Proxmox**
-   ```
-   pveum user token remove ansible@pve inventory
-   pveum user token modify ansible@pve inventory-new --new-name inventory  # rename to canonical
-   ```
-   Or delete the new one and reuse the old name as a single op. Verify a scheduled `ansible-proxmox.service` run still works after revocation (any drift means the rotation did not propagate).
+5. **Check a scheduled run**
+
+   There is no old token to revoke. Verify that the next `ansible-proxmox.service`
+   run works.
 
 ## Vault password rotation
 

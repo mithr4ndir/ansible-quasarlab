@@ -1,6 +1,6 @@
 # Direct `op` Call Inventory
 
-Audit of every direct 1Password CLI invocation in this repo, tracked per spec `proxmox-inventory-vault` requirement 3.1. Updated 2026-05-02 as part of issue #124.
+Audit of every direct 1Password CLI invocation in this repo, tracked per spec `proxmox-inventory-vault` requirement 3.1. Started 2026-05-02 as part of issue #124, last checked against the code on 2026-12-29.
 
 The point of this doc is to show that every `op` call either goes through `scripts/lib/op-secret-cache.sh` (which gates with a kill switch, caches values 48h, and serializes refreshes per slug with flock) or has been moved to ansible-vault. No call should bypass both.
 
@@ -29,6 +29,10 @@ The point of this doc is to show that every `op` call either goes through `scrip
 | `scripts/run-uptime-kuma.sh` (`cached_op_read discord_alerts_webhook_url ...`) | CACHED | `op-secret-cache.sh` | Operator-run wrapper for `uptime-kuma.yml`. Reads the Discord #alerts webhook (`op://Infrastructure/vausmfy2q2m57r6scvziyrc7lq/credential`, the item discord-alert-proxy's ExternalSecret uses). Served stale when op fails or the kill switch is active; with nothing cached it exits before contacting the host. Uses `inventory.static.ini` only, so no Proxmox token and no dynamic inventory. |
 | `scripts/run-truenas-plugin-swap.sh` (`load_cached_secrets`) | CACHED | `op-secret-cache.sh` | Operator-run wrapper for `truenas-plugin-swap.yml`. Reads `op://Infrastructure/truenas-proxmox-plugin API key/credential`. Absent until the nas play creates it; that run passes the key on in memory. Uses `inventory.static.ini` only. |
 | `roles/truenas_plugin_nas/tasks/main.yml` (`op item create`, `op item get --reveal`) | OUT-OF-SCOPE | direct, write token from `~/.op_service_account_token` | Runs only on the operator-run swap play, and only when no NAS key named `truenas-proxmox-plugin` exists: one write, then one read back to compare SHA-256. Zero op calls on every later run. The value goes in on stdin, never argv. |
+| `scripts/run-opnsense.sh` (`load_cached_secrets`) | CACHED | `op-secret-cache.sh` | Operator-run wrapper for `opnsense.yml`. API key and secret, WireGuard key, OpenVPN keys. Do not run it for now, see `roles/opnsense/README.md`. |
+| `scripts/run-maintenance-window.sh` | CACHED | `op-secret-cache.sh` via `vault-pass.sh` | Runs on the maintenance window timers. Reads only the vault password. |
+| `lab-software-versions-pfsense.sh` (`roles/monitoring/node_exporter`) | CACHED | `op-secret-cache.sh` | Reads the router's version. Runs without a 1Password token, so it only ever uses the cached OPNsense API key and never costs a read. The name is from before the move to OPNsense. |
+| `lab-changelog`, `agent-cmd-audit` (`roles/cmd_center/files`) | CACHED | `op-secret-cache.sh` | One Discord webhook each. |
 | `/etc/profile.d/op-ansible-env.sh` (`roles/cmd_center/tasks/shell_env.yml`) | VAULT | `lib/proxmox-vault.sh` | Interactive bash only. Replaced an unmanaged file that ran an uncached `op read` of the Proxmox token at shell startup, see below. |
 
 ## Shell startup must never call op

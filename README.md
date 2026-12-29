@@ -1,4 +1,4 @@
-# ansible-quasarlab — QuasarLab Configuration Management
+# ansible-quasarlab: QuasarLab Configuration Management
 
 Ansible playbooks and roles for configuring all VMs and bare-metal hosts in a Proxmox-based homelab. Uses dynamic inventory from the Proxmox API and secrets from 1Password via Ansible Vault.
 
@@ -43,7 +43,7 @@ them. See `roles/jellyfin/README.md` and
 
 An agent is deployed on every managed Linux host. Check the live roster with
 `agent_control -l` on the manager rather than trusting a number written here;
-it was 15 plus the manager on 2026-09-19, and the count moves whenever a host
+it was 18 plus the manager on 2026-12-29, and the count moves whenever a host
 is added. Agent groups: `linux`, `kubernetes`,
 `proxmox`, and `detlab` for the detection-lab hosts. Group membership comes from
 `wazuh_agent_groups`, set per Ansible group in `group_vars/`. Note that
@@ -64,9 +64,21 @@ detonation alerts can be filtered out of real telemetry with
 
 No VM has held a GPU since 2026-05-31. `pve_gpu_vms` is empty, which means the
 hookscripts role tears the passthrough machinery down instead of deploying it;
-see `roles/pve/hookscripts/README.md`. Before rebooting either node, read
+see `roles/pve/hookscripts/README.md`. Before rebooting pve or pve2, read
 "Rebooting a Proxmox node" in `docs/runbooks.md`, because the etcd colocation on
 pve2 is a standing single point of failure.
+
+### Router (OPNsense pair)
+
+| Host | IP | Notes |
+|------|----|-------|
+| core1 | 192.168.1.3 | Make every settings change here |
+| core2 | 192.168.1.4 | Gets the settings from core1 every hour |
+| shared | 192.168.1.1 | Gateway and DNS address, held by the router in charge |
+
+OPNsense replaced pfSense on 2026-12-28 and became a pair on 2026-12-29.
+**Do not run `scripts/run-opnsense.sh` for now**: `roles/opnsense` does not know
+about the pair yet. See `roles/opnsense/README.md`.
 
 ### Baseline and monitoring (all Linux VMs)
 
@@ -93,8 +105,10 @@ and are configured by `playbooks/proxmox.yml` and
 |------|----|---------|
 | authentik | 192.168.1.50 | Authentik SSO (Docker), vm118 |
 | command-center1 | 192.168.1.88 | Ansible controller, kubectl, ArgoCD CLI, 1Password CLI |
+| llm1 | 192.168.1.180 | CPU inference |
 | musicbot | 192.168.1.157 | Discord music bot, vm107. See the note below |
 | npm | 192.168.1.150 | Nginx Proxy Manager (reverse proxy) |
+| pbs1, pbs2 | 192.168.1.61, .62 | Proxmox Backup Server, pbs2 copies pbs1. See `roles/pbs/README.md` |
 | postgresql | 192.168.1.123 | PostgreSQL, vm119 |
 | scanner1 | 192.168.1.45 | Vulnerability scanner (Nuclei, Nmap, OpenVAS) |
 | TrueNAS | 192.168.1.15 | NAS (NFS, iSCSI), hosts the pve3 VM |
@@ -162,8 +176,8 @@ ansible-inventory --graph linux    # just the group the fleet playbooks target
 ```
 
 Both need `PROXMOX_TOKEN_SECRET` in the environment; interactive shells on
-command-center1 already have it. Compare the output against `qm list` on both
-PVE nodes. A VM in `qm list` but in no group is an unmanaged host.
+command-center1 already have it. Compare the output against `qm list` on every
+PVE node. A VM in `qm list` but in no group is an unmanaged host.
 
 ## Playbooks
 

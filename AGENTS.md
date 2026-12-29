@@ -15,6 +15,8 @@ command-center1 itself. Changes here reach real machines on a timer, so treat a 
   `ansible-proxmox.timer` fires hourly (`proxmox`, `vm_baseline`, `monitoring`,
   `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner`); `ansible-security.timer` every 30
   minutes (`wazuh`, `crowdsec`). A push to `main` deploys within the hour.
+- One `ansible-maintenance-<window>.timer` per maintenance window patches and reboots
+  hosts, from the same checkout. See `docs/maintenance-windows.md`.
 - Both directions of that matter: edits in `~/code` do not deploy until pushed, and
   diagnosing from `~/code` can be wrong because it drifts. On 2026-09-21 it was 30 commits
   stale. Use ARA for real run history.
@@ -62,7 +64,7 @@ pytest roles/kubernetes_apt_key/tests       # signing key renewed before it expi
 pytest roles/op_ratelimit_collector/tests
 pytest roles/pbs/tests                      # backup freshness collector, pull replication
 pytest roles/pve/gpu_passthrough/tests
-pytest roles/pve/ha/tests                   # QDevice config check, keep qdevice running
+pytest roles/pve/ha/tests                   # HA rule, QDevice stays retired
 pytest roles/soundgen/tests                 # model downloads refused on mismatch, sandbox output not trusted
 pytest roles/truenas/tests                  # UGREEN IT8613 watchdog disable, SSD autotrim
 pytest roles/unattended_upgrades/tests
@@ -99,7 +101,7 @@ apart. The sentence above the block deliberately states no number: a count in pr
 to the thing it counts is a conflict waiting for two branches that both add a test
 directory, and it was already wrong once.
 
-Use the pinned runner, documented at `roles/cmd_center/README.md:151`:
+Use the pinned runner, as in `roles/cmd_center/README.md`:
 
 ```
 uv run --with pytest --with pyyaml --with "ansible-core==2.16.3" pytest roles/cmd_center/tests
@@ -119,7 +121,7 @@ For shell changes run `bash -n`. For role and template changes, review defaults 
 templates and syntax-check against a static fixture inventory with fixture variables. A
 syntax check is not deployment validation, but it is the only thing that resolves every
 module name against the collections that actually exist, and
-`tests/test_playbook_syntax.py` now runs it over all 21 playbooks. It pins the ini
+`tests/test_playbook_syntax.py` runs it over every playbook. It pins the ini
 inventory plugin and an empty callback directory, so it can never resolve the Proxmox
 dynamic inventory or fire the 1Password quota gate. Never hand-run a syntax check with
 the default inventory for the same reason.
@@ -127,7 +129,7 @@ the default inventory for the same reason.
 ## Community collections first
 
 Do not reinvent what a collection already does. Before writing a `command`, `shell`, or
-`script` task, check for a module. The control node has 103 collections and 8401 modules
+`script` task, check for a module. The control node has over 100 collections
 installed already.
 
 ```
@@ -159,7 +161,7 @@ fetchable on 2026-09-27:
 
 Rules, each one earned:
 
-- **A module over `command`/`shell`.** 69 `command`/`shell` tasks exist here. When you add
+- **A module over `command`/`shell`.** About 400 `command`/`shell` tasks exist here. When you add
   another, the comment says why no module fits. What you give up is idempotence and check
   mode, so `changed_when` and `check_mode` are not optional on a raw task.
 - **Declare what you use.** `requirements.yml` had three collections and needed five:
@@ -216,6 +218,8 @@ Rules, each one earned:
   quota that has been exhausted four times.
 - Do not run any `op` command that reads a secret. `op service-account ratelimit` is free
   and safe. `docs/op-call-inventory.md` audits every call site in the repo.
+- Do not run `scripts/run-opnsense.sh`. The router is a pair since 2026-12-29 and
+  `roles/opnsense` would turn DHCP on at the standby. See `roles/opnsense/README.md`.
 - Never print resolved secret variables.
 - Do not modify `/var/lib/ansible-quasarlab/repo` directly, and do not run applying
   playbooks without explicit authority for that task.

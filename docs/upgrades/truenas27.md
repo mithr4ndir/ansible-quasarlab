@@ -1,5 +1,7 @@
 # TrueNAS 24.10.2.4 to 25.10 to 27: upgrade runbook
 
+**Window A is done**, the NAS runs 25.10.8 (read 2026-12-29). Window B (27) is not. Its blocker, the old Proxmox plugin, was replaced on 2026-12-15 ([truenas-plugin-swap.md](truenas-plugin-swap.md)).
+
 Status: prepared 2026-12-13, not executed. The operator starts every step that
 reboots the NAS. The NAS holds the iSCSI root disk of 21 of 25 guests and every
 Kubernetes PVC, so each reboot below is a full-lab outage.

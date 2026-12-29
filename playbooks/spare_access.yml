@@ -1,0 +1,21 @@
+---
+# Spare way into the lab for when the VPN on the router is down.
+# See roles/spare_access/README.md. Run by hand, never by a timer:
+#   ansible-playbook -i inventory.static.ini playbooks/spare_access.yml
+- name: Create the container
+  hosts: pve4
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Create the container on this node
+      ansible.builtin.include_role:
+        name: spare_access
+        tasks_from: container.yml
+      vars:
+        spare_access_ct: "{{ hostvars[groups['spare_access'][0]] }}"
+
+- name: Configure the container
+  hosts: spare_access
+  become: true
+  roles:
+    - spare_access

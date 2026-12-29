@@ -20,7 +20,7 @@
   until: >-
     mw_pve_nodes.rc == 0
     and (mw_pve_nodes.stdout | from_json | selectattr('status', 'equalto', 'online') | map(attribute='node') | sort)
-        == (groups['proxmox'] | sort)
+        == ((groups['proxmox'] + groups['pve_monitored']) | sort)
   retries: 60
   delay: 10
 

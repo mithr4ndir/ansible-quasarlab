@@ -1,5 +1,7 @@
 # tank-split: VM disks from tank to the flash NVMe mirror
 
+**Done 2026-12-16 and 17.** The VM disks and Kubernetes volumes are on `flash`. The status line below is from before the window.
+
 Decision (user, 2026-12-16): a new pool `flash` (two WD SN850X 4 TB, mirrored)
 takes the VM disks. `tank` keeps media only. This file has two owners:
 - the Proxmox sections (1 to 7) are expert-proxmox's;
