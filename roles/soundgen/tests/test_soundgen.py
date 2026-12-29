@@ -10,6 +10,8 @@ import io
 import json
 import os
 import re
+import sys
+import types
 import urllib.request
 import wave
 from pathlib import Path
@@ -230,6 +232,29 @@ def test_broken_samples_are_refused(bad):
         load("worker").level(Samples([bad, bad]))
 
 
-def test_the_math_libraries_stay_within_the_guest_cpu():
-    unit = (ROLE / "templates" / "soundgen@.service.j2").read_text()
-    assert re.search(r"^Environment=.*\bMKL_ENABLE_INSTRUCTIONS=AVX2\b", unit, re.M)
+def test_the_first_math_call_is_small_and_comes_before_the_model(monkeypatch, tmp_path):
+    calls = []
+
+    class Model:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            calls.append("load")
+
+    fakes = {
+        "soundfile": types.SimpleNamespace(),
+        "torch": types.SimpleNamespace(
+            set_num_threads=lambda n: calls.append("threads"),
+            zeros=lambda n: n,
+            cos=lambda n: calls.append(f"cos {n}"),
+        ),
+        "stable_audio_3": types.SimpleNamespace(StableAudioModel=Model),
+    }
+    for name, fake in fakes.items():
+        monkeypatch.setitem(sys.modules, name, fake)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("SOUNDGEN_SOURCE", str(tmp_path))
+    monkeypatch.setenv("SOUNDGEN_THREADS", "12")
+
+    load("worker").make({"sounds": []}, tmp_path)
+
+    assert calls == ["threads", "cos 8", "load"]
