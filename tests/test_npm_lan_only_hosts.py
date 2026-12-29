@@ -74,19 +74,28 @@ def test_geo_and_host_maps_render_every_entry():
         "192.168.3.0/24 1;",
     ]
     assert block(text, "map $host $ql_lan_only_host") == [
-        "default 0;", "wazuh.herro.me 1;", "argocd.herro.me 1;"]
+        "default 0;", "wazuh.herro.me 1;", "argocd.herro.me 1;", "gc.herro.me 1;"]
 
 
 def test_deny_only_lan_only_host_from_outside_and_not_acme():
     text = render("http_top.conf")
-    assert block(text, 'map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge" $ql_lan_only_deny') == [
+    assert block(text, 'map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge$ql_lan_only_public" $ql_lan_only_deny') == [
         "default 0;",
-        '"100" 1;',
+        '"1000" 1;',
     ]
     assert block(text, "map $uri $ql_acme_challenge") == [
         "default 0;",
         '"~^/\\.well-known/acme-challenge/" 1;',
     ]
+
+
+def test_only_the_counting_paths_of_goatcounter_are_public():
+    paths = defaults()["npm_access_log_lan_only_public_paths"]
+    assert paths == ["gc.herro.me/count", "gc.herro.me/count.js"]
+    # Quoted literals: nginx treats a leading ~ as a pattern.
+    assert block(render("http_top.conf"), 'map "$host$uri" $ql_lan_only_public') == [
+        "default 0;", '"gc.herro.me/count" 1;', '"gc.herro.me/count.js" 1;']
+    assert {path.split("/")[0] for path in paths} <= set(defaults()["npm_access_log_lan_only_hosts"])
 
 
 def test_empty_host_list_denies_nothing():

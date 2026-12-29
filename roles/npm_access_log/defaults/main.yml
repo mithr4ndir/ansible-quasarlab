@@ -13,9 +13,17 @@ npm_access_log_data_dir: /opt/npm/data
 # and no legitimate external use apart from the operator, who also reaches it
 # over WireGuard.
 # argocd.herro.me: its admins control the cluster.
+# gc.herro.me: visitors of the docs site only need the two counting paths below.
 npm_access_log_lan_only_hosts:
   - wazuh.herro.me
   - argocd.herro.me
+  - gc.herro.me
+
+# Exact paths of LAN-only hosts that stay open to everyone.
+# SECURITY: exact matches only, never a prefix or a pattern.
+npm_access_log_lan_only_public_paths:
+  - gc.herro.me/count
+  - gc.herro.me/count.js
 
 # pfSense: LAN igb1, OpenVPN ovpns1, WireGuard tun_wg0. These are the source
 # addresses NPM sees, because pfSense forwards WAN 80/443 without a proxy.
