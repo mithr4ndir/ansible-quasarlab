@@ -30,6 +30,25 @@
     - role: monitoring/drive_wear
       when: "'nas' in group_names or 'proxmox' in group_names"
 
+# Same agents as the proxmox group, without unattended_upgrades: nothing here
+# may patch or reboot these nodes. pve_exporter is not needed either, the ones
+# on pve and pve2 already report every node of the cluster.
+- name: Deploy monitoring agents to monitoring-only Proxmox nodes
+  hosts: pve_monitored
+  become: true
+  roles:
+    - monitoring/node_exporter
+    - monitoring/vector
+    - monitoring/pve_storage_metrics
+    - monitoring/pve_guest_config
+    - monitoring/pve_quorum
+    - monitoring/drive_wear
+  tasks:
+    - name: Log in to the TrueNAS plugin targets at boot
+      ansible.builtin.include_role:
+        name: pve/truenas_plugin
+        tasks_from: iscsi_boot.yml
+
 - name: Sync Prometheus targets from inventory
   hosts: localhost
   connection: local

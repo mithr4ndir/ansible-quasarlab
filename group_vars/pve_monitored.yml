@@ -1,0 +1,23 @@
+---
+# Proxmox nodes that only get monitoring (see inventory.static.ini). The unit
+# list matches group_vars/proxmox/vars.yml: PveStorageServiceDown reads it.
+node_exporter_systemd_enabled: true
+node_exporter_systemd_units:
+  - pvedaemon.service
+  - pveproxy.service
+  - pve-cluster.service
+  - truenas-plugin-broker.service
+  - iscsid.service
+  - multipathd.service
+
+# Read by roles/pve/truenas_plugin tasks/iscsi_boot.yml only: log in to both
+# plugin targets at boot, as pve and pve2 do. PveIscsiSessionDown expects a
+# session to each target on every node the storages are enabled on.
+pve_truenas_plugin_enabled: true
+pve_truenas_plugin_storages:
+  - id: truenas-plugin
+    dataset: tank/proxmox_plugin
+    target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-plugin
+  - id: truenas-flash
+    dataset: flash/proxmox_plugin
+    target_iqn: iqn.2005-10.org.freenas.ctl:proxmox-flash
