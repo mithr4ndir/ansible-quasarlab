@@ -99,8 +99,9 @@ maintenance_evacuate_shared_storages: [truenas-plugin, truenas-flash, NAS]
 # then takes about 6 minutes each way. 0 means no limit.
 maintenance_evacuate_bwlimit_kib: 512000
 # Node-local storage: source host -> target host -> source storage: target
-# storage. command-center1's root disk is on nvme_1tb and the etcd disks of
-# k8cluster2 and k8cluster3 on ssd_1 and ssd_2, all local to pve2.
+# storage. The etcd disks of k8cluster2 and k8cluster3 are on ssd_1 and ssd_2,
+# local to pve2. command-center1's root disk was on nvme_1tb there until
+# 2026-12-29 and is now on truenas-flash, so it no longer moves with the guest.
 maintenance_evacuate_local_storage_map:
   pve2:
     pve: {nvme_1tb: SSD2, ssd_1: SSD1, ssd_2: SSD1}
