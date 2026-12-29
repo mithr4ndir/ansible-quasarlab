@@ -147,9 +147,8 @@ So:
 
 **Disks.** Disks on `maintenance_evacuate_shared_storages` stay put. Node-local disks move with
 `--with-local-disks --targetstorage`, mapped by `maintenance_evacuate_local_storage_map`, and
-return to the storage they came from. command-center1's 250G root disk is on `nvme_1tb` and
-the k8cluster2/3 etcd disks on `ssd_1`/`ssd_2`, all local to pve2: about 179G and 8G of data
-over the 10G migration network (10.10.12.0/24, shared with iSCSI). Every move passes
+return to the storage they came from. The k8cluster2/3 etcd
+disks are on `ssd_1`/`ssd_2`, local to pve2: about 8G of data over the 10G migration network (10.10.12.0/24, shared with iSCSI). Every move passes
 `--bwlimit maintenance_evacuate_bwlimit_kib` (512000 KiB/s, about 4 Gbit/s), because
 datacenter.cfg sets no migration limit and an unthrottled copy would starve the iSCSI
 disks of every VM. The target storage must have room for each disk at its full virtual
@@ -196,7 +195,13 @@ host fails its gates, the moved guests stay running on the other host.
 
 ## What stops today
 
-Checked read-only on 2026-12-13:
+**Since 2026-12-29 command-center1 runs on pve**, with its root disk on `truenas-flash`. The
+windows refuse on the host that runs it, so that is now the **pve** window, not pve2. Move it
+offline by hand from a laptop first (`qm shutdown 105`, `qm migrate 105 pve2`, then
+`qm start 105` on pve2). Only the config moves, so it is down for about 30 seconds. It now
+depends on the NAS: shut it down before any NAS reboot and run that work from a laptop.
+
+Checked read-only on 2026-12-13, when command-center1 was still on pve2:
 
 - **pve2 window refuses on command-center1.** k8cluster3 would move offline, but
   command-center1 would have to move live from AMD to Intel, which is never safe

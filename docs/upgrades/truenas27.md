@@ -88,7 +88,10 @@ On `truenas-iscsi` (must be shut down before the NAS reboots):
 | pve | 100 npm, 104 timescaleDB, 107 musicbot, 110 k8cluster1, 112 nginx1, 113 nginx2, 115 jellyfin (HA `vm:115`), 119 postgresql, 121 llm1 | 101, 108, 114, templates 102, 9000-9002 |
 | pve2 | 109 k8cluster2, 111 k8cluster3, 116 wazuh, 118 authentik | 106 |
 
-Root disk on local storage, keep running: 103 pbs1, 105 command-center1,
+**Changed 2026-12-29:** 105 command-center1 now has its root disk on `truenas-flash` and
+runs on pve. It must be shut down before the NAS reboots, so it cannot run this upgrade.
+
+Root disk on local storage, keep running: 103 pbs1,
 117 uptime-kuma, 120 pbs2. Their cloud-init drives are on `truenas-iscsi`; a
 running VM survives that medium disappearing (observed 2026-09-20). **Do not
 restart them during the window** (ansible-quasarlab#199).

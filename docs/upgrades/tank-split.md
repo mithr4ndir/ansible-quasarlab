@@ -114,6 +114,7 @@ guest shutdown, no cross-node migration. Rules:
   `nvme_1tb` on pve2 by hand (`qm disk move 105 scsi0 nvme_1tb --delete 0
   --bwlimit 307200`), not to flash, so flash carries 250G less and the
   orchestrator does not depend on the NAS. That is a read from tank only.
+  (Reversed on 2026-12-29 by the owner: it is on `truenas-flash`, running on pve.)
 
 Times at 300 MiB/s, full virtual size (the gate 5 moves copied full size):
 54G 3.1 min, 100G 5.7, 150G 8.5, 250G 14.
