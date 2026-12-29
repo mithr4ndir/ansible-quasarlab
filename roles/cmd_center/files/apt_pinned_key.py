@@ -4,18 +4,22 @@
 Why this exists: a plain get_url of a vendor key is a one-shot. Once the file
 is on disk it is never re-fetched, so when the vendor rotates its signing key
 the keyring goes stale and every `apt-get update` on the host fails with
-NO_PUBKEY. HashiCorp did exactly that on 2026-09-10.
+NO_PUBKEY. HashiCorp did exactly that on 2026-09-10. A vendor can also keep the
+key and only extend its end date. The copy on disk then expires (EXPKEYSIG),
+which the Kubernetes key did on 2026-12-29.
 
 Subcommands:
 
   check    Exit 0 when the keyring holds exactly the pinned primary key and
            nothing else. Exit 1 when it is missing, unreadable, stale, or
-           holds extra keys. Nothing is written.
+           holds extra keys. With --renew-before-days N, also exit 1 when the
+           key ends within N days. Nothing is written.
 
   install  Import a downloaded key file into a throwaway GnuPG home, refuse
            (exit 3) unless the pinned fingerprint is present, then export ONLY
            that key and atomically replace the keyring. Extra keys served
-           alongside it are never trusted.
+           alongside it are never trusted. Prints "unchanged" and writes
+           nothing when the keyring already holds that exact copy.
 
 gpg runs with a private temporary --homedir so nothing touches root's
 ~/.gnupg. Arguments are passed as argv lists, never through a shell.
@@ -30,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 EXIT_OK = 0
@@ -79,25 +84,43 @@ def primary_fingerprints(colon_output: str) -> list[str]:
     return fingerprints
 
 
-def keyring_fingerprints(homedir: str, keyring: Path) -> list[str] | None:
+def primary_expiry(colon_output: str) -> int | None:
+    """Return when the first primary key ends (epoch), None when it never does."""
+    for line in colon_output.splitlines():
+        fields = line.split(":")
+        if fields[0] == "pub":
+            return int(fields[6]) if len(fields) > 6 and fields[6] else None
+    return None
+
+
+def show_keyring(homedir: str, keyring: Path) -> str | None:
     result = run_gpg(homedir, "--with-colons", "--show-keys", str(keyring))
     if result.returncode != 0:
         return None
-    return primary_fingerprints(result.stdout.decode("utf-8", "replace"))
+    return result.stdout.decode("utf-8", "replace")
 
 
-def cmd_check(keyring: Path, fingerprint: str) -> int:
+def cmd_check(
+    keyring: Path, fingerprint: str, renew_before_days: int | None = None
+) -> int:
     if not keyring.is_file():
         print(f"missing: {keyring}")
         return EXIT_NEEDS_INSTALL
     with tempfile.TemporaryDirectory(prefix="apt-pinned-key-") as homedir:
-        found = keyring_fingerprints(homedir, keyring)
-    if found is None:
+        shown = show_keyring(homedir, keyring)
+    if shown is None:
         print(f"unreadable: {keyring}")
         return EXIT_NEEDS_INSTALL
+    found = primary_fingerprints(shown)
     if found != [fingerprint]:
         print(f"stale: {keyring} holds {found or 'no keys'}, want [{fingerprint}]")
         return EXIT_NEEDS_INSTALL
+    ends = primary_expiry(shown)
+    if renew_before_days is not None and ends is not None:
+        days_left = (ends - time.time()) / 86400
+        if days_left <= renew_before_days:
+            print(f"expiring: {keyring} has {days_left:.1f} days left")
+            return EXIT_NEEDS_INSTALL
     print(f"ok: {keyring} holds {fingerprint}")
     return EXIT_OK
 
@@ -128,6 +151,10 @@ def cmd_install(source: Path, keyring: Path, fingerprint: str) -> int:
             print(f"could not export {fingerprint}", file=sys.stderr)
             return EXIT_USAGE
 
+    if keyring.is_file() and keyring.read_bytes() == exported.stdout:
+        print(f"unchanged: {keyring} already holds this copy of {fingerprint}")
+        return EXIT_OK
+
     keyring.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{keyring.name}.", dir=keyring.parent)
     try:
@@ -157,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--keyring", type=Path, required=True)
     check.add_argument("--fingerprint", type=normalize_fingerprint, required=True)
 
+    check.add_argument("--renew-before-days", type=int)
+
     install = sub.add_parser("install")
     install.add_argument("--source", type=Path, required=True)
     install.add_argument("--keyring", type=Path, required=True)
@@ -167,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         print("gpg not found on PATH; install the gnupg package", file=sys.stderr)
         return 2
     if args.command == "check":
-        return cmd_check(args.keyring, args.fingerprint)
+        return cmd_check(args.keyring, args.fingerprint, args.renew_before_days)
     return cmd_install(args.source, args.keyring, args.fingerprint)
 
 

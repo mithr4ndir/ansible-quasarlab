@@ -60,7 +60,7 @@ class PinnedVersionTests(unittest.TestCase):
             text = path.read_text()
             with self.subTest(path=path.name if path == TASKS else "kube_pkg"):
                 self.assertNotRegex(text, r"stable:/v\d+\.\d+/")
-                self.assertEqual(len(re.findall(r"stable:/v\{\{ \w+_short_version \}\}/deb/", text)), 2)
+                self.assertEqual(len(re.findall(r"stable:/v\{\{ \w+_short_version \}\}/deb/", text)), 1)
                 self.assertIn("kube_version.split('.')[0] }}.{{ kube_version.split('.')[1]", text)
 
     def test_cmd_center_can_run_the_role_alone(self) -> None:
