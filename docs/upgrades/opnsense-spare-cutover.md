@@ -1,5 +1,7 @@
 # OPNsense cut-over on the spare FW4B, with a helper on site
 
+**Done 2026-12-28.** Since 2026-12-29 the former pfSense box is the second OPNsense router, so the rollback to pfSense no longer exists. Do not run `scripts/run-opnsense.sh` for now, see `roles/opnsense/README.md`.
+
 The plan as of 2026-12-14. It replaces the second-SSD and console-at-the-box plans
 in [opnsense-migration.md](opnsense-migration.md) sections 5 to 7:
 

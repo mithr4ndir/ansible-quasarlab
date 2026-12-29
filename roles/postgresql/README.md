@@ -22,7 +22,8 @@ Separately, PBS images the whole VM daily (see `roles/pbs`).
   state at 02:00 and nothing later.
 - No restore drill for PostgreSQL has been recorded. The documented PBS drill
   restored a different VM.
-- No copy of the dumps off the `tank` pool, which also holds this VM's disk.
+- No copy of the dumps off the `tank` pool. This VM's disk is on `flash`, another pool
+  of the same NAS.
 
 Until the fix that added this file, the dump had produced no files: the script
 was `root:root 0750` while cron ran it as `postgres`, and `postgres` could not

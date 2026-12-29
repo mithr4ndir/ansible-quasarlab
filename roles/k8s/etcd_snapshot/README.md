@@ -4,7 +4,8 @@ Takes one etcd snapshot a day on each control-plane node, encrypts it and stores
 it on the NAS. Applied by `playbooks/vm_baseline.yml`, which
 `ansible-proxmox.timer` runs hourly.
 
-**The role installs nothing until `k8s_etcd_snapshot_recipient_cert` is set.**
+**The role installs nothing until `k8s_etcd_snapshot_recipient_cert` is set.** It is set
+in `group_vars/k8s.yml` since 2026-12-13.
 
 ## What a run does
 
@@ -60,8 +61,9 @@ Written at the end of every run, including failed ones:
 
 ## What this does not cover
 
-- The copies are on the same NAS pool as the node disks. They survive losing the
-  nodes or a bad change in etcd, not losing the pool.
+- The copies are on the same NAS as the node disks, on another pool (`tank`, the
+  disks are on `flash`). They survive losing the nodes, a bad change in etcd or the
+  `flash` pool, not losing the NAS.
 - `/etc/kubernetes/pki` is not included. A cluster rebuilt without the original CA
   has to reissue every certificate.
 - Restoring has not been rehearsed on this cluster.

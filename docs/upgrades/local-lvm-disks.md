@@ -1,5 +1,7 @@
 # VM root disks from truenas-iscsi to local LVM-thin (pve and pve2)
 
+**Superseded, not carried out.** The VM disks went to the NVMe pool of the NAS instead ([tank-split.md](tank-split.md)).
+
 Prepared 2026-12-14. Every number below was read that day with read-only commands
 (pvesh, qm config, lvs, smartctl, zfs list and midclt on TrueNAS, PBS job lists).
 Re-run section 2 before starting; this file goes stale.

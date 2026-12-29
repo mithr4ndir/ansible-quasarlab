@@ -20,16 +20,17 @@ the same time, at least the ones that are in cluster form."
    window holds all three nodes, but `k8s_rolling_reboot.yml` reboots one at a time with
    etcd and API gates, so only one is ever down.
 3. **A Proxmox window is also a window for every guest on that host.** It refuses to start
-   while the host runs two members of one cluster, or runs command-center1.
+   while the host runs two members of one cluster that it cannot move away, or runs
+   command-center1.
 4. **Mute with silences, not time intervals.** Each run creates Alertmanager silences for
    the hosts it touches, for the window's length, and expires them when its gates pass.
    Anything else that breaks during the window still alerts.
 
 Clusters (`maintenance_clusters`): k8s control plane (k8cluster1-3, also etcd, and where
 Alertmanager runs), HAProxy pair nginx1/nginx2 (API VIP 192.168.1.20), PBS pair
-pbs1/pbs2, Proxmox pve/pve2.
+pbs1/pbs2, Proxmox pve/pve2. pve3 and pve4 are in no window: Ansible only monitors them.
 
-## Proposed slots (UTC)
+## Slots (UTC)
 
 All slots start at 11:30 UTC (03:30 Pacific), after the 10:00 UTC backups.
 
@@ -74,7 +75,7 @@ runs `playbooks/maintenance-window.yml -e maintenance_window=<window>`:
    running one. One host at a time.
    - k8s: patch only, then `k8s_rolling_reboot.yml` (gate, cordon, drain, reboot, gate,
      uncordon, `serial: 1`), unchanged from #266.
-   - proxmox: evacuate (below), then quorum and both nodes online, stop the HA guests on the
+   - proxmox: evacuate (below), then quorum and every node online, stop the HA guests on the
      host, HA maintenance mode on, reboot, HA maintenance mode off and HA guests started again
      (always, even on failure), wait for every guest that was running and every iSCSI target
      that was logged in, gate, then bring the evacuated guests back. HA guests are stopped
@@ -87,7 +88,11 @@ runs `playbooks/maintenance-window.yml -e maintenance_window=<window>`:
    | k8s | `k8s_reboot_gates.yml`: nodes Ready with this boot ID, etcd and API pods ready and newer than the reboot, `/readyz` on the node, all etcd members voting and healthy, HAProxy reports the backend UP |
    | lb | haproxy and keepalived active on both, the VIP held exactly once, `/readyz` through the VIP. Before touching one, the same on the other. |
    | pbs | `/mnt/datastore/lab` mounted, PBS lists datastore `lab` |
-   | proxmox | Quorate, both nodes online, no node in HA maintenance mode |
+   | proxmox | Quorate, the nodes online are exactly the hosts in the `proxmox` group, no node in HA maintenance mode |
+
+   **Open:** pve3 and pve4 joined the cluster but are in the group `pve_monitored`. The
+   proxmox gate compares with `proxmox` only (`playbooks/tasks/maintenance_gates_proxmox.yml`),
+   so it cannot pass until that check changes.
 
 5. **Expire** the silences.
 
@@ -141,9 +146,8 @@ So:
   start, gates with the boot-ID proof, uncordon, soak. One etcd member is down for a few
   minutes, as in a rolling reboot.
 - command-center1 cannot, because shutting it down kills the run: the window refuses.
-  Move it offline by hand from a laptop before the window (`qm shutdown 105`,
-  `qm migrate 105 <target>`, `qm start 105`), with its disk parked on `truenas-plugin`
-  first (online `qm disk move`), so the migrate moves only the config.
+  Move it offline by hand from a laptop before the window, see "command-center1 and the
+  pve window" below.
 
 **Disks.** Disks on `maintenance_evacuate_shared_storages` stay put. Node-local disks move with
 `--with-local-disks --targetstorage`, mapped by `maintenance_evacuate_local_storage_map`, and
@@ -156,7 +160,7 @@ size (a thin pool can fill to that), checked in the plan before anything else.
 
 **Memory.** The target must keep `maintenance_evacuate_reserve_gib` (8) free after the moved
 guests arrive, counted at their full memory (balloon is off). If not, guests in
-`maintenance_evacuate_sheddable` (llm1) on the target are shut down for the window, only as
+`maintenance_evacuate_sheddable` (llm1, then scanner1) on the target are shut down for the window, only as
 many as needed; if that is still not enough, the window refuses before changing anything.
 Node memory as Proxmox reports it includes the ZFS ARC on hosts that use ZFS, so free memory
 reads low and the plan errs toward shedding or refusing, never toward overcommitting.
@@ -180,9 +184,9 @@ host fails its gates, the moved guests stay running on the other host.
 ## Timers and the other runs
 
 - `roles/cmd_center` installs `ansible-maintenance@.service` and one
-  `ansible-maintenance-<window>.timer` per window. They stay **disabled** until
-  `maintenance_windows_timers_enabled: true`. `cmd_center.yml` is operator-run, so merging
-  deploys nothing.
+  `ansible-maintenance-<window>.timer` per window. They are enabled since 2026-12-13
+  (`maintenance_windows_timers_enabled: true`). `cmd_center.yml` is operator-run, so a merged
+  change to a slot does nothing until `cmd_center.yml --tags ansible_timers` runs.
 - The runner follows `run-proxmox.sh`: repo pinned to `origin/main`, 1Password kill switch
   and quota preflight, the vault-held Proxmox token, ARA label, cached inventory fallback,
   run log, metrics. It reads no op-cached secret of its own.
@@ -193,48 +197,32 @@ host fails its gates, the moved guests stay running on the other host.
   reconfigure a host halfway through its window. A window that died leaves no stale
   exclusion, because the host list only counts while the lock is held.
 
-## What stops today
+## command-center1 and the pve window
 
-**Since 2026-12-29 command-center1 runs on pve**, with its root disk on `truenas-flash`. The
-windows refuse on the host that runs it, so that is now the **pve** window, not pve2. Move it
-offline by hand from a laptop first (`qm shutdown 105`, `qm migrate 105 pve2`, then
-`qm start 105` on pve2). Only the config moves, so it is down for about 30 seconds. It now
-depends on the NAS: shut it down before any NAS reboot and run that work from a laptop.
+Since 2026-12-29 command-center1 runs on pve, with its root disk on `truenas-flash`. The
+windows refuse on the host that runs it, so the **pve** window refuses. Move it offline by
+hand from a laptop first: `qm shutdown 105` and `qm migrate 105 pve2` on pve, then
+`qm start 105` on pve2. Only the config moves, so it is down for about 30 seconds.
 
-Checked read-only on 2026-12-13, when command-center1 was still on pve2:
+It depends on the NAS: shut it down before any NAS reboot and run that work from a laptop.
 
-- **pve2 window refuses on command-center1.** k8cluster3 would move offline, but
-  command-center1 would have to move live from AMD to Intel, which is never safe
-  (`docs/upgrades/pve9.md` 0.0: x86-64-v3 does not fix it). Move it to pve offline, by hand
-  from a laptop, before the window. It is down a few minutes each way.
-  With command-center1 out of the way, pve2's plan is: k8cluster3 offline to pve (its etcd disk
-  ssd_2 to SSD1), and back after.
-- **k8s window stopped at the placement check** in `k8s_rolling_reboot.yml`, for the same
-  reason, and failed that way on 2026-12-16. Rebooting the guests one at a time is still
-  safe, so the window now imports the playbook with `k8s_rolling_reboot_guests_only: true`
-  and the check passes there. A hand run of `k8s_rolling_reboot.yml` still stops until the
-  operator passes `-e k8s_rolling_reboot_ack_shared_host=pve2`, as #266 designed. Proxmox
-  host windows never import it and refuse a shared host on their own.
-- No host has `/var/run/reboot-required` right now (k8s nodes, LBs, PBS), and both Proxmox
-  hosts run their newest kernel, so the first run should patch and reboot nothing.
+The pve2 window moves k8cluster3 offline to pve (its etcd disk from ssd_2 to SSD1) and back
+after. The k8s window reboots the guests one at a time although two share pve2: it imports
+`k8s_rolling_reboot.yml` with `k8s_rolling_reboot_guests_only: true`. A hand run of that
+playbook still stops until the operator passes `-e k8s_rolling_reboot_ack_shared_host=pve2`.
 
 ## Alertmanager
 
-Once the timers are on and one window of each class has run, remove the `nightly-reboot`
-time interval and every `mute_time_intervals: [nightly-reboot]` in k8s-argocd
-`infrastructure/monitoring/alertmanager-config.yaml`. Nothing reboots at 03:00 any more,
-so the mute only hides real alerts. That is a separate k8s-argocd PR, to merge after this
-one is deployed.
+The old `nightly-reboot` time mute is gone from k8s-argocd
+(`infrastructure/monitoring/alertmanager-config.yaml`). Only the silences of a running window
+mute anything.
 
 There is no Discord note at window start and end: `discord-alert-proxy` only accepts
 Alertmanager webhooks, so a note would have to be a fake alert. The silences and the run
 log record each window instead.
 
-## Rollout
+## Changing a window
 
-1. Merge. The hourly timer pushes the new unattended-upgrades config: no host reboots
-   itself from then on. `RebootRequired` keeps reporting pending reboots.
-2. Run each window once by hand with `--check`, then for real, in its slot:
-   `ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=nginx1 --check`
-3. Set `maintenance_windows_timers_enabled: true` and run `cmd_center.yml --tags ansible_timers`.
-4. Merge the k8s-argocd PR that removes the `nightly-reboot` mute.
+1. Edit `group_vars/all/maintenance_windows.yml`, run `tests/test_maintenance_windows.py`, merge.
+2. Run `scripts/run-cmd-center.sh --tags ansible_timers`.
+3. Try it: `ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=nginx1 --check`

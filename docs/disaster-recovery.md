@@ -22,6 +22,8 @@ Use Terraform (`terraform-quasarlab`) to provision a new VM, then base-image it 
 - **Hostname**: `command-center2` (avoid the original name to prevent stale DNS or SSH known_hosts confusion)
 - **Network**: static IP in 192.168.1.0/24, route to 192.168.1.10/.11 (Proxmox)
 - **OS**: Ubuntu 24.04 LTS (matches what the playbooks target)
+- **Proxmox tags**: `cmd_center;linux`. Without them the VM is in no Ansible group and the steps below skip it
+- **Host variables**: copy `host_vars/command-center1` to `host_vars/command-center2`. The name must match, or the optional parts of the `cmd_center` role stay off
 - **User**: `ladino`, sudo NOPASSWD, your SSH public key in `~ladino/.ssh/authorized_keys`
 
 ## Step 2: install dependencies
@@ -42,7 +44,7 @@ sudo apt install -y 1password-cli
 cd /home/ladino
 python3 -m venv .venv
 source .venv/bin/activate
-pip install ansible-core==2.16.3 community.proxmox PyYAML
+pip install ansible-core==2.16.3 PyYAML requests
 ```
 
 **Keep this pin aligned with the test suite.** It reads `2.16.3` because that is
@@ -68,6 +70,7 @@ cd /home/ladino/code
 git clone https://github.com/mithr4ndir/ansible-quasarlab.git
 git clone https://github.com/mithr4ndir/observability-quasarlab.git
 cd ansible-quasarlab
+ansible-galaxy collection install -r requirements.yml
 ```
 
 ## Step 4: install secrets
@@ -129,8 +132,15 @@ cd /home/ladino/code/ansible-quasarlab
 ansible-vault view group_vars/all/vault.yml | head -3
 # Expected: cleartext YAML with vault_proxmox_api_token
 
-# Wrapper resolves inventory?
-./scripts/run-proxmox.sh playbooks/vm_baseline.yml --check --diff --limit command-center2
+# Inventory resolves and the host is reachable?
+# Do not use scripts/run-proxmox.sh for this: it ignores arguments and applies
+# every hourly playbook to the whole fleet.
+bash -c '
+export REPO_DIR=$PWD
+source scripts/lib/proxmox-vault.sh
+load_proxmox_token_from_vault &&
+  ansible-playbook playbooks/vm_baseline.yml --check --diff --limit command-center2
+'
 # Expected: PLAY RECAP with ok=N, changed=0 (or low) failed=0 unreachable=0
 ```
 
@@ -145,8 +155,11 @@ ansible-playbook playbooks/cmd_center.yml --diff --limit command-center2
 This installs:
 - `ansible-proxmox.service` and `.timer` (hourly)
 - `ansible-security.service` and `.timer` (every 30 min)
+- `ansible-maintenance@.service` and one timer per maintenance window
 - `op-quota-collector.service` and `.timer` (every 5 min)
-- node_exporter, vector, wazuh-agent
+
+node_exporter, vector and wazuh-agent come from `playbooks/vm_baseline.yml`, which
+the hourly timer runs.
 
 ## Step 7: enable timers
 
