@@ -49,6 +49,13 @@
         name: pve/truenas_plugin
         tasks_from: iscsi_boot.yml
 
+# Metrics only: nothing else in the hourly runs may touch the spare way in.
+- name: Deploy the metrics agent to the spare way in
+  hosts: spare_access
+  become: true
+  roles:
+    - monitoring/node_exporter
+
 - name: Sync Prometheus targets from inventory
   hosts: localhost
   connection: local

@@ -41,7 +41,12 @@ def test_only_the_monitoring_play_targets_the_group() -> None:
         for play in yaml.safe_load(path.read_text(encoding="utf-8")) or []:
             if re.search(rf"\b({GROUP}|pve3|pve4)\b", str(play.get("hosts", ""))):
                 found.append((path.name, play))
-    assert [name for name, _ in found] == ["monitoring.yml"]
+    assert [name for name, _ in found] == ["monitoring.yml", "spare_access.yml"]
+    # The one exception, run by hand: it creates a container and changes nothing else.
+    creates = found[1][1]
+    assert creates["hosts"] == "pve4" and "roles" not in creates
+    assert [t["ansible.builtin.include_role"] for t in creates["tasks"]] == [
+        {"name": "spare_access", "tasks_from": "container.yml"}]
     play = found[0][1]
     assert all(role.startswith("monitoring/") for role in play["roles"])
     assert [t["ansible.builtin.include_role"] for t in play["tasks"]] == [

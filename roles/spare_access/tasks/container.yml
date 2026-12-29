@@ -1,0 +1,55 @@
+---
+- name: Download the container template
+  ansible.builtin.command:
+    argv: [pveam, download, "{{ spare_access_storage }}", "{{ spare_access_ct.spare_access_template | default(spare_access_template) }}"]
+    creates: "/var/lib/vz/template/cache/{{ spare_access_template }}"
+
+- name: Check whether the container exists
+  ansible.builtin.stat:
+    path: "/etc/pve/lxc/{{ spare_access_ctid }}.conf"
+  register: spare_access_ct_conf
+
+- name: Install the control host's public key for the first login
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.file', '~/.ssh/id_ed25519.pub') }}\n"
+    dest: /root/spare-access.pub
+    owner: root
+    group: root
+    mode: '0600'
+  when: not spare_access_ct_conf.stat.exists
+
+# Unprivileged, on the node's own disk, so it needs neither the NAS nor another node.
+- name: Create the container
+  ansible.builtin.command:
+    argv:
+      - pct
+      - create
+      - "{{ spare_access_ctid }}"
+      - "{{ spare_access_storage }}:vztmpl/{{ spare_access_template }}"
+      - --hostname={{ spare_access_ct.inventory_hostname }}
+      - --unprivileged=1
+      - --cores=1
+      - --memory=512
+      - --swap=0
+      - --rootfs={{ spare_access_storage }}:4
+      - --net0=name=eth0,bridge=vmbr0,ip={{ spare_access_ct.ansible_host }}/24,gw={{ spare_access_ct.spare_access_dns_ip }}
+      - --nameserver={{ spare_access_ct.spare_access_dns_ip }}
+      - --dev0=/dev/net/tun
+      - --onboot=1
+      - --ssh-public-keys=/root/spare-access.pub
+      - --start=1
+    creates: "/etc/pve/lxc/{{ spare_access_ctid }}.conf"
+
+- name: Remove the copied public key
+  ansible.builtin.file:
+    path: /root/spare-access.pub
+    state: absent
+
+# From the control host: the container refuses the node itself.
+- name: Wait until the container answers
+  delegate_to: localhost
+  become: false
+  ansible.builtin.wait_for:
+    host: "{{ spare_access_ct.ansible_host }}"
+    port: 22
+    timeout: 60

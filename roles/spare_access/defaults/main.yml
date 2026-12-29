@@ -1,0 +1,14 @@
+---
+# What it may reach is set in host_vars, encrypted: this repository is public.
+spare_access_ctid: 140
+spare_access_template: debian-13-standard_13.6-1_amd64.tar.zst
+spare_access_storage: local
+spare_access_tag: tag:spare-access
+
+# What a signed-in device may reach: list of {ip, port}. Everything else in the
+# lab is refused here, whatever the policy at Tailscale says.
+spare_access_targets: []
+# Hosts that may open SSH to the container and scrape its metrics.
+spare_access_admin_ips: []
+spare_access_scrape_ips: []
+spare_access_dns_ip: ""

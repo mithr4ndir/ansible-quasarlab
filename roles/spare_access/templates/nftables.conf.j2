@@ -1,0 +1,36 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible (roles/spare_access).
+# SECURITY: this is the limit that counts. A device that signs in, wanted or
+# not, gets no further than the targets below. Only this table is replaced:
+# Tailscale keeps its own rules beside it, and a drop here is final.
+table inet spare_access
+delete table inet spare_access
+table inet spare_access {
+  chain input {
+    type filter hook input priority filter - 10; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    iifname "tailscale0" drop
+    icmp type echo-request accept
+    ip saddr { {{ spare_access_admin_ips | join(', ') }} } tcp dport 22 accept
+{% if spare_access_scrape_ips %}
+    ip saddr { {{ spare_access_scrape_ips | join(', ') }} } tcp dport 9100 accept
+{% endif %}
+  }
+  chain forward {
+    type filter hook forward priority filter - 10; policy drop;
+    ct state established,related accept
+{% for t in spare_access_targets %}
+    iifname "tailscale0" ip daddr {{ t.ip }} tcp dport {{ t.port }} accept
+{% endfor %}
+  }
+  chain output {
+    type filter hook output priority filter - 10; policy accept;
+    oifname "lo" accept
+    ct state established,related accept
+    ip daddr {{ spare_access_dns_ip }} udp dport 53 accept
+    ip daddr {{ spare_access_dns_ip }} tcp dport 53 accept
+    oifname "eth0" meta nfproto ipv6 drop
+    oifname "eth0" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } drop
+  }
+}

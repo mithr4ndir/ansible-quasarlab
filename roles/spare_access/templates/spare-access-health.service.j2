@@ -1,0 +1,9 @@
+[Unit]
+Description=Write whether the spare way in is signed in and connected
+
+[Service]
+Type=oneshot
+Environment=TEXTFILE_DIR={{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}
+ExecStart=/usr/bin/python3 /usr/local/bin/spare-access-health.py
+TimeoutStartSec=60
+NoNewPrivileges=true

@@ -1,0 +1,6 @@
+---
+ansible_python_interpreter: /usr/bin/python3
+spare_access_targets: "{{ vault_spare_access_targets }}"
+spare_access_admin_ips: "{{ vault_spare_access_admin_ips }}"
+spare_access_scrape_ips: "{{ vault_spare_access_scrape_ips }}"
+spare_access_dns_ip: "{{ vault_spare_access_dns_ip }}"
