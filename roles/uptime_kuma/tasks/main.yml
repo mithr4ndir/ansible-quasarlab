@@ -24,5 +24,8 @@
   ansible.builtin.import_tasks: nfs_probe.yml
   when: uptime_kuma_nfs_probe_enabled | bool
 
+- name: Install the Linode GPU reaper
+  ansible.builtin.import_tasks: linode_reaper.yml
+
 - name: Verify monitors, notification wiring and one live probe
   ansible.builtin.import_tasks: verify.yml

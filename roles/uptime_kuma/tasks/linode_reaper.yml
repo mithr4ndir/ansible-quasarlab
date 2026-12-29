@@ -1,0 +1,61 @@
+---
+# Deletes Linode GPU job VMs that outlived their deadline. It runs here, not on
+# the cmd center that creates them, so a dead cmd center cannot leave one billing.
+#
+# SECURITY: Ansible never sees the token. It is encrypted on this host once, by
+# hand (README.md, "Linode reaper"), with a token limited to linodes:read_write.
+# Without that file the timer stays off and the rest of the role still deploys.
+
+- name: Create the Linode reaper directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /usr/local/lib/linode-gpu-reaper, mode: '0755' }
+    - { path: /etc/credstore.encrypted, mode: '0700' }
+  loop_control:
+    label: "{{ item.path }}"
+
+# The same script the cmd center runs, so both agree on tags and deadlines.
+- name: Install the Linode GPU job script
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../cmd_center/files/linode_gpu/linode_gpu_job.py"
+    dest: /usr/local/lib/linode-gpu-reaper/linode_gpu_job.py
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the Linode reaper units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - linode-gpu-reaper.service
+    - linode-gpu-reaper.timer
+
+- name: Look for the encrypted Linode token
+  ansible.builtin.stat:
+    path: "{{ uptime_kuma_linode_reaper_credential }}"
+    get_checksum: false
+  register: uptime_kuma_reaper_credential
+
+- name: Say that the reaper is off without its token
+  ansible.builtin.debug:
+    msg: >-
+      {{ uptime_kuma_linode_reaper_credential }} is missing, so the Linode
+      reaper timer is not enabled. See "Linode reaper" in the role README.
+  when: not uptime_kuma_reaper_credential.stat.exists
+
+- name: Enable and start the Linode reaper timer
+  ansible.builtin.systemd:
+    name: linode-gpu-reaper.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: uptime_kuma_reaper_credential.stat.exists

@@ -167,6 +167,9 @@ uptime_kuma_nfs_probe_every: 60
 uptime_kuma_nfs_probe_heartbeat: 150
 uptime_kuma_nfs_probe_max_retries: 1
 
+# Linode GPU reaper token, encrypted on the host by hand. See README.md.
+uptime_kuma_linode_reaper_credential: /etc/credstore.encrypted/linode_token
+
 # What tasks/verify.yml requires Kuma to hold after a deploy. Derived; do not
 # set.
 uptime_kuma_expected_monitor_names: >-

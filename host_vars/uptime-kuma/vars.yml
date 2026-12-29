@@ -8,6 +8,8 @@ node_exporter_systemd_units:
   - docker.service
   - kuma-nfs-probe.service
   - kuma-nfs-probe.timer
+  - linode-gpu-reaper.service
+  - linode-gpu-reaper.timer
 
 # Unattended upgrades: Docker CE comes from Docker's repo and is upgraded
 # deliberately, not under the running monitor.

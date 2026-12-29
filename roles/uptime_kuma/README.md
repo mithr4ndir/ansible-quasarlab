@@ -212,3 +212,24 @@ In the Kuma UI (https://192.168.1.129:3001), Settings, Notifications,
 **Test** on the Discord notification sends one message. For a real alert, `sudo systemctl stop kuma-nfs-probe.timer`
 on vm117: about five minutes later the NFS monitor alerts through the dead
 man's switch. Start the timer again to clear it.
+
+## Linode reaper
+
+`linode-gpu-reaper.timer` runs every 10 minutes and deletes Linode VMs tagged
+`gpu-job-ephemeral` whose `expires-<epoch>` tag has passed. It uses the same
+`linode_gpu_job.py` as the cmd center, from a different machine on purpose.
+
+The token (1Password, Infrastructure vault, `Linode GPU Job Token`, scope
+`linodes:read_write` only) is encrypted on vm117 with `systemd-creds`. Store or
+rotate it from a machine with `op`, so it never touches a disk in the clear:
+
+    op read "op://Infrastructure/Linode GPU Job Token/credential" | tr -d '\r\n' |
+      ssh 192.168.1.129 'sudo install -d -m 0700 /etc/credstore.encrypted &&
+        sudo systemd-creds encrypt --with-key=host --name=linode_token - /etc/credstore.encrypted/linode_token'
+
+Then run the playbook, which enables the timer once the file exists.
+
+SECURITY: vm117 has no TPM, so the key (`/var/lib/systemd/credential.secret`)
+is on the same disk. This keeps the token out of config files and accidental
+copies. It does not protect it from root on vm117 or a full disk backup, which
+is why the token is limited to Linodes.
