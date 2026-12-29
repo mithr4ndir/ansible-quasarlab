@@ -1,8 +1,7 @@
 ---
-# Which devices to read. The NAS has SATA SSDs and NVMe; on the PVE hosts
-# /dev/sd? are iSCSI LUNs from the NAS, so only the local NVMe (/dev/nvme?n1)
-# is read there. The script also skips anything that is not ATA or NVMe.
-monitoring_drive_wear_devices: "{{ '/dev/nvme?n1 /dev/sd?' if 'nas' in group_names else '/dev/nvme?n1' }}"
+# Which devices to read. On the PVE hosts most /dev/sd? are iSCSI LUNs from the
+# NAS; the script leaves those alone and reads the local SATA drives.
+monitoring_drive_wear_devices: /dev/nvme?n1 /dev/sd?
 # TrueNAS has a read-only /usr, so the script lives next to its node_exporter,
 # as zfs-smart-textfile.sh does.
 monitoring_drive_wear_bin_dir: "{{ (node_exporter_install_dir | default('/var/lib/node_exporter')) if 'nas' in group_names else '/usr/local/bin' }}"
