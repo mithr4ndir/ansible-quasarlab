@@ -1,0 +1,162 @@
+---
+- name: Validate configuration
+  ansible.builtin.assert:
+    that:
+      - soundgen_source_commit is match('^[0-9a-f]{40}$')
+      - soundgen_uv_sha256 is match('^[0-9a-f]{64}$')
+      - (soundgen_threads | int) > 0
+    fail_msg: Downloads must be pinned by a full commit sha or sha256.
+    quiet: true
+
+- name: Create the service accounts
+  ansible.builtin.user:
+    name: "{{ item }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+    password_lock: true
+    groups: []
+  loop:
+    - "{{ soundgen_user }}"
+    - "{{ soundgen_fetch_user }}"
+
+- name: Create the directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ soundgen_app_dir }}", mode: "0755" }
+    - { path: "{{ soundgen_app_dir }}/uv", mode: "0755" }
+    - { path: "{{ soundgen_app_dir }}/env", mode: "0755" }
+    - { path: "{{ soundgen_state_dir }}", group: "{{ soundgen_user }}", mode: "0750" }
+    - { path: "{{ soundgen_state_dir }}/jobs", group: "{{ soundgen_user }}", mode: "0750" }
+    # The fetch account writes the weights. The account that runs them only reads.
+    - { path: "{{ soundgen_model_dir }}", owner: "{{ soundgen_fetch_user }}", group: "{{ soundgen_user }}", mode: "0750" }
+
+- name: Download uv
+  ansible.builtin.get_url:
+    url: "https://github.com/astral-sh/uv/releases/download/{{ soundgen_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
+    dest: "{{ soundgen_app_dir }}/uv/uv-{{ soundgen_uv_version }}.tar.gz"
+    checksum: "sha256:{{ soundgen_uv_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Unpack uv
+  ansible.builtin.unarchive:
+    src: "{{ soundgen_app_dir }}/uv/uv-{{ soundgen_uv_version }}.tar.gz"
+    dest: "{{ soundgen_app_dir }}/uv"
+    remote_src: true
+    creates: "{{ soundgen_uv }}"
+    owner: root
+    group: root
+    # The archive holds one directory. Naming it after the version is what makes
+    # a version bump unpack again.
+    extra_opts:
+      - "--transform=s,^[^/]*,{{ soundgen_uv_version }},"
+
+- name: Install git
+  ansible.builtin.apt:
+    name: git
+    state: present
+
+# Data at this point, not code: nothing in the checkout is run or built here.
+- name: Check out the model's source at the pinned commit
+  ansible.builtin.git:
+    repo: "{{ soundgen_source_repo }}"
+    dest: "{{ soundgen_app_dir }}/src"
+    version: "{{ soundgen_source_commit }}"
+    force: true
+  register: soundgen_checkout
+
+- name: Assert the checkout is the pinned commit
+  ansible.builtin.assert:
+    that: soundgen_checkout.after == soundgen_source_commit
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Install the package lock
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ soundgen_app_dir }}/env/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - pyproject.toml
+    - uv.lock
+
+# --locked refuses a lock that does not match pyproject.toml, and uv checks the
+# hash of every file against it. --no-build refuses source packages, whose setup
+# scripts would otherwise run here as root.
+- name: Install the Python packages
+  ansible.builtin.command:
+    argv:
+      - "{{ soundgen_uv }}"
+      - sync
+      - --locked
+      - --no-build
+      - --no-cache
+      - --python
+      - /usr/bin/python3.12
+      - --project
+      - "{{ soundgen_app_dir }}/env"
+  register: soundgen_sync
+  changed_when: "'Installed' in soundgen_sync.stderr or 'Uninstalled' in soundgen_sync.stderr"
+
+- name: Install the programs
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: worker.py, dest: "{{ soundgen_app_dir }}/worker.py", mode: "0644" }
+    - { src: fetch_model.py, dest: "{{ soundgen_app_dir }}/fetch_model.py", mode: "0644" }
+    - { src: manifest.json, dest: "{{ soundgen_app_dir }}/manifest.json", mode: "0644" }
+    - { src: make_sound.py, dest: /usr/local/sbin/make-sound, mode: "0755" }
+
+- name: Install the download command
+  ansible.builtin.template:
+    src: soundgen-fetch.sh.j2
+    dest: /usr/local/sbin/soundgen-fetch
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the sandboxed unit
+  ansible.builtin.template:
+    src: soundgen@.service.j2
+    dest: /etc/systemd/system/soundgen@.service
+    owner: root
+    group: root
+    mode: "0644"
+
+# systemd ignores a setting it does not know, which would quietly drop a lock.
+- name: Check the unit
+  ansible.builtin.command:
+    argv: [systemd-analyze, verify, /etc/systemd/system/soundgen@.service]
+  register: soundgen_verify
+  changed_when: false
+  failed_when: soundgen_verify.rc != 0 or 'soundgen@' in soundgen_verify.stderr
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# The point of the role. Runs inside the very same unit as the model does and
+# fails the play if anything it tries gets out.
+- name: Prove the sandbox holds
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/make-sound, --self-test]
+  register: soundgen_selftest
+  changed_when: false
+
+- name: Report
+  ansible.builtin.debug:
+    msg: "{{ soundgen_selftest.stdout_lines }}"
