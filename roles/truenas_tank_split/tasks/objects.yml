@@ -129,30 +129,36 @@
   changed_when: true
 
 # Create-only above would leave a task made with an older default as it was.
-# allow_empty is the one setting reconciled on an existing task.
-- name: Work out which existing snapshot tasks need allow_empty changed
+# allow_empty and the retention are reconciled on an existing task. The
+# schedule is not: TrueNAS only expires snapshots that match the current
+# schedule, so changing it would strand the old ones.
+- name: Work out which existing snapshot tasks need changing
   ansible.builtin.set_fact:
     ts_snaptask_updates: >-
-      {%- set want = dict(truenas_tank_split_snapshot_tasks | map(attribute='dataset')
-                          | zip(truenas_tank_split_snapshot_tasks | map(attribute='allow_empty'))) -%}
       {%- set out = [] -%}
-      {%- for t in ts_snaptasks.stdout | from_json if t.dataset in want and t.allow_empty != want[t.dataset] -%}
-      {%- set _ = out.append({'id': t.id, 'dataset': t.dataset, 'allow_empty': want[t.dataset]}) -%}
+      {%- for t in ts_snaptasks.stdout | from_json -%}
+      {%- for w in truenas_tank_split_snapshot_tasks if w.dataset == t.dataset -%}
+      {%- set payload = {'allow_empty': w.allow_empty, 'lifetime_value': w.lifetime_value | int, 'lifetime_unit': w.lifetime_unit} -%}
+      {%- if t.allow_empty != payload.allow_empty or t.lifetime_value != payload.lifetime_value
+            or t.lifetime_unit != payload.lifetime_unit -%}
+      {%- set _ = out.append({'id': t.id, 'dataset': t.dataset, 'payload': payload}) -%}
+      {%- endif -%}
+      {%- endfor -%}
       {%- endfor -%}
       {{ out }}
 
-- name: Set allow_empty on the existing snapshot tasks that differ
+- name: Update the existing snapshot tasks that differ
   ansible.builtin.command:
     argv:
       - midclt
       - call
       - pool.snapshottask.update
       - "{{ item.id }}"
-      - "{{ {'allow_empty': item.allow_empty} | to_json }}"
+      - "{{ item.payload | to_json }}"
   become: true
   loop: "{{ ts_snaptask_updates }}"
   loop_control:
-    label: "{{ item.dataset }} (task {{ item.id }}) allow_empty={{ item.allow_empty }}"
+    label: "{{ item.dataset }} (task {{ item.id }}) {{ item.payload | to_json }}"
   when: not ansible_check_mode
   changed_when: true
 

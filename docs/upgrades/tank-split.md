@@ -293,7 +293,7 @@ So that no window leaves the VMs on `tank` without a SLOG, and there are always 
 #### Snapshot tasks and replication
 
 - Snapshot tasks mirror tank's:
-  - `flash/proxmox_plugin` hourly, recursive, kept 1 week, allow_empty false;
+  - `flash/proxmox_plugin` hourly, recursive, kept 1 week (2 days since 2026-12-29), allow_empty false;
   - `flash/k8s` daily at 00:00 (NAS local), kept 1 month.
 - The tank tasks (3 and 2) stay until the tank copies are destroyed, then go in a later PR.
 - **`flash-to-tank-replica`:** LOCAL transport, PUSH, recursive, `flash/proxmox_plugin` to `tank/replica/proxmox_plugin`.

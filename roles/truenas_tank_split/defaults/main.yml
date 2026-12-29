@@ -76,9 +76,12 @@ truenas_tank_split_nfs_shares:
 # replace (pool.snapshottask.query, 2026-12-16: task 3 tank/proxmox_plugin
 # hourly 1 WEEK, task 2 tank/k8s daily 1 MONTH).
 truenas_tank_split_snapshot_tasks:
+  # 2 days, not a week: hourly on every VM disk, kept a week here and again on
+  # the replica, passed the 10,000 snapshots TrueNAS warns about (13,348 on
+  # 2026-12-29). Older restores come from the daily PBS backups.
   - dataset: flash/proxmox_plugin
-    lifetime_value: 1
-    lifetime_unit: WEEK
+    lifetime_value: 2
+    lifetime_unit: DAY
     # true, unlike tank's task 3: the PVE template disks never change after
     # @__base__, and an unchanged zvol gets no auto-* snapshot otherwise, so
     # the replication to tank would never carry them (window STEP 6, 2026-12-17).
@@ -99,11 +102,10 @@ truenas_tank_split_replication:
   source: flash/proxmox_plugin
   target: tank/replica/proxmox_plugin
   schedule: {minute: "30", hour: "3", dom: "*", month: "*", dow: "*", begin: "00:00", end: "23:59"}
-  # Same as the source task (1 WEEK). 2 WEEK held a second week of hourly
-  # snapshots on tank only, an estimated 25-50 GiB (space review 2026-12-17);
+  # One day more than the source task, so a missed night still overlaps.
   # PBS covers older VM restores.
-  lifetime_value: 1
-  lifetime_unit: WEEK
+  lifetime_value: 3
+  lifetime_unit: DAY
 
 # remove_log refuses while these datasets still take sync writes, measured as
 # ZIL commits over a sample (kernel objset kstats), not by whether the
