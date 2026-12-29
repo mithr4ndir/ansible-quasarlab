@@ -82,12 +82,27 @@ def _is_noise(path: str) -> bool:
 class Repo:
     """The playbooks of one checkout and everything each of them uses."""
 
-    def __init__(self, root: Path, groups: dict[str, set[str]]):
+    def __init__(self, root: Path, groups: dict[str, set[str]], manual_parts: dict[str, dict[str, Any]] | None = None):
+        """manual_parts takes roles out of a playbook and lists them as one of their own.
+
+        {"x.yml": {"name": "x-cluster", "roles": ["k8s/cni"]}} makes a change to
+        that role affect "x-cluster" and no longer "x.yml".
+        """
         self.root = root
         self.groups = groups
         self.all_hosts = set().union(*groups.values()) if groups else set()
         self._role_cache: dict[str, tuple[set[str], set[str], bool, str]] = {}
-        self.playbooks = {p.name: self._load(p.name) for p in sorted((root / "playbooks").glob("*.yml"))}
+        self._left_out: set[str] = set()
+        self.playbooks: dict[str, Playbook] = {}
+        for path in sorted((root / "playbooks").glob("*.yml")):
+            part = (manual_parts or {}).get(path.name)
+            self._left_out = set(part["roles"]) if part else set()
+            playbook = self.playbooks[path.name] = self._load(path.name)
+            if part:
+                self._left_out = set()
+                separate = self.playbooks[part["name"]] = Playbook(part["name"], hosts=list(playbook.hosts))
+                for role in part["roles"]:
+                    self._add_role(role, separate)
 
     # --- what a playbook uses --------------------------------------------------
     def _read(self, rel: str) -> str:
@@ -131,7 +146,7 @@ class Repo:
         if "{{" in name:
             playbook.any_role = True
             return
-        if not name or name in playbook.roles:
+        if not name or name in playbook.roles or name in self._left_out:
             return
         playbook.roles.add(name)
         roles, files, any_role, text = self._role(name)

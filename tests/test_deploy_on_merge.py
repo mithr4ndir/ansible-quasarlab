@@ -33,6 +33,7 @@ spec.loader.exec_module(deploy_ready)
 
 DEFAULTS = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
 AUTOMATIC = DEFAULTS["deploy_on_merge_automatic"]
+PARTS = DEFAULTS["deploy_on_merge_manual_parts"]
 NEVER = {
     "k8s_init.yml", "k8s_final.yml", "k8s_rejoin_controlplane.yml", "k8s_rolling_reboot.yml",
     "maintenance-window.yml", "patch-now.yml", "tank-split.yml", "truenas-plugin-swap.yml",
@@ -44,7 +45,7 @@ NEVER = {
 @pytest.fixture(scope="module")
 def repo() -> impact.Repo:
     text = (REPO / "tests/fixtures/ci-inventory.ini").read_text()
-    return impact.Repo(REPO, impact.parse_inventory([text]))
+    return impact.Repo(REPO, impact.parse_inventory([text]), PARTS)
 
 
 def affected(repo: impact.Repo, *paths: str, keys: set[str] | None = frozenset()) -> dict[str, bool]:
@@ -140,6 +141,24 @@ def test_nothing_automatic_can_reboot(repo):
         assert not words.search(repo.playbooks[name].text), name
 
 
+@pytest.mark.parametrize("role", ["k8s/cni", "k8s/argocd"])
+def test_the_cluster_network_and_argocd_wait_for_a_person(repo, role):
+    assert affected(repo, f"roles/{role}/tasks/main.yml") == {"cmd_center-cluster": True}
+
+
+def test_the_arguments_skip_exactly_the_manual_roles():
+    part = PARTS["cmd_center.yml"]
+    skipped = set(part["args"][part["args"].index("--skip-tags") + 1].split(","))
+    roles = yaml.safe_load((REPO / "playbooks/cmd_center.yml").read_text())[0]["roles"]
+    tagged = {r["role"] for r in roles if isinstance(r, dict) and skipped & set(r.get("tags", []))}
+    assert tagged == set(part["roles"]) and len(skipped) == len(tagged)
+
+
+def test_no_automatic_playbook_replaces_cluster_objects(repo):
+    for name in AUTOMATIC:
+        assert not {"k8s/cni", "k8s/argocd"} & repo.playbooks[name].roles, name
+
+
 def test_cmd_center_runs_last():
     assert list(AUTOMATIC)[-1] == "cmd_center.yml"
 
@@ -157,7 +176,7 @@ def test_the_role_starts_in_report_mode():
 
 # --- the service, against a real repository ---------------------------------------------
 FAKE_WRAPPER = """#!/usr/bin/env bash
-echo "$ANSIBLE_RUN_PLAYBOOKS $(git -C "$ANSIBLE_AUTOMATION_REPO_DIR" fetch -q origin; \
+echo "$* $ANSIBLE_RUN_PLAYBOOKS $(git -C "$ANSIBLE_AUTOMATION_REPO_DIR" fetch -q origin; \
 git -C "$ANSIBLE_AUTOMATION_REPO_DIR" rev-parse origin/main)" >> "$CALLS"
 outcome="$(cat "$OUTCOME" 2>/dev/null || echo ok)"
 [[ "$outcome" == fail ]] && exit 2
@@ -194,6 +213,8 @@ class Lab:
         for name in ("a", "b", "hand"):
             self.write(f"playbooks/{name}.yml", f"- hosts: all\n  roles: [{name}]\n")
             self.write(f"roles/{name}/tasks/main.yml", "- ping:\n")
+        self.write("playbooks/b.yml", "- hosts: all\n  roles: [b, special]\n")
+        self.write("roles/special/tasks/main.yml", "- ping:\n")
         self.write("scripts/wrap.sh", FAKE_WRAPPER)
         (self.up / "scripts/wrap.sh").chmod(0o755)
         self.first = self.commit()
@@ -201,6 +222,7 @@ class Lab:
         self.config.write_text(json.dumps({
             "mode": mode, "repository": "x/y", "remote": str(self.up), "environment": "lab",
             "root": str(tmp / "root"), "automatic": {"a.yml": "wrap.sh", "b.yml": "wrap.sh"},
+            "manual_parts": {"b.yml": {"name": "b-part", "roles": ["special"], "args": ["--skip-tags", "s"]}},
             "inventories": [], "vault_pass": str(tmp / "none"), "maintenance_lock": str(tmp / "window.lock"),
             "token_file": str(tmp / "none"), "prom_file": str(tmp / "out.prom"),
         }))
@@ -247,7 +269,15 @@ class Lab:
 
     @property
     def calls(self) -> list[list[str]]:
-        return [line.split() for line in self.calls_file.read_text().splitlines()] if self.calls_file.exists() else []
+        """[playbook, commit] of every run."""
+        return [line.split()[-2:] for line in self._lines()]
+
+    @property
+    def arguments(self) -> list[str]:
+        return [" ".join(line.split()[:-2]) for line in self._lines()]
+
+    def _lines(self) -> list[str]:
+        return self.calls_file.read_text().splitlines() if self.calls_file.exists() else []
 
     @property
     def metrics(self) -> str:
@@ -363,6 +393,20 @@ def test_a_manual_playbook_waits_until_it_is_acknowledged(lab):
     (lab.deployer.cfg.requests / "ack-hand.yml").touch()
     lab.settle()
     assert "hand.yml" not in lab.metrics
+
+
+def test_a_manual_part_is_skipped_and_waits(lab):
+    lab.ready(lab.change("special"))
+    lab.settle()
+    assert lab.calls == []
+    assert 'manual_since_timestamp_seconds{playbook="b-part"}' in lab.metrics
+    sha = lab.change("b")
+    lab.ready(sha)
+    lab.settle()
+    assert lab.calls == [["b.yml", sha]] and lab.arguments == ["--skip-tags s"]
+    (lab.deployer.cfg.requests / "ack-b-part").touch()
+    lab.settle()
+    assert "b-part" not in lab.metrics
 
 
 def test_nothing_runs_during_a_maintenance_window(lab):

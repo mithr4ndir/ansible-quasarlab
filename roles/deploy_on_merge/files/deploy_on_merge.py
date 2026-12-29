@@ -37,6 +37,7 @@ import impact
 
 SHA = re.compile(r"[0-9a-f]{40}")
 PLAYBOOK = re.compile(r"[a-z0-9][a-z0-9_-]*\.yml")
+PART = re.compile(r"[a-z0-9][a-z0-9_-]*")
 MAX_ATTEMPTS = 2
 RETRY_DELAY = 120
 SKIPPED_DELAY = 600
@@ -64,6 +65,9 @@ class Config:
         self.state_file = self.root / "state.json"
         self.remote: str = data["remote"]
         self.automatic: dict[str, str] = data["automatic"]  # playbook -> wrapper, in run order
+        # Parts of an automatic playbook that only a person runs, and the
+        # arguments that keep its wrapper from running them.
+        self.manual_parts: dict[str, dict[str, Any]] = data["manual_parts"]
         self.inventories = [Path(p) for p in data["inventories"]]
         self.vault_pass = Path(data["vault_pass"])
         self.maintenance_lock = Path(data["maintenance_lock"])
@@ -72,6 +76,9 @@ class Config:
         for name in self.automatic:
             if not PLAYBOOK.fullmatch(name):
                 raise ValueError(f"not a playbook name: {name}")
+        for part in self.manual_parts.values():
+            if not PART.fullmatch(part["name"]) or not part["roles"] or not part["args"]:
+                raise ValueError("a manual part needs a name, roles and args")
 
 
 class GitHub:
@@ -224,7 +231,7 @@ class Deployer:
         static = self.cfg.source / "inventory.static.ini"
         if static.is_file():
             texts.append(static.read_text())
-        repo = impact.Repo(self.cfg.source, impact.parse_inventory(texts))
+        repo = impact.Repo(self.cfg.source, impact.parse_inventory(texts), self.cfg.manual_parts)
         first = self.git("rev-parse", f"{sha}^1").stdout.strip()
         by_base: dict[str, dict[str, impact.Match]] = {}
         pending: dict[str, Any] = {}
@@ -326,7 +333,8 @@ class Deployer:
         }
         try:
             done = subprocess.run(
-                [str(self.cfg.source / "scripts" / wrapper)], env=env, cwd=self.cfg.source,
+                [str(self.cfg.source / "scripts" / wrapper), *self.cfg.manual_parts.get(name, {}).get("args", [])],
+                env=env, cwd=self.cfg.source,
                 capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as err:
@@ -460,8 +468,8 @@ def main() -> int:
     if args.command == "status":
         print(cfg.state_file.read_text() if cfg.state_file.exists() else "no deployment seen yet")
         return 0
-    if args.command == "ack" and not PLAYBOOK.fullmatch(args.playbook):
-        parser.error("give a playbook file name, for example llm.yml")
+    if args.command == "ack" and not (PLAYBOOK.fullmatch(args.playbook) or PART.fullmatch(args.playbook)):
+        parser.error("give the name the alert shows, for example llm.yml")
     (cfg.requests / ("resume" if args.command == "resume" else f"ack-{args.playbook}")).touch()
     print("noted, takes effect within two minutes")
     return 0
