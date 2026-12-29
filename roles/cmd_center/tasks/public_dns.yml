@@ -1,0 +1,48 @@
+---
+# The home internet address can change. This points the public names at the new
+# one, so the VPN and the sites behind the proxy keep working from outside.
+- name: Create the public DNS updater directory
+  ansible.builtin.file:
+    path: /usr/local/lib/public-dns
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags:
+    - public_dns
+
+- name: Install the public DNS updater
+  ansible.builtin.copy:
+    src: "public_dns/{{ item }}"
+    dest: "/usr/local/lib/public-dns/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - public-dns-update.py
+    - public-dns-update.sh
+  tags:
+    - public_dns
+
+# 0644 on purpose: it holds the names and where the key is, not the key.
+- name: Deploy the public DNS updater units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - public-dns-update.service
+    - public-dns-update.timer
+  tags:
+    - public_dns
+
+- name: Enable the public DNS updater timer
+  ansible.builtin.systemd:
+    name: public-dns-update.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  tags:
+    - public_dns

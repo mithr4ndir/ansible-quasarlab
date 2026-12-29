@@ -78,6 +78,10 @@
   ansible.builtin.import_tasks: linode_gpu.yml
   when: cmd_center_linode_gpu_enabled | bool
 
+- name: Public DNS names follow the internet address
+  ansible.builtin.import_tasks: public_dns.yml
+  when: cmd_center_public_dns_names | length > 0
+
 - name: Memory write-back timer
   ansible.builtin.import_tasks: memory_sync.yml
 
