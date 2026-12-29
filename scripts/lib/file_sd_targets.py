@@ -22,7 +22,7 @@ from typing import Any
 
 
 # pve_monitored: Proxmox nodes with the agents but none of the `linux` roles.
-SCRAPED_GROUPS = ("linux", "pve_monitored")
+SCRAPED_GROUPS = ("linux", "pve_monitored", "spare_access")
 
 
 def group_hosts(data: dict[str, Any], group: str) -> set[str]:

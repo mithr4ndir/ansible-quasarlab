@@ -1,0 +1,141 @@
+---
+- name: Refuse to run without the list of allowed targets
+  ansible.builtin.assert:
+    that:
+      - spare_access_targets | length > 0
+      - spare_access_admin_ips | length > 0
+      - spare_access_dns_ip | length > 0
+    quiet: true
+
+# SECURITY: no IPv6 on the LAN side. The firewall limits are written for IPv4,
+# and a second path into the lab would go around them.
+- name: Allow forwarding and turn IPv6 off on the LAN side
+  ansible.builtin.copy:
+    content: |
+      net.ipv4.ip_forward = 1
+      net.ipv6.conf.eth0.disable_ipv6 = 1
+    dest: /etc/sysctl.d/99-spare-access.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Apply sysctl settings
+
+- name: Apply that before anything is downloaded
+  ansible.builtin.meta: flush_handlers
+
+- name: Install the firewall and automatic updates
+  ansible.builtin.apt:
+    name: [nftables, unattended-upgrades]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Before Tailscale is installed, so there is no moment without it.
+- name: Install the firewall rules
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: '0600'
+    validate: nft -c -f %s
+  notify: Load the firewall rules
+
+- name: Start the firewall at boot
+  ansible.builtin.systemd:
+    name: nftables.service
+    enabled: true
+    state: started
+
+- name: Load the rules now
+  ansible.builtin.meta: flush_handlers
+
+- name: Install the Tailscale package key
+  ansible.builtin.get_url:
+    url: https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    checksum: sha256:3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Add the Tailscale package source
+  ansible.builtin.copy:
+    content: "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian trixie main\n"
+    dest: /etc/apt/sources.list.d/tailscale.list
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install Tailscale
+  ansible.builtin.apt:
+    name: tailscale
+    state: present
+    update_cache: true
+
+- name: Include Tailscale in the automatic updates
+  ansible.builtin.copy:
+    content: |
+      Unattended-Upgrade::Origins-Pattern:: "site=pkgs.tailscale.com";
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    dest: /etc/apt/apt.conf.d/52spare-access
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Start Tailscale
+  ansible.builtin.systemd:
+    name: tailscaled.service
+    enabled: true
+    state: started
+
+- name: Install the health check
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: [spare-access-health.service, spare-access-health.timer]
+  notify: Reload systemd for the health check
+
+- name: Install the health check script
+  ansible.builtin.copy:
+    src: spare-access-health.py
+    dest: /usr/local/bin/spare-access-health.py
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the metrics directory
+  ansible.builtin.file:
+    path: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}"
+    state: directory
+    owner: "{{ node_exporter_textfile_dir_owner | default('root') }}"
+    group: root
+    mode: "{{ node_exporter_textfile_dir_mode | default('1755') }}"
+
+- name: Reload before starting the timer
+  ansible.builtin.meta: flush_handlers
+
+- name: Start the health check timer
+  ansible.builtin.systemd:
+    name: spare-access-health.timer
+    enabled: true
+    state: started
+
+- name: Read the sign-in state
+  ansible.builtin.command: tailscale status --json --peers=false
+  register: spare_access_status
+  changed_when: false
+  failed_when: false
+
+- name: Say how to sign in
+  ansible.builtin.debug:
+    msg: >-
+      Not signed in yet. On the container run: tailscale up
+      --advertise-tags={{ spare_access_tag }} --accept-dns=false
+      --advertise-routes={{ spare_access_targets | map(attribute='ip') | unique | map('regex_replace', '$', '/32') | join(',') }}
+      and open the link it prints.
+  when: (spare_access_status.stdout | default('{}', true) | from_json).BackendState | default('') != 'Running'
