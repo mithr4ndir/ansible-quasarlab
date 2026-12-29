@@ -69,3 +69,6 @@ cmd_center_pfsense_syslog_heal_enabled: false
 # The scheduled playbook runs, up to an hour long.
 unattended_upgrades_needrestart_leave_running:
   - '^ansible-'
+
+# Encrypted, because this repository is public (roles/cmd_center/tasks/public_dns.yml).
+cmd_center_public_dns_names: "{{ vault_public_dns_names }}"
