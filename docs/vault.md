@@ -10,6 +10,7 @@ Encrypted variables for ansible-quasarlab. Decryption uses `scripts/vault-pass.s
 | `vault_elasticsearch_password` | `group_vars/vault.yml` | (legacy, may be unused since the Wazuh password moved to op-secret-cache) | Old Elasticsearch password from the pre-Wazuh stack. Verify usage before removing. |
 | `vault_pve_api_token_value` | `group_vars/proxmox/vault.yml` | (none, stale dead code) | Old token value, **does not match production**, kept until a follow-up cleanup PR removes it. |
 | `vault_scanner_openvas_skip` | `host_vars/scanner1/vault.yml` | `scanner_openvas_skip` in `host_vars/scanner1/vars.yml` | Devices the OpenVAS scan leaves alone. Not a password, but nothing for a public repository. |
+| `vault_public_dns_names` | `host_vars/command-center1/vault.yml` | `cmd_center_public_dns_names` in `host_vars/command-center1/vars.yml` | Public DNS names that follow the home internet address. |
 
 The non-secret token identity (`user: ansible@pve`, `token_id: inventory`) lives in `inventory.proxmox.yml`. Only the secret value is encrypted.
 

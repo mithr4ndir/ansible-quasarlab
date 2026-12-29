@@ -1,0 +1,18 @@
+[Unit]
+Description=Point the public DNS names at the current internet address
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ ansible_user }}
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PUBLIC_DNS_OP_LIB_DIR={{ ansible_automation_repo_path }}/scripts/lib
+Environment="PUBLIC_DNS_TOKEN_REF={{ cmd_center_public_dns_op_reference }}"
+Environment=PUBLIC_DNS_ZONE={{ cmd_center_public_dns_zone }}
+Environment="PUBLIC_DNS_NAMES={{ cmd_center_public_dns_names | join(' ') }}"
+Environment=PUBLIC_DNS_PROM_FILE={{ cmd_center_public_dns_prom_file }}
+ExecStart=/usr/local/lib/public-dns/public-dns-update.sh
+TimeoutStartSec=180
+NoNewPrivileges=true

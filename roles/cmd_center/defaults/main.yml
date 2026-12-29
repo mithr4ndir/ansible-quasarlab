@@ -230,3 +230,10 @@ cmd_center_pfsense_syslog_heal_interval: 5min
 # LogSourceSilent stays active until Loki sees a new line and the ruler
 # resolves it, so without a cooldown every run would restart syslogd again.
 cmd_center_pfsense_syslog_heal_cooldown_secs: 1800
+
+# Public DNS names that must point at the home internet address (tasks/public_dns.yml).
+# Off without names. They are set in host_vars, encrypted.
+cmd_center_public_dns_names: []
+cmd_center_public_dns_zone: herro.me
+cmd_center_public_dns_op_reference: "op://Infrastructure/Cloudflare API Token/password"
+cmd_center_public_dns_prom_file: "{{ node_exporter_textfile_dir | default('/var/lib/node_exporter/textfiles') }}/public_dns.prom"
