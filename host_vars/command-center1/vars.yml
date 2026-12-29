@@ -34,6 +34,11 @@ cmd_center_herdr_enabled: true
 # Weekly cleanup of unused Docker images (roles/cmd_center/tasks/docker_prune.yml).
 cmd_center_docker_prune_enabled: true
 
+# Linode GPU jobs and leftover VM watcher (roles/cmd_center/tasks/linode_gpu.yml).
+# The token itself is never stored here or cached on disk.
+cmd_center_linode_gpu_enabled: true
+cmd_center_linode_gpu_op_reference: "op://Infrastructure/sqdszrcqphsf64rx3uymxd3yxi/credential"
+
 # Lab changelog to Discord (roles/cmd_center/tasks/changelog.yml).
 # Enabled on this host only.
 cmd_center_changelog_enabled: true

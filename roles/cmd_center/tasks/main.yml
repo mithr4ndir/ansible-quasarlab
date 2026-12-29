@@ -74,6 +74,10 @@
   ansible.builtin.import_tasks: docker_prune.yml
   when: cmd_center_docker_prune_enabled | bool
 
+- name: Linode GPU job scripts and leftover VM watcher
+  ansible.builtin.import_tasks: linode_gpu.yml
+  when: cmd_center_linode_gpu_enabled | bool
+
 - name: Memory write-back timer
   ansible.builtin.import_tasks: memory_sync.yml
 

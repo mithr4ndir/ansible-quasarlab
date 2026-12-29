@@ -1,0 +1,64 @@
+---
+# Throwaway Linode VMs for GPU jobs, plus a read-only watcher that exports
+# linode_gpu.prom so a VM left running alerts (k8s-argocd linode-gpu-alerts).
+#
+# Only the files listed here are managed. Jobs, logs and results that the
+# operator keeps in the same directory are never touched.
+
+- name: Ensure the Linode GPU directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  loop:
+    - "{{ cmd_center_linode_gpu_dir }}"
+    - "{{ cmd_center_linode_gpu_dir }}/jobs"
+    - "{{ cmd_center_linode_gpu_dir }}/jobs/gpu-smoke"
+    - "/home/{{ ansible_user }}/.config/systemd/user"
+  tags:
+    - linode_gpu
+
+- name: Install the Linode GPU scripts
+  ansible.builtin.copy:
+    src: "linode_gpu/{{ item.src }}"
+    dest: "{{ cmd_center_linode_gpu_dir }}/{{ item.dest | default(item.src) }}"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  loop:
+    - src: linode_gpu_job.py
+    - src: linode_gpu_watch.py
+    - src: linode-gpu-watch.sh
+    - src: gpu-smoke-run.sh
+      dest: jobs/gpu-smoke/run.sh
+  loop_control:
+    label: "{{ item.src }}"
+  register: cmd_center_linode_gpu_scripts
+  tags:
+    - linode_gpu
+
+- name: Deploy the Linode GPU watch user unit
+  ansible.builtin.template:
+    src: linode-gpu-watch.service.j2
+    dest: "/home/{{ ansible_user }}/.config/systemd/user/linode-gpu-watch.service"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  register: cmd_center_linode_gpu_unit
+  tags:
+    - linode_gpu
+
+# Runs WITHOUT become, as the SSH connection user (see herdr.yml). A restart
+# costs one 1Password read, so it only happens when something changed.
+- name: Enable and start the Linode GPU watch service
+  ansible.builtin.systemd:
+    name: linode-gpu-watch.service
+    scope: user
+    enabled: true
+    state: "{{ 'restarted' if cmd_center_linode_gpu_unit is changed or cmd_center_linode_gpu_scripts is changed else 'started' }}"
+    daemon_reload: true
+  become: false
+  tags:
+    - linode_gpu
