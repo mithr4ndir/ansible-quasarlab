@@ -66,6 +66,7 @@ def run(tmp_path: Path, host: str, devices: list[str], overrides=None) -> tuple[
         TEXTFILE_DIR=str(out_dir),
         DW_SMARTCTL=str(stub_smartctl(tmp_path, host, overrides)),
         DW_DEVICES=f"{dev_dir}/nvme?n1 {dev_dir}/sd?",
+        DW_SYS_BLOCK=str(tmp_path / "sys"),
     )
     subprocess.run([sys.executable, str(SCRIPT)], env=env, check=True, timeout=60)
     text = (out_dir / "drive_wear.prom").read_text()
@@ -179,50 +180,75 @@ def test_exposition_is_valid_for_the_textfile_collector(tmp_path):
     assert "drive_wear_last_run_timestamp_seconds" in names
 
 
-def test_pve_reads_local_sata_by_id_and_never_the_iscsi_luns():
+SAMSUNG = {
+    "smartctl": {"exit_status": 0}, "device": {"name": "/dev/sda", "protocol": "ATA"},
+    "model_name": "Samsung SSD 860 QVO 1TB", "serial_number": "TESTSERIAL",
+    "smart_status": {"passed": True}, "temperature": {"current": 38}, "power_on_time": {"hours": 37574},
+    "ata_smart_attributes": {"table": [
+        {"id": 5, "value": 100, "raw": {"value": 0}}, {"id": 177, "value": 95, "raw": {"value": 36}},
+        {"id": 199, "value": 99, "raw": {"value": 682}}, {"id": 241, "value": 99, "raw": {"value": 43327943236}}]},
+}
+
+
+def test_sata_drive_in_a_pve_host_reports_health_but_no_guessed_wear(tmp_path):
+    _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (0, json.dumps(SAMSUNG))})
+    got = {n: v for (n, d), (_l, v) in s.items() if d == "sda"}
+    assert got == {"drive_wear_scrape_ok": 1, "drive_health_passed": 1, "drive_temperature_celsius": 38,
+                   "drive_temperature_limit_celsius": 70,
+                   "drive_power_on_hours": 37574, "drive_reallocated_sectors": 0, "drive_crc_errors_total": 682}
+
+
+def test_failing_drive_is_reported_as_failing(tmp_path):
+    # smartctl sets exit bit 3 when the verdict is "failing"; the output is still complete.
+    bad = {**SAMSUNG, "smart_status": {"passed": False}}
+    _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (8, json.dumps(bad))})
+    assert s[("drive_health_passed", "sda")][1] == 0
+
+
+def test_missing_values_are_left_out_not_zero(tmp_path):
+    bare = {k: v for k, v in SAMSUNG.items() if k not in ("smart_status", "temperature", "power_on_time", "ata_smart_attributes")}
+    _, s = run(tmp_path, "pve", ["sda"], overrides={"sda": (0, json.dumps(bare))})
+    assert {n for (n, d) in s if d == "sda"} == {"drive_wear_scrape_ok", "drive_temperature_limit_celsius"}
+
+
+def test_real_drives_report_what_their_capture_holds(tmp_path):
+    _, s = run(tmp_path, "truenas", NAS)
+    seen = 0
+    for d in NAS:
+        data = json.loads((FIXTURES / f"truenas-{d}.json").read_text())
+        for metric, want in (("drive_health_passed", (data.get("smart_status") or {}).get("passed")),
+                             ("drive_temperature_celsius", (data.get("temperature") or {}).get("current"))):
+            # Not every capture kept both fields.
+            assert s.get((metric, d), (None, None))[1] == (None if want is None else int(want))
+            seen += want is not None
+    assert seen
+    assert ("drive_crc_errors_total", "nvme0n1") not in s
+
+
+def test_iscsi_luns_are_never_opened(tmp_path):
+    """They would count as unreadable here, since the stub has no answer for sdb."""
+    lun = tmp_path / "devices/platform/host9/session3/target9:0:0/9:0:0:1/block/sdb"
+    disk = tmp_path / "devices/pci0000:00/ata1/host0/target0:0:0/0:0:0:0/block/sda"
+    (tmp_path / "sys").mkdir()
+    for p in (lun, disk):
+        p.mkdir(parents=True)
+        (tmp_path / "sys" / p.name).symlink_to(p)
+    _, s = run(tmp_path, "pve", ["sda", "sdb"], overrides={"sda": (0, json.dumps(SAMSUNG))})
+    assert ("drive_wear_scrape_ok", "sda") in s
+    assert not any(d == "sdb" for (_n, d) in s)
+
+
+def test_default_devices_include_local_sata_everywhere():
     defaults = (REPO / "roles" / "monitoring" / "drive_wear" / "defaults" / "main.yml").read_text()
-    assert "else '/dev/nvme?n1 /dev/disk/by-id/ata-*' }}" in defaults
-
-
-def ata(model: str, temp: int) -> tuple[int, str]:
-    return 0, json.dumps({"device": {"protocol": "ATA"}, "model_name": model, "serial_number": "s",
-                          "temperature": {"current": temp}})
+    assert "monitoring_drive_wear_devices: /dev/nvme?n1 /dev/sd?\n" in defaults
 
 
 @pytest.mark.parametrize(("model", "limit"), [
     ("WDC WD120EFGX-68CPHN0", 65), ("WD Blue SA510 2.5 4TB", 70), ("WD_BLACK SN850X 4000GB", 85),
     ("WDC WDS100T2B0C-00PXH0", 70), ("Samsung SSD 870 QVO 1TB", 70), ("Samsung SSD 860 QVO 1TB", 70),
-    ("Samsung SSD 850 EVO 500GB", 70), ("YSR128GHLCV-E3C-1", 70), ("NE-512 2280", 90)])
-def test_temperature_and_model_limit(tmp_path, model, limit):
-    _, s = run(tmp_path, "truenas", ["sdc"], overrides={"sdc": ata(model, 51)})
-    assert s[("drive_temperature_celsius", "sdc")][1] == 51
-    assert s[("drive_temperature_limit_celsius", "sdc")][1] == limit
-
-
-def test_unknown_model_has_a_temperature_but_no_guessed_limit(tmp_path):
-    _, s = run(tmp_path, "truenas", ["sdc"], overrides={"sdc": ata("New Drive", 51)})
-    assert s[("drive_temperature_celsius", "sdc")][1] == 51
-    assert ("drive_temperature_limit_celsius", "sdc") not in s
-
-
-def test_inland_fixed_sensor_is_not_exported(tmp_path):
-    _, s = run(tmp_path, "truenas", ["sdc"], overrides={"sdc": ata("Inland SATA SSD", 40)})
-    assert ("drive_temperature_celsius", "sdc") not in s
-    assert s[("drive_wear_scrape_ok", "sdc")][1] == 1
-
-
-def test_by_id_links_resolve_to_the_disk_and_skip_partitions(tmp_path):
-    (tmp_path / "sda").touch()
-    (tmp_path / "sda1").touch()
-    ids = tmp_path / "by-id"
-    ids.mkdir()
-    (ids / "ata-Samsung_S1").symlink_to(tmp_path / "sda")
-    (ids / "ata-Samsung_S1-part1").symlink_to(tmp_path / "sda1")
-    out = tmp_path / "textfiles"
-    out.mkdir()
-    stub = stub_smartctl(tmp_path, "pve", {"sda": ata("Samsung SSD 870 QVO 1TB", 36)})
-    subprocess.run([sys.executable, str(SCRIPT)], check=True, timeout=60, env={
-        **os.environ, "TEXTFILE_DIR": str(out), "DW_SMARTCTL": str(stub), "DW_DEVICES": f"{ids}/ata-*"})
-    text = (out / "drive_wear.prom").read_text()
-    assert 'drive_temperature_celsius{device="sda",model="Samsung SSD 870 QVO 1TB",serial="s"} 36' in text
-    assert "sda1" not in text
+    ("Samsung SSD 850 EVO 500GB", 70), ("YSR128GHLCV-E3C-1", 70), ("NE-512 2280", 90),
+    ("Inland SATA SSD", None), ("New Drive", None)])
+def test_temperature_limit_per_model_and_never_a_guess(tmp_path, model, limit):
+    _, s = run(tmp_path, "truenas", ["sda"], overrides={"sda": (0, json.dumps({**SAMSUNG, "model_name": model}))})
+    assert s[("drive_temperature_celsius", "sda")][1] == 38
+    assert s.get(("drive_temperature_limit_celsius", "sda"), (None, None))[1] == limit

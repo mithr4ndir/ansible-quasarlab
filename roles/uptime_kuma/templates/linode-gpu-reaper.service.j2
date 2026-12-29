@@ -10,7 +10,10 @@ Type=oneshot
 # Decrypted by systemd into memory for this run only.
 LoadCredentialEncrypted=linode_token:{{ uptime_kuma_linode_reaper_credential }}
 # Only VMs tagged gpu-job-ephemeral whose expires tag has passed. Exit 99 means
-# a VM could not be confirmed deleted, which leaves the unit failed.
+# a VM could not be confirmed deleted, which leaves the unit failed. Exit 75
+# means Linode's API is down: the next run tries again, and the watcher on the
+# cmd center reports the outage (alert LinodeApiDown), so it is no failure here.
+SuccessExitStatus=75
 ExecStart=/bin/sh -c 'LINODE_TOKEN="$$(cat "$$CREDENTIALS_DIRECTORY/linode_token")" exec /usr/bin/python3 -I /usr/local/lib/linode-gpu-reaper/linode_gpu_job.py reap'
 # Under the 10 minute timer, so a stuck run cannot block the next one.
 TimeoutStartSec=540

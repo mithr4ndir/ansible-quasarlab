@@ -28,9 +28,13 @@ meaning is known, from smartmontools' drivedb (smartctl -P showall, 7.5):
                   alerted on.
 An unknown model gets no vendor attributes rather than a guess.
 
-Only ATA and NVMe devices are read. On a PVE host /dev/sd? are iSCSI LUNs from
-the NAS (protocol SCSI); the role points DW_DEVICES at NVMe there anyway, and
-anything else is skipped rather than reported as unreadable.
+Every ATA and NVMe drive also gets the drive_* metrics (health verdict,
+temperature, hours, reallocated sectors, cable errors), which mean the same on
+all of them. The NAS has most of these as smart_* too, from zfs-smart-textfile.sh.
+
+Only local ATA and NVMe devices are read. On a PVE host most /dev/sd? are iSCSI
+LUNs from the NAS: those are recognised in sysfs and not opened at all. Any other
+protocol is skipped rather than reported as unreadable.
 
 Metric names deliberately differ from zfs-smart-textfile.sh's, which writes the
 same directory: node_exporter rejects a metric family whose HELP differs
@@ -42,7 +46,6 @@ from __future__ import annotations
 import glob
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +54,7 @@ from pathlib import Path
 
 SMARTCTL = os.environ.get("DW_SMARTCTL", "smartctl")
 DEVICES = os.environ.get("DW_DEVICES", "/dev/nvme?n1 /dev/sd?").split()
+SYS_BLOCK = Path(os.environ.get("DW_SYS_BLOCK", "/sys/block"))
 OUT_DIR = Path(os.environ.get("TEXTFILE_DIR", "/var/lib/node_exporter/textfiles"))
 OUT = OUT_DIR / "drive_wear.prom"
 
@@ -69,8 +73,12 @@ METRICS = {
     "smart_ata_nand_written_bytes": ("counter", "SATA NAND writes from attribute 233 (NAND_GB_Written_TLC, WD SA510)."),
     "smart_ata_average_erase_count": ("gauge", "SATA average program/erase cycles per block (attribute 173, WD SA510)."),
     "smart_ata_life_remaining_percent": ("gauge", "SATA vendor life-left counter. reliable=false means it is known not to move; do not alert on it."),
-    "drive_temperature_celsius": ("gauge", "Drive temperature as the drive reports it."),
+    "drive_health_passed": ("gauge", "The drive's own overall health verdict: 1 passed, 0 failing."),
+    "drive_temperature_celsius": ("gauge", "Current drive temperature."),
     "drive_temperature_limit_celsius": ("gauge", "Maximum operating temperature for the drive model (datasheet, or the drive's own warning threshold)."),
+    "drive_power_on_hours": ("counter", "Power on hours. Wrong on WD Blue SA510 firmware 530400WD."),
+    "drive_reallocated_sectors": ("gauge", "SATA raw count of reallocated sectors (attribute 5)."),
+    "drive_crc_errors_total": ("counter", "SATA interface CRC errors over the drive's life (attribute 199): cable or connector."),
     "drive_wear_scrape_ok": ("gauge", "Whether smartctl returned usable data for the device."),
     "drive_wear_last_run_timestamp_seconds": ("gauge", "Unix time of the last completed run."),
 }
@@ -97,7 +105,7 @@ ATA_MODELS = {
 # reports it. From the manufacturer's datasheet unless noted, and never above
 # what the drive itself declares. A model that is missing here exports no limit,
 # which the DriveTemperatureLimitUnknown alert reports: look it up, do not guess.
-# None: the sensor is not real, so no temperature is exported either.
+# The Inland SATA SSD is left out on purpose: its sensor always reads 40.
 TEMP_LIMITS = {
     "WDC WD120EFGX": 65,         # WD Red Plus datasheet; ATA statistics page 5 agrees
     "WD Blue SA510": 70,         # SA510 datasheet; the drive counts over 65 as over-temperature
@@ -105,10 +113,9 @@ TEMP_LIMITS = {
     "WDC WDS100T2B0C": 70,       # SN550 datasheet; NVMe warning threshold is 80
     "Samsung SSD 870 QVO": 70,   # datasheet rev 1.1; SCT limit agrees
     "Samsung SSD 860 QVO": 70,   # datasheet rev 1.0; SCT limit agrees
-    "Samsung SSD 850 EVO": 70,   # datasheet; SCT limit agrees
+    "Samsung SSD 850 EVO": 70,   # M.2 datasheet; SCT limit of the SATA drive agrees
     "YSR128GHLCV": 70,           # no public datasheet: NVMe warning threshold
     "NE-512": 90,                # no public datasheet: NVMe warning threshold
-    "Inland SATA SSD": None,     # always reads exactly 40
 }
 
 
@@ -137,14 +144,36 @@ def read(dev: str) -> dict | None:
         return None
 
 
+def is_iscsi(name: str) -> bool:
+    """A LUN's sysfs path runs through its iSCSI session."""
+    return "/session" in os.path.realpath(SYS_BLOCK / name)
+
+
+def common(data: dict, attrs: dict) -> dict[str, int]:
+    """What every ATA and NVMe drive reports the same way."""
+    def raw(attr_id: int):
+        return ((attrs.get(attr_id) or {}).get("raw") or {}).get("value")
+
+    passed = (data.get("smart_status") or {}).get("passed")
+    found = {
+        "drive_health_passed": int(passed) if isinstance(passed, bool) else None,
+        "drive_temperature_celsius": (data.get("temperature") or {}).get("current"),
+        "drive_power_on_hours": (data.get("power_on_time") or {}).get("hours"),
+        "drive_reallocated_sectors": raw(5),
+        "drive_crc_errors_total": raw(199),
+    }
+    return {k: v for k, v in found.items() if isinstance(v, int)}
+
+
 def collect() -> list[str]:
     samples: dict[str, list[str]] = {name: [] for name in METRICS}
     devices: list[str] = []
     for pattern in DEVICES:
-        # by-id also lists partitions, and names the disk rather than sdX.
-        devices.extend(sorted(os.path.realpath(p) for p in glob.glob(pattern) if not re.search(r"-part\d+$", p)))
+        devices.extend(sorted(glob.glob(pattern)))
     for dev in devices:
         name = os.path.basename(dev)
+        if is_iscsi(name):
+            continue
         data = read(dev)
         if data is None:
             samples["drive_wear_scrape_ok"].append(f'{{device="{esc(name)}"}} 0')
@@ -155,12 +184,12 @@ def collect() -> list[str]:
         samples["drive_wear_scrape_ok"].append(f'{{device="{esc(name)}"}} 1')
         lbl = {"device": name, "model": data.get("model_name", "unknown"),
                "serial": data.get("serial_number", "unknown")}
-        limit = next((v for prefix, v in TEMP_LIMITS.items() if lbl["model"].startswith(prefix)), 0)
-        current = (data.get("temperature") or {}).get("current")
-        if limit is not None and isinstance(current, int):
-            samples["drive_temperature_celsius"].append(f"{fmt(lbl)} {current}")
-            if limit:
-                samples["drive_temperature_limit_celsius"].append(f"{fmt(lbl)} {limit}")
+        attrs = {a.get("id"): a for a in (data.get("ata_smart_attributes") or {}).get("table", [])}
+        for metric, value in common(data, attrs).items():
+            samples[metric].append(f"{fmt(lbl)} {value}")
+        limit = next((v for prefix, v in TEMP_LIMITS.items() if lbl["model"].startswith(prefix)), None)
+        if limit is not None:
+            samples["drive_temperature_limit_celsius"].append(f"{fmt(lbl)} {limit}")
         if protocol == "NVMe":
             log = data.get("nvme_smart_health_information_log") or {}
             for metric, key, mult in (
@@ -174,7 +203,6 @@ def collect() -> list[str]:
                 if isinstance(log.get(key), int):
                     samples[metric].append(f"{fmt(lbl)} {log[key] * mult}")
             continue
-        attrs = {a.get("id"): a for a in (data.get("ata_smart_attributes") or {}).get("table", [])}
         spec = next((v for prefix, v in ATA_MODELS.items() if lbl["model"].startswith(prefix)), {})
         for metric, (attr_id, mult, extra) in spec.items():
             raw = ((attrs.get(attr_id) or {}).get("raw") or {}).get("value")
