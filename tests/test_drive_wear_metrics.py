@@ -179,8 +179,50 @@ def test_exposition_is_valid_for_the_textfile_collector(tmp_path):
     assert "drive_wear_last_run_timestamp_seconds" in names
 
 
-@pytest.mark.parametrize("glob", ["/dev/nvme?n1"])
-def test_default_devices_on_pve_are_nvme_only(glob):
+def test_pve_reads_local_sata_by_id_and_never_the_iscsi_luns():
     defaults = (REPO / "roles" / "monitoring" / "drive_wear" / "defaults" / "main.yml").read_text()
-    assert "nvme?n1" in defaults
-    assert glob in defaults
+    assert "else '/dev/nvme?n1 /dev/disk/by-id/ata-*' }}" in defaults
+
+
+def ata(model: str, temp: int) -> tuple[int, str]:
+    return 0, json.dumps({"device": {"protocol": "ATA"}, "model_name": model, "serial_number": "s",
+                          "temperature": {"current": temp}})
+
+
+@pytest.mark.parametrize(("model", "limit"), [
+    ("WDC WD120EFGX-68CPHN0", 65), ("WD Blue SA510 2.5 4TB", 70), ("WD_BLACK SN850X 4000GB", 85),
+    ("WDC WDS100T2B0C-00PXH0", 70), ("Samsung SSD 870 QVO 1TB", 70), ("Samsung SSD 860 QVO 1TB", 70),
+    ("Samsung SSD 850 EVO 500GB", 70), ("YSR128GHLCV-E3C-1", 70), ("NE-512 2280", 90)])
+def test_temperature_and_model_limit(tmp_path, model, limit):
+    _, s = run(tmp_path, "truenas", ["sdc"], overrides={"sdc": ata(model, 51)})
+    assert s[("drive_temperature_celsius", "sdc")][1] == 51
+    assert s[("drive_temperature_limit_celsius", "sdc")][1] == limit
+
+
+def test_unknown_model_has_a_temperature_but_no_guessed_limit(tmp_path):
+    _, s = run(tmp_path, "truenas", ["sdc"], overrides={"sdc": ata("New Drive", 51)})
+    assert s[("drive_temperature_celsius", "sdc")][1] == 51
+    assert ("drive_temperature_limit_celsius", "sdc") not in s
+
+
+def test_inland_fixed_sensor_is_not_exported(tmp_path):
+    _, s = run(tmp_path, "truenas", ["sdc"], overrides={"sdc": ata("Inland SATA SSD", 40)})
+    assert ("drive_temperature_celsius", "sdc") not in s
+    assert s[("drive_wear_scrape_ok", "sdc")][1] == 1
+
+
+def test_by_id_links_resolve_to_the_disk_and_skip_partitions(tmp_path):
+    (tmp_path / "sda").touch()
+    (tmp_path / "sda1").touch()
+    ids = tmp_path / "by-id"
+    ids.mkdir()
+    (ids / "ata-Samsung_S1").symlink_to(tmp_path / "sda")
+    (ids / "ata-Samsung_S1-part1").symlink_to(tmp_path / "sda1")
+    out = tmp_path / "textfiles"
+    out.mkdir()
+    stub = stub_smartctl(tmp_path, "pve", {"sda": ata("Samsung SSD 870 QVO 1TB", 36)})
+    subprocess.run([sys.executable, str(SCRIPT)], check=True, timeout=60, env={
+        **os.environ, "TEXTFILE_DIR": str(out), "DW_SMARTCTL": str(stub), "DW_DEVICES": f"{ids}/ata-*"})
+    text = (out / "drive_wear.prom").read_text()
+    assert 'drive_temperature_celsius{device="sda",model="Samsung SSD 870 QVO 1TB",serial="s"} 36' in text
+    assert "sda1" not in text

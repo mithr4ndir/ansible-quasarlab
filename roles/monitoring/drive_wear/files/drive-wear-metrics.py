@@ -42,6 +42,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,8 @@ METRICS = {
     "smart_ata_nand_written_bytes": ("counter", "SATA NAND writes from attribute 233 (NAND_GB_Written_TLC, WD SA510)."),
     "smart_ata_average_erase_count": ("gauge", "SATA average program/erase cycles per block (attribute 173, WD SA510)."),
     "smart_ata_life_remaining_percent": ("gauge", "SATA vendor life-left counter. reliable=false means it is known not to move; do not alert on it."),
+    "drive_temperature_celsius": ("gauge", "Drive temperature as the drive reports it."),
+    "drive_temperature_limit_celsius": ("gauge", "Maximum operating temperature for the drive model (datasheet, or the drive's own warning threshold)."),
     "drive_wear_scrape_ok": ("gauge", "Whether smartctl returned usable data for the device."),
     "drive_wear_last_run_timestamp_seconds": ("gauge", "Unix time of the last completed run."),
 }
@@ -87,6 +90,25 @@ ATA_MODELS = {
         "smart_ata_host_written_bytes": (241, GIB, {}),
         "smart_ata_life_remaining_percent": (169, 1, {"reliable": "false"}),
     },
+}
+
+
+# model prefix -> maximum operating temperature in Celsius, as the drive
+# reports it. From the manufacturer's datasheet unless noted, and never above
+# what the drive itself declares. A model that is missing here exports no limit,
+# which the DriveTemperatureLimitUnknown alert reports: look it up, do not guess.
+# None: the sensor is not real, so no temperature is exported either.
+TEMP_LIMITS = {
+    "WDC WD120EFGX": 65,         # WD Red Plus datasheet; ATA statistics page 5 agrees
+    "WD Blue SA510": 70,         # SA510 datasheet; the drive counts over 65 as over-temperature
+    "WD_BLACK SN850X": 85,       # SN850X datasheet; NVMe warning threshold is 90
+    "WDC WDS100T2B0C": 70,       # SN550 datasheet; NVMe warning threshold is 80
+    "Samsung SSD 870 QVO": 70,   # datasheet rev 1.1; SCT limit agrees
+    "Samsung SSD 860 QVO": 70,   # datasheet rev 1.0; SCT limit agrees
+    "Samsung SSD 850 EVO": 70,   # datasheet; SCT limit agrees
+    "YSR128GHLCV": 70,           # no public datasheet: NVMe warning threshold
+    "NE-512": 90,                # no public datasheet: NVMe warning threshold
+    "Inland SATA SSD": None,     # always reads exactly 40
 }
 
 
@@ -119,7 +141,8 @@ def collect() -> list[str]:
     samples: dict[str, list[str]] = {name: [] for name in METRICS}
     devices: list[str] = []
     for pattern in DEVICES:
-        devices.extend(sorted(glob.glob(pattern)))
+        # by-id also lists partitions, and names the disk rather than sdX.
+        devices.extend(sorted(os.path.realpath(p) for p in glob.glob(pattern) if not re.search(r"-part\d+$", p)))
     for dev in devices:
         name = os.path.basename(dev)
         data = read(dev)
@@ -132,6 +155,12 @@ def collect() -> list[str]:
         samples["drive_wear_scrape_ok"].append(f'{{device="{esc(name)}"}} 1')
         lbl = {"device": name, "model": data.get("model_name", "unknown"),
                "serial": data.get("serial_number", "unknown")}
+        limit = next((v for prefix, v in TEMP_LIMITS.items() if lbl["model"].startswith(prefix)), 0)
+        current = (data.get("temperature") or {}).get("current")
+        if limit is not None and isinstance(current, int):
+            samples["drive_temperature_celsius"].append(f"{fmt(lbl)} {current}")
+            if limit:
+                samples["drive_temperature_limit_celsius"].append(f"{fmt(lbl)} {limit}")
         if protocol == "NVMe":
             log = data.get("nvme_smart_health_information_log") or {}
             for metric, key, mult in (
