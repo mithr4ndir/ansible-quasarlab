@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Prometheus file_sd targets for every host in the `linux` group.
+"""Build Prometheus file_sd targets for every host in the scraped groups.
 
     file_sd_targets.py INVENTORY_JSON PREVIOUS_TARGETS_JSON PORT > vm-targets.json
 
@@ -21,6 +21,10 @@ import sys
 from typing import Any
 
 
+# pve_monitored: Proxmox nodes with the agents but none of the `linux` roles.
+SCRAPED_GROUPS = ("linux", "pve_monitored")
+
+
 def group_hosts(data: dict[str, Any], group: str) -> set[str]:
     node = data.get(group, {})
     hosts = set(node.get("hosts", []))
@@ -37,7 +41,8 @@ def build(inventory: dict[str, Any], previous: list[dict[str, Any]], port: str
     targets: list[dict[str, Any]] = []
     kept: list[str] = []
     missing: list[str] = []
-    for host in sorted(group_hosts(inventory, "linux")):
+    hosts = set().union(*(group_hosts(inventory, group) for group in SCRAPED_GROUPS))
+    for host in sorted(hosts):
         hv = hostvars.get(host, {})
         ip = hv.get("ansible_host", "")
         if ip:

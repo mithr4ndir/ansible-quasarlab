@@ -95,7 +95,7 @@ transforms:
 {% endif %}
       !noise
 
-{% if 'proxmox' in group_names %}
+{% if 'proxmox' in group_names or 'pve_monitored' in group_names %}
   # The GET_LBA_STATUS lines are dropped above but the condition is a real
   # storage behaviour (block-status never works, so backups may read sparse
   # regions in full), so it stays visible as a Prometheus counter instead.
@@ -398,7 +398,7 @@ sinks:
       app: "{% raw %}{{ app }}{% endraw %}"
     remove_label_fields: true
     out_of_order_action: accept
-{% if 'proxmox' in group_names %}
+{% if 'proxmox' in group_names or 'pve_monitored' in group_names %}
 
   # Listens on all interfaces like node_exporter does on these hosts.
   # suppress_timestamp: otherwise each sample carries the time of the last

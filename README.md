@@ -57,8 +57,10 @@ detonation alerts can be filtered out of real telemetry with
 |------|----|------------|
 | pve | 192.168.1.10 | Primary node |
 | pve2 | 192.168.1.11 | Hosts 2 of the 3 etcd members, so rebooting it takes the K8s control plane with it |
+| pve3 | 192.168.1.12 | VM on the NAS. Monitoring only (`pve_monitored` group) |
+| pve4 | 192.168.1.14 | Monitoring only (`pve_monitored` group) |
 
-**Roles:** Networking, HA (three votes, qdevice retired), iSCSI integration, hookscripts.
+**Roles:** Networking, HA (four votes, qdevice retired), iSCSI integration, hookscripts.
 
 No VM has held a GPU since 2026-05-31. `pve_gpu_vms` is empty, which means the
 hookscripts role tears the passthrough machinery down instead of deploying it;
