@@ -10,7 +10,7 @@ them. It configures what lives inside the guest.
 
 Backups used to live on `tank/backups`, which is to say on the pool they existed
 to protect. That dataset was decommissioned in `terraform-quasarlab#26`, and
-between that decommission and this role landing there are **no backups of any VM
+between that decommission and this role landing there were **no backups of any VM
 in the lab**. Tracked as ansible-quasarlab#173 and #201.
 
 ## The one dangerous step
@@ -99,35 +99,22 @@ bad value from inside `datastore create` as `unable to parse calendar event at
 `daily 03:30` is **not** valid: `hourly`, `daily` and `weekly` are complete
 expressions and cannot take a time. Use a bare `03:30` for "every day at".
 
-A bare time here is **UTC**, because both PBS guests run UTC while the PVE nodes
-do not (pve is `America/Los_Angeles`, pve2 is `America/New_York`, measured
-2026-10-15). The same literal means a different instant depending on which host
-evaluates it, so GC at `03:30` is 20:30 Pacific and does not collide with the
-10:10 UTC backup window even though the numbers look adjacent. The PVE side of
-this is worse, and is documented in `roles/pve/pbs_storage/defaults/main.yml`:
-a cluster backup job is evaluated per node in that node's local time, so a bare
-`03:00` splits one job into two runs three hours apart.
+A bare time here is **UTC**, like on every host: the PVE nodes run UTC too since
+2026-12-13. Before that they ran two different local times, and because a cluster
+backup job is evaluated per node in that node's local time, a bare `03:00` split one
+job into two runs three hours apart. So the PVE backup job still names its zone
+(`10:10 UTC`, `roles/pve/pbs_storage/defaults/main.yml`).
 
 ## Version pairing
 
-PBS 3.x is the bookworm line and the correct pair for PVE 8.4. Both guests are
-Debian 12. The bookworm `pbs-no-subscription` repo was confirmed live on
-2026-10-03 offering `proxmox-backup-server 3.4.9-2`.
-
-When the cluster moves to PVE 9 (Debian 13 trixie), PBS 4.x on trixie is the
-matching release, and the keyring URL changes to
-`proxmox-archive-keyring-trixie.gpg`. Revisit this together with the
-ZFS-over-iSCSI storage plugin migration, which is itself a landmine: the held
-`freenas-proxmox 2.4.0` fails the PVE 8 to 9 dist-upgrade via its dpkg trigger.
-See `project_2026-09-21_thin_provisioning_and_pve9`.
+Both guests run PBS 3.4.9 on Debian 12, while the PVE hosts are on 9.3 (read
+2026-12-29). Backups work across that gap. PBS 4 on trixie is the matching release and
+needs the keyring `proxmox-archive-keyring-trixie.gpg`. That upgrade is not done.
 
 ## Collection dependency
 
-Uses `community.general.filesystem` and `ansible.posix.mount`. Both are declared
-by the open `#212` (fix/declare-used-collections), which also adds a test keeping
-`requirements.yml` and the FQCNs in roles in step in both directions. This branch
-deliberately does not touch `requirements.yml`, to avoid a pointless conflict with
-that PR. If #212 has not landed when this merges, add `community.general` there.
+Uses `community.general.filesystem` and `ansible.posix.mount`. Both are declared in
+`requirements.yml`, and `tests/test_requirements.py` keeps that file and the roles in step.
 
 ## Two things that only a real backup reveals
 
@@ -191,7 +178,7 @@ Incidentally: nginx2 runs no nginx. It is the kube-apiserver LB, listening on
 
 ## Replication: pbs2 pulls from pbs1
 
-Until this existed every restore point in the lab sat on pbs1. The hourly
+Until this existed every restore point in the lab sat on pbs1. The daily
 vzdump job excludes `102,103,120,130,131,9000,9001,9002`, so the two backup servers
 back up neither themselves nor each other, and losing one VM lost every
 backup. pbs1 (vmid 103) runs on `pve` and pbs2 (vmid 120) on `pve2`, so one
@@ -272,11 +259,7 @@ chosen, so it will differ from pbs1's) and repointing the PVE storage. The
 replica was deliberately not given a standing write credential just to make
 failover one step shorter.
 
-## Still to do, deliberately not in this role
+## The other half
 
-- **PVE-side registration.** A `pbs:` storage entry plus the backup job. Needs a
-  PBS API token, which is a secret and belongs in the vault, so it is a separate
-  change with its own review.
-- **Restore drill.** Until one VM has actually been restored from this datastore,
-  the backup posture is unproven. The drill is the acceptance test for #173, not
-  an optional extra.
+The PVE side (the storage entry `pbs-lab` and the daily backup job at 10:10 UTC) is in
+`roles/pve/pbs_storage`, applied by `playbooks/pbs-storage.yml`.

@@ -1,5 +1,12 @@
 # Replace pfSense 2.8.1 CE with OPNsense on core.home.arpa
 
+**Done.** OPNsense replaced pfSense on 2026-12-28, with the plan in
+[opnsense-spare-cutover.md](opnsense-spare-cutover.md). Since 2026-12-29 the router is a
+pair, and the former pfSense box is its second half, so **the rollbacks below no longer
+exist**. **Do not run `scripts/run-opnsense.sh`** until `roles/opnsense` knows about the
+pair: it would turn DHCP on at the standby. See `roles/opnsense/README.md`. The rest of
+this file is the plan as written.
+
 Status: prepared 2026-12-13, not executed. The operator starts the window
 (reports/upgrades.md, READY FOR OPERATOR GO). Nothing in this document has been
 done to the running pfSense; every fact below was read through its REST API

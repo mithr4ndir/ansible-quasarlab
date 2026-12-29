@@ -1,5 +1,7 @@
 # New router: instructions for the helper
 
+**Done 2026-12-28. Do not follow this sheet again:** both routers are in use now.
+
 Print this page. Chris is on the phone with you for every step. Do only what
 the step says. If anything looks different from what is written, stop and
 tell Chris.

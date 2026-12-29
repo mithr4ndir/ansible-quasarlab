@@ -94,6 +94,10 @@ a dead service alerts in Alertmanager rather than freezing the panel unnoticed.
 
 ### SMART
 
+When this was written, `tank` had eight drives and held every VM disk. Since the tank
+split of 2026-12-16 (`docs/upgrades/tank-split.md`) it has four, and the VM disks are on
+the NVMe pool `flash`.
+
 Five of the eight `tank` drives, every Inland, had SMART **disabled at the
 controller**. `smartctl` returned no attributes, so `smartd` had nothing to act
 on and the TrueNAS alert page reported no alerts. That was true and useless at
@@ -117,7 +121,7 @@ severity and querying Loki for each: `info` filtered, `notice`, `warning`,
 
 ### SSD autotrim
 
-`tank` is eight consumer SATA SSDs. `autotrim` sat at its `off` default and no
+`tank` was eight consumer SATA SSDs then. `autotrim` sat at its `off` default and no
 manual trim had ever run, so across 15,663 power-on hours ZFS never told any
 drive which blocks were free. A controller with no free-block map has to treat
 the whole span as live, and its garbage collection then stalls under write
@@ -151,7 +155,7 @@ and re-asserts them.
 growing but does not undo it. Clearing the accumulated backlog takes one
 `zpool trim tank`. That is an operation rather than configuration and this role
 deliberately does not run it: it drives every drive in the pool at once, and
-this pool backs the lab's NFS and iSCSI. Progress is visible in
+slows down everything that uses the pool. Progress is visible in
 `zpool status -t tank`, and it can be paused with `zpool trim -s tank`.
 
 ## Known limitation
@@ -183,8 +187,9 @@ death was identical idle, with 12 CPUs pegged, and with both 10G NICs unbound,
 which rules out power, thermal, VRM, RAM and the NICs together and rules in a
 firmware timer. Super I/O LDN 0x07 register `0x73` read `0xb4`, which is 180,
 exactly the observed cadence. `it87_wdt` sees the chip (`Chip 8613 Revision
-000c`) but will not bind: IT8613 support landed in kernel 6.7 and TrueNAS runs
-6.6.44.
+000c`) but will not bind: IT8613 support landed in kernel 6.7 and TrueNAS ran
+6.6.44 then. TrueNAS 25.10 runs 6.12. Whether the driver binds there has not been
+tried, and the fix below does not need it.
 
 ### Two persistence layers, neither redundant
 

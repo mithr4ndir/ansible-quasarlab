@@ -8,11 +8,11 @@ management + spec-workflow dashboard workstation). Applied by
 
 | Area | Details |
 |------|---------|
-| Apt packages | curl, python3-pip, python3-kubernetes, python3-openshift, python3-yaml |
+| Apt packages | curl, python3-pip, python3-kubernetes, python3-openshift, python3-yaml, python3-httpx |
 | Ansible collections | kubernetes.core |
 | CLI tools | jq (apt), gh (cli.github.com apt repo), terraform (hashicorp apt repo, signing key pinned by fingerprint in `defaults/main.yml`), helm (pinned binary), yq (pinned binary) |
 | Kubeconfig | Fetched from first k8s control plane, installed at `~/.kube/config` |
-| Systemd timers (system) | `ansible-proxmox.timer`, `ansible-security.timer` with their service units. Both run `TimeoutStartSec` bounded, from the automation checkout. |
+| Systemd timers (system) | `ansible-proxmox.timer`, `ansible-security.timer` with their service units. Both run `TimeoutStartSec` bounded, from the automation checkout. Also `ansible-maintenance@.service` and one timer per maintenance window (`docs/maintenance-windows.md`). |
 | Automation checkouts | `/var/lib/ansible-quasarlab/{repo,observability}`, cloned here and force-synced to `origin/main` / `origin/master` by the runners on every run. Never edit these by hand. |
 | Systemd linger | Enabled for `ansible_user` so user services survive logout |
 | Git repos | All lab repos cloned under `~/code/`. This is the **operator** tree: humans edit it, timers do not read it. |
@@ -63,11 +63,13 @@ ansible-playbook playbooks/cmd_center.yml --tags herdr
 Available tags per task file:
 
 - `hashicorp_apt` (also runs under `packages` and `cli_tools`, and always first)
+- `shell_env`
 - `packages`
 - `cli_tools`
 - `kubeconfig`
 - `ansible_timers`
 - `linger`
+- `task_limits`
 - `git_repos`
 - `claude_bootstrap`
 - `node`
@@ -76,6 +78,8 @@ Available tags per task file:
 - `herdr`
 - `changelog`
 - `cmd_audit`
+- `docker_prune`
+- `memory_sync`
 - `linode_gpu`
 
 ## Idempotency
@@ -235,10 +239,11 @@ that are easy to get wrong:
 herdr server without restarting it. That is the directive that fixed the crash,
 together with the slice cap above it.
 
-`LimitNPROC` is a different mechanism and is **not enforced yet**. It is a
+`LimitNPROC` is a different mechanism. The 16384 is enforced since a reboot after
+the `limits.d` file below was added (read from the process on 2026-12-29). It is a
 per-uid rlimit, and a process without `CAP_SYS_RESOURCE` cannot raise one above
-its own hard limit, so the user manager clamps the unit's 16384 down to the
-3424 it was itself started with. The clamp is silent, and `systemctl --user show
+its own hard limit, so before that the user manager clamped the unit's 16384 down
+to the 3424 it was itself started with. The clamp is silent, and `systemctl --user show
 herdr.service -p LimitNPROC` reports the configured 16384 regardless, so read
 the enforced value from the process instead:
 
@@ -272,7 +277,7 @@ Max processes             16384                16384                processes
 ```
 
 It just does not survive PAM for a user manager. The `limits.d` value reaches
-the manager at its next start, so at the next reboot; nothing here restarts
+the manager only when it starts, so after a reboot; nothing here restarts
 `user@<uid>.service`, which would kill every agent pane.
 
 Nothing here restarts herdr.

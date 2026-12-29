@@ -14,7 +14,7 @@ group `argocd-admins`. Settings: `roles/k8s/argocd/tasks/sso.yml`. The authentik
 button works only under that name, not under the address. No timer applies this
 role: `scripts/run-cmd-center.sh --tags argocd`.
 
-Proxmox, pfSense and SSH do not use authentik and must not: Proxmox hosts its VM.
+Proxmox, the router and SSH do not use authentik and must not: Proxmox hosts its VM.
 
 ## Getting back in
 

@@ -20,7 +20,7 @@ Expected windows: security `:00-:05` and `:30-:35`, proxmox `:15-:24`.
 |---|---|---|
 | Cadence | `OnCalendar=*:15` | `OnCalendar=*:00,30` |
 | Script | `scripts/run-proxmox.sh` | `scripts/run-security.sh` |
-| Playbooks | `proxmox`, `vm_baseline`, `monitoring`, `jellyfin`, `authentik`, `lb_setup`, `deploy-ha` | `wazuh`, `crowdsec` |
+| Playbooks | `proxmox`, `vm_baseline`, `monitoring`, `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner` | `wazuh`, `crowdsec` |
 | Logs | `/var/log/ansible-quasarlab/ansible-*.log` (last 50) | `.../security-*.log` |
 
 !!! note "Grafana is not managed here"
@@ -248,8 +248,8 @@ the repo README for the mechanism.
    to check that no other VM is hiding:
 
    ```bash
-   # Every VM Proxmox knows about, on both nodes
-   ssh root@192.168.1.10 qm list; ssh root@192.168.1.11 qm list
+   # Every VM Proxmox knows about, on every node
+   ssh root@192.168.1.10 pvesh get /cluster/resources --type vm
    # Every host Ansible knows about
    ansible-inventory --graph linux
    ```
@@ -267,15 +267,15 @@ VM.
 ## TrueNAS SCALE
 
 ### Important: Appliance Constraints
-TrueNAS SCALE is an appliance — some standard Linux operations don't work:
+TrueNAS SCALE is an appliance, so some standard Linux operations don't work:
 - `/usr` and `/opt` are **read-only** (ZFS boot pool)
 - `apt` is **locked down** ("Package management tools are disabled on TrueNAS appliances")
-- Ansible scope is limited to **monitoring agents only** (node_exporter)
-- Networking, iSCSI, ZFS — all managed via TrueNAS UI/API, NOT Ansible
+- Ansible covers monitoring, remote syslog, SSD autotrim, the bay LEDs and the watchdog fix, see `roles/truenas/README.md`
+- Networking, shares and pool layout are managed in the TrueNAS UI or API, not by the hourly Ansible runs
 
 ### ZFS Pool Health
 ```bash
-ssh truenas_admin@192.168.1.15 'sudo zpool status tank -L'
+ssh truenas_admin@192.168.1.15 'sudo zpool status -L'
 ```
 
 | Status | Meaning |
@@ -291,92 +291,39 @@ Only do this after the underlying issue is resolved (e.g., drive reseated, cable
 ssh truenas_admin@192.168.1.15 'sudo zpool clear tank'
 ```
 
-### Drive Layout (tank pool, 4 mirrors)
+### Pool layout
 
-`sd` letters are discovery order and can move across reboots. Treat this table
-as the pool's shape, and resolve any individual drive by serial before acting
-on it.
+| Pool | Shape | Holds |
+|---|---|---|
+| `flash` | one mirror of two NVMe SSDs | VM disks (iSCSI) and the Kubernetes volumes (NFS) |
+| `tank` | two mirrors of SATA SSDs | media, files, database dumps, a replica of the VM disks |
+| `boot-pool` | single NVMe | TrueNAS itself |
 
-| Drive | Model | Mirror | Notes |
-|-------|-------|--------|-------|
-| sda | Inland SATA SSD 4TB | mirror-2 | SMART polling disabled, see below |
-| sdb | Inland SATA SSD 4TB | mirror-1 | SMART polling disabled, see below |
-| sdc | Inland SATA SSD 4TB | mirror-2 | SMART polling disabled, see below |
-| sdd | Inland SATA SSD 4TB | mirror-3 | SMART polling disabled, see below |
-| sde | Inland SATA SSD 4TB | mirror-3 | SMART polling disabled, see below |
-| sdf | WD Blue SA510 4TB | mirror-0 | SMART monitoring enabled |
-| sdg | WD Blue SA510 4TB | mirror-0 | SMART monitoring enabled |
-| sdh | WD Blue SA510 4TB | mirror-1 | SMART monitoring enabled |
-| nvme0n1 | WD BLACK SN850X 4TB | SLOG | |
-| nvme1n1 | WD BLACK SN850X 4TB | L2ARC | |
-| nvme2n1 | YSR 128GB | boot-pool | |
+Since the tank split (2026-12-16 and 17, `docs/upgrades/tank-split.md`) `tank` has
+no separate log or cache device, and two of its four mirrors were removed. The
+drives from the batch that kept dropping off the SATA bus are no longer in a pool.
 
-!!! warning "SMART is off on the Inland drives, and that is not a statement about their health"
-    SMART polling is disabled on the five Inland SSDs because these budget
-    drives do not fully implement the SMART log commands, so TrueNAS fires
-    false-positive critical alerts when it polls them. **Disabling it was a
-    workaround for a broken SMART implementation, not a finding that the drives
-    are fine.** An earlier version of this page said "the drives are healthy".
-    That was wrong, and it was wrong in the most expensive direction: it read
-    as evidence when it was only an absence of evidence.
-
-    Three of these drives are open RMA candidates for repeated bus dropouts,
-    and two of them share a vdev. See below.
-
-**The real failure mode is not in SMART.** These drives fail by dropping off the
-SATA bus under sustained writes, which SMART would not report even if it worked
-here: the drive stops answering, the link resets, and ZFS sees I/O errors. That
-shows up in the kernel log, so that is where you look:
+**A clean SMART report does not prove a drive is fine.** Those drives failed by
+dropping off the SATA bus under sustained writes, which SMART does not report.
+That shows up in the kernel log, so look there as well:
 
 ```bash
 # On the NAS. Bus dropouts and link resets, which SMART will never show you.
 dmesg | grep -ciE 'COMRESET|hard resetting|failed command'    # count
 dmesg | grep -iE 'COMRESET|hard resetting|failed command|ata[0-9]+: ' | tail -40
-zpool status tank -L
+zpool status -L
 ```
 
-**Known bad batch (2026-09-16).** Three Inland IB24AK units, firmware/model
-revision **VE1R9204**, in bays 2, 3 and 5, repeatedly drop off the bus under
-sustained writes. Their **VE1R9004** siblings are clean, so this is a batch
-problem, not a model problem. An RMA pack is prepared at
-`~/rma-inland-ssd-2026-09-16.md`.
+The count was 0 on 2026-12-29.
 
-**mirror-3 pairs two of the bad-batch drives**, which is the worst available
-placement: a single vdev whose both halves come from the same failing batch has
-no healthy member to resilver from if the second one goes while the first is
-being replaced. Rebalancing so each bad-batch drive is mirrored against a
-known-good one is worth doing before any replacement, not after.
-
-Both mirror-3 members, mapped by PARTUUID on 2026-09-19. PARTUUID and serial are
-stable across reboots; `sd` letters are not, so identify these two by the
-columns below and never by a letter:
-
-| vdev member (PARTUUID) | Serial | Firmware |
-|---|---|---|
-| `701d7b32-63bb-4ae2-8501-73261bcff843` | IB24AK0004S00064 | VE1R9204 |
-| `339fd304-fce6-45e9-8e63-bb0c164d8bfd` | IB24AK0004S00004 | VE1R9204 |
-
-!!! note "Current state: quiet since 2026-09-19"
-    Since the NAS reboot on 2026-09-19 the error count is **zero**
-    (`dmesg | grep -ciE 'COMRESET|hard resetting|failed command'`). The drives
-    are not throwing errors today. That is worth knowing so this page is not
-    read as an active incident, and it is **not** a reason to close the RMA:
-    the failures are load-dependent and the batch evidence has not changed.
-    Re-run the count after any heavy write period, such as a large restore or a
-    scrub.
-
-**Why mirrors (RAID10) over RAIDZ:** mixed workload. iSCSI block storage for K8s
-PVs and databases (TimescaleDB) needs random I/O performance. Mirrors also
-resilver faster and allow expansion by adding pairs, which matters more than
-usual while a bad batch is still in the pool.
+**Why mirrors over RAIDZ:** iSCSI block storage and databases need random I/O, and
+mirrors resilver faster and grow by adding pairs.
 
 ### Identifying a physical drive before you pull it
 
 **Do not identify a drive by its `sd` letter.** Linux assigns them in discovery
-order, so they move across reboots, and this pool has been rebooted since the
-drive layout table was written. Alphabetical order is not merely unstable here, it is
-actively misleading: on this machine **`sdb` sits on `ata1` and `sda` on
-`ata2`**.
+order, so they move across reboots. In 2026-09 `sdb` sat on `ata1` and `sda` on
+`ata2`. On 2026-12-29 it was the other way round.
 
 On the DXP8800 chassis the bay LEDs map as `diskN` = kernel `ataN` = the **Nth
 tray counting from the left** (confirmed visually 2026-09-16). That is the
@@ -385,10 +332,10 @@ mapping to trust, and it is not the `sd` ordering.
 The authoritative chain, from a ZFS vdev member to a physical tray:
 
 ```bash
-zpool status tank -L                          # PARTUUID per vdev member
+zpool status -L                               # sdX per vdev member (without -L: PARTUUID)
 readlink -f /dev/disk/by-partuuid/<uuid>      # -> /dev/sdX
 readlink -f /sys/block/sdX                    # -> .../ataN/...   N is the tray, from the left
-ls -l /dev/disk/by-id/ | grep -i inland       # serials, to cross-check against the RMA pack
+ls -l /dev/disk/by-id/                        # serials, to cross-check
 ```
 
 !!! danger "On 2026-09-16 the wrong tray was pulled twice, and mirror-3 briefly had zero working disks"
@@ -440,12 +387,12 @@ Daily automated backup via systemd timer on cmd_center1:
 ## Node Exporter
 
 ### Deployment
-Managed via `roles/monitoring/node_exporter`. Deployed to all hosts in the `[linux]` group.
+Managed via `roles/monitoring/node_exporter`. Deployed to all hosts in the `[linux]` and `[pve_monitored]` groups.
 
 ### TrueNAS-Specific
 - Installs to `/var/lib/node_exporter` instead of `/usr/local/bin` (read-only filesystem)
 - Configured via `host_vars/truenas/vars.yml`: `node_exporter_install_dir: /var/lib/node_exporter`
-- Filebeat is skipped on NAS hosts (`when: "'nas' not in group_names"`)
+- Vector is skipped on NAS hosts (`when: "'nas' not in group_names"`)
 
 ### Idempotency and upgrades
 The role runs the installed binary's `--version` and reinstalls only when it differs from `node_exporter_version` (or the binary is missing or will not run). A new binary notifies the `Restart node_exporter` handler. Until 2026-10-15 the guard was only "binary exists", so version bumps silently upgraded nothing and the fleet sat on 1.7.0 (#225).
@@ -462,7 +409,7 @@ To upgrade:
 ### GPU Passthrough (pve2)
 
 !!! warning "Historical as of 2026-05-31. Nothing below is live configuration."
-    No VM on either node has held a GPU since 2026-05-31. The RTX 2080 Ti was
+    No VM on any node has held a GPU since 2026-05-31. The RTX 2080 Ti was
     removed after it repeatedly fell off the bus under VFIO, Jellyfin moved to
     CPU transcoding, and the card was repurposed. `pve_gpu_vms` is empty, so the
     `pve/hookscripts` role now tears this machinery down rather than deploying
@@ -503,37 +450,43 @@ The configuration as it stood:
 
 ### VM Inventory
 
-Verified against `qm list` on both nodes 2026-08-24. The previous version of
-this table was wrong in ways that matter for maintenance planning: it placed
-k8cluster3 on pve (it is on pve2), and listed `elastic` and `grafana`, which
-no longer exist as VMs.
+Read from `pvesh get /cluster/resources --type vm` on 2026-12-29. VMs move, so
+check before planning maintenance.
 
-**pve2 (192.168.1.11)** — 125G RAM, 32 cores:
+**pve (192.168.1.10)**, 125G RAM, 48 threads:
 | VMID | Name | Status | RAM | Role |
 |------|------|--------|-----|------|
+| 103 | pbs1 | running | 4G | Backup server |
 | 105 | command-center1 | running | 16G | Ansible control node, kubectl access |
-| 106 | palworld | stopped | 32G | Game server |
-| 109 | k8cluster2 | running | 16G | K8s control-plane + etcd member |
-| 111 | k8cluster3 | running | 16G | K8s control-plane + etcd member |
-| 115 | jellyfin | running | 12G | Media server (HA-managed, `vm:115`) |
-| 116 | wazuh | running | 16G | SIEM manager + indexer |
-| 118 | authentik | running | 4G | SSO |
+| 110 | k8cluster1 | running | 16G | K8s control-plane + etcd member |
+| 121 | llm1 | running | 48G | CPU inference |
+| 102, 108, 131, 9000, 9001, 9002 | templates / stopped | stopped | | AD, game server, cloud-init templates |
 
-**pve (192.168.1.10)** — 125G RAM, 48 cores:
+**pve2 (192.168.1.11)**, 125G RAM, 32 threads:
 | VMID | Name | Status | RAM | Role |
 |------|------|--------|-----|------|
 | 100 | npm | running | 6G | Nginx Proxy Manager |
 | 107 | musicbot | running | 4G | Discord music bot |
-| 110 | k8cluster1 | running | 16G | K8s control-plane + etcd member |
-| 112 | nginx1 | running | 4G | NGINX LB |
-| 113 | nginx2 | running | 4G | NGINX LB |
+| 109 | k8cluster2 | running | 16G | K8s control-plane + etcd member |
+| 111 | k8cluster3 | running | 16G | K8s control-plane + etcd member |
+| 112 | nginx1 | running | 4G | HAProxy, K8s API |
+| 113 | nginx2 | running | 4G | HAProxy, K8s API |
+| 115 | jellyfin | running | 12G | Media server (HA-managed, `vm:115`) |
+| 116 | wazuh | running | 16G | SIEM manager + indexer |
 | 117 | uptime-kuma | running | 2G | Uptime monitoring |
+| 118 | authentik | running | 4G | SSO |
 | 119 | postgresql | running | 4G | PostgreSQL |
-| 101, 102, 108, 114, 9000 | templates / stopped | stopped | | Windows, AD, cloud-init templates |
+| 120 | pbs2 | running | 4G | Copy of the backups on pbs1 |
+| 106, 130 | stopped | stopped | | Game servers |
 
-Note: as of 2026-08-24 no VM on pve2 has a `hostpci` entry, consistent with the
-2026-05-31 move to CPU transcoding. See "GPU Passthrough (pve2)" above, which is
-marked historical for that reason.
+**pve3 (192.168.1.12)**, itself a VM on the NAS:
+| VMID | Name | Status | RAM | Role |
+|------|------|--------|-----|------|
+| 101 | scanner1 | running | 8G | Vulnerability scanner |
+
+**pve4 (192.168.1.14)** runs no VMs.
+
+No VM has a `hostpci` entry. See "GPU Passthrough (pve2)" above.
 
 ### Patching etcd
 
@@ -545,9 +498,9 @@ a pinned imageTag stops kubeadm from upgrading etcd at the next minor, and
 kubeadm never downgrades etcd, so a later `kubeadm upgrade node` on the same
 minor leaves the newer patch alone.
 
-Before Kubernetes 1.37 every member must be on 3.6.11 or later: kubeadm
-v1.37.4 moves etcd to 3.7.0-0, and etcd supports a rolling 3.6 to 3.7 upgrade
-only from 3.6.11.
+The cluster is on Kubernetes 1.37.4 and etcd 3.7.0 (read 2026-12-29), but the pin
+is still 3.6.17-0 from the step before it. The playbook refuses a downgrade, so set
+the pin to a 3.7 patch before using it.
 
 For each member the role checks that all members are healthy, runs
 `etcd-snapshot.service` (the encrypted snapshot, `roles/k8s/etcd_snapshot`)
@@ -578,9 +531,10 @@ storage format.
 
 ### Rebooting the Kubernetes nodes
 
-The nodes never reboot themselves. When `RebootRequired` fires for one, run
-`playbooks/k8s_rolling_reboot.yml` by hand from command-center1, in a checkout
-that is at `origin/main`. No timer runs it.
+The nodes never reboot themselves. The weekly k8s maintenance window
+(`docs/maintenance-windows.md`) patches them and runs
+`playbooks/k8s_rolling_reboot.yml`. To do it sooner, run that playbook by hand from
+command-center1, in a checkout that is at `origin/main`.
 
 ```bash
 # 1. Which Proxmox host runs which node. Stops if one host runs two or more.
@@ -828,31 +782,29 @@ three sit on pve2**:
 
 | etcd member | host | etcd disk |
 |---|---|---|
-| k8cluster1 | pve  | local to pve |
-| k8cluster2 | pve2 | `ssd_1:vm-109-disk-0` (20G, local to pve2) |
-| k8cluster3 | pve2 | `ssd_2:vm-111-disk-0` (20G, local to pve2) |
+| k8cluster1 | pve  | `SSD1` (20G, local to pve) |
+| k8cluster2 | pve2 | `ssd_1` (20G, local to pve2) |
+| k8cluster3 | pve2 | `ssd_2` (20G, local to pve2) |
 
-etcd needs 2 of 3 to stay quorate. Rebooting pve2 takes out two members at
-once, so the K8s control plane goes read-only and then unavailable, taking
-Prometheus, Alertmanager, ArgoCD and External Secrets with it. Rebooting pve
-takes out only one member and the cluster survives.
+etcd needs 2 of 3 to stay quorate. Rebooting pve2 with both on it stops the K8s
+control plane, and Prometheus, Alertmanager, ArgoCD and External Secrets with it.
+Rebooting pve takes out only one member and the cluster survives.
 
-This is a standing single point of failure, not just a reboot inconvenience.
-Spreading the etcd members across hosts is the real fix and is worth doing
-independently of any reboot.
+#### Never live-migrate between pve and pve2
 
-#### Storage: what can and cannot live-migrate
+pve is Intel, pve2 is AMD. On 2026-12-16 five of six VMs moved live between them
+crashed within 1 to 3 minutes, although every migration task reported success. Shut
+the VM down, move it, start it. Do not use HA maintenance mode or
+`ha-manager migrate` either, both move running VMs live. Details:
+`docs/upgrades/pve9.md` 0.0.
 
-Root disks are on `truenas-iscsi`, which is shared, so those migrate live.
-The etcd disks are on node-local lvmthin and do not:
+Root disks are on `truenas-flash`, which both hosts reach, so moving a stopped VM
+copies only its config. The etcd disks and both backup servers are on local disks.
 
-- **Live-migratable**: 105 command-center1, 115 jellyfin, 116 wazuh, 118 authentik
-- **Not cleanly live-migratable**: 109 k8cluster2, 111 k8cluster3 (local etcd disk,
-  needs `qm migrate --with-local-disks`, which copies 20G and is offline for
-  part of it)
+#### Proxmox quorum
 
-Capacity is not the blocker: pve had 103G available against pve2's 83G in use
-at the time of writing. Check both before starting.
+Four nodes, one vote each, 3 needed. pve3 runs on the NAS, so a NAS reboot takes
+its vote away. Never reboot a Proxmox host while the NAS is down.
 
 #### Before rebooting either host: pending cloud-init changes
 
@@ -889,55 +841,48 @@ seconds). `vm_baseline` now sets `ssh_deletekeys: false` on cloud-init VMs, whic
 keeps the host keys. It does not stop the other once-per-instance modules, so
 this check still matters.
 
-#### Procedure for rebooting pve2
+#### Procedure
+
+Use the maintenance window. It moves k8cluster3 off pve2 offline, stops the
+HA-managed VM, patches, reboots, checks everything and moves it back:
 
 ```bash
-# 0. Check every guest for pending cloud-init changes (section above).
+# Dry run first, from command-center1 (docs/maintenance-windows.md).
+ansible-playbook playbooks/maintenance-window.yml -e maintenance_window=pve2 --check
+# For real.
+sudo systemctl start ansible-maintenance@pve2.service
+```
 
-# 1. Confirm quorum is healthy BEFORE touching anything.
-#    Expect "Quorate: Yes" and total votes 3 (pve, pve2, pve3).
+The window for pve refuses to start while command-center1 runs there. Move it
+first, from a laptop, as in "command-center1 and the pve window" in
+`docs/maintenance-windows.md`.
+
+By hand, only if the window cannot be used:
+
+```bash
+# 1. Every guest checked for pending cloud-init changes (section above).
+# 2. "Quorate: Yes" and 4 votes.
 pvecm status
-
-# 2. Move the HA master off the node being rebooted.
-#    pve2 is usually master; check and let it fail over.
-ha-manager status
-
-# 3. Migrate the shared-storage VMs to pve. These are live migrations.
-for v in 105 116 118; do qm migrate $v pve --online; done
-
-# 4. jellyfin (115) is HA-managed. Let HA relocate it rather than migrating
-#    it by hand, so HA state stays consistent.
-ha-manager migrate vm:115 pve
-
-# 5. Deal with the etcd members. Pick ONE of:
-#    (a) Migrate them too, accepting the local-disk copy:
-#        qm migrate 109 pve --online --with-local-disks
-#        qm migrate 111 pve --online --with-local-disks
-#    (b) Accept K8s downtime: drain and shut them down, reboot, bring back.
-#        Only acceptable in a window where losing the control plane is fine.
-#    Option (a) is preferred. Verify etcd is healthy after EACH migration
-#    before starting the next, and never move both at once.
-
-# 6. Verify etcd is fully healthy and all 3 members are up.
+# 3. Only one etcd member may go down with the host. For pve2: drain k8cluster3
+#    (mind the SQLite apps, see "Rebooting the Kubernetes nodes"), then move it
+#    offline with its etcd disk.
+qm shutdown 111
+qm migrate 111 pve --with-local-disks --targetstorage ssd_2:SSD1 --bwlimit 512000
+ssh root@192.168.1.10 qm start 111
+# 4. All 3 etcd members healthy before going on.
 kubectl get nodes
-kubectl -n kube-system get pods | grep etcd
-
-# 7. Reboot.
-ssh root@192.168.1.11 reboot
-
-# 8. After it comes back: confirm quorum, then confirm the new kernel.
-pvecm status
-uname -r
-
-# 9. Migrate the VMs back and re-check quorum and HA.
-ha-manager status
+kubectl -n kube-system get pods -l component=etcd
+# 5. Stop the HA-managed VM, so HA does not move it.
+ha-manager set vm:115 --state stopped
+# 6. Reboot. Afterwards check quorum and the kernel, start vm:115 again
+#    (ha-manager set vm:115 --state started) and move k8cluster3 back.
 ```
 
 #### Post-reboot checklist
 
 Per the decommissioning and maintenance rules, confirm after any node reboot:
 
-- `pvecm status` shows Quorate with all three nodes contributing a vote
+- `pvecm status` shows Quorate with all four nodes contributing a vote
 - all 3 etcd members are healthy, not just all 3 nodes `Ready`
 - Prometheus targets for the node and its VMs are `up`
 - no `NodeDown` or `ServiceInactive` alerts left firing in AlertManager
@@ -945,71 +890,34 @@ Per the decommissioning and maintenance rules, confirm after any node reboot:
   Loki outage during boot; it exhausts its systemd restart budget and gives
   up, needing `systemctl reset-failed vector && systemctl start vector`)
 
-## pfSense remote syslog
+## Router (OPNsense pair)
 
-pfSense (core.home.arpa, 192.168.1.1) is not managed by this repo. It sends
-syslog over **UDP** to the Vector aggregator at 192.168.1.232:5514 (its
-built-in syslogd has no TCP mode). Loki raises `LogSourceSilent`
-(`log_source="pfsense"`) after about an hour without a line from
-`host="core.home.arpa"`.
+core1 (192.168.1.3) and core2 (192.168.1.4) share 192.168.1.1 by CARP. WAN and DHCP
+run only on the router in charge. What the pair does and what is still missing in
+code: `roles/opnsense/README.md`.
 
-### Two failure modes, two guards
+- Change settings on core1 only. `pair-sync` copies them to core2 every hour, and
+  `RouterSettingsSyncStale` or `RouterSettingsDrift` fires when that stops working.
+- Do not run `scripts/run-opnsense.sh` until the role knows about the pair. It would
+  turn DHCP on at the standby.
+- Reboot one router at a time. Pulling the power of the one in charge cost 18 s, and
+  going back 14 s (2026-12-29).
+- There is no pfSense left to go back to: core2 is the box it ran on.
 
-| Failure | What happens | Guard |
-|---|---|---|
-| syslogd **drops the target** | When the aggregator has no endpoint, pfSense gets ICMP port unreachable and syslogd logs `sendto: Connection refused`. FreeBSD syslogd then marks that remote target unused (`F_UNUSED` in `fprintlog_write`) for the life of the process. The process keeps running and keeps writing local logs, but sends nothing until restarted. Seen 2026-11-14 to 2026-12-13. | `pfsense-syslog-heal.timer` on command-center1 (below) |
-| syslogd **dies** | No process at all, local `/var/log/system.log` stops too. Seen 2026-12-14 01:01Z, during the k8s outage for the TrueNAS window. | pfSense Service Watchdog package, checks every minute |
+### Router syslog
 
-Service Watchdog only checks that the process exists, so it cannot see the
-first mode. The heal timer covers both (a restart revives a dead syslogd too),
-but only after the alert fires, so the watchdog is the fast path for a crash.
+The router sends syslog with syslog-ng over **TCP** to the Vector aggregator at
+192.168.1.232:5514 (`roles/opnsense/tasks/syslog.yml`). It reconnects by itself, and
+Monit on the router restarts syslog-ng if it dies (`tasks/monit.yml`). Loki raises
+`LogSourceSilent` after about an hour without a line from `host="core.home.arpa"`. The
+alert still carries the old label `log_source="pfsense"`.
 
-### Service Watchdog (manual, on pfSense)
+If it fires:
 
-Installed 2026-12-14, package `pfSense-pkg-Service_Watchdog` 1.8.7_4, watching
-`syslogd` only. To rebuild after a pfSense reinstall:
+1. Check that `vector-aggregator` in the `monitoring` namespace has a ready pod.
+2. On the router, restart the logging service (System, Diagnostics, Services).
+3. Check for new lines in Grafana Explore: `{host="core.home.arpa"}`.
 
-1. System > Package Manager > Available Packages, install **Service_Watchdog**.
-   Or through the REST API: `POST /api/v2/system/package` with
-   `{"name":"pfSense-pkg-Service_Watchdog"}`.
-2. Services > Service Watchdog, add **syslogd: System Logger Daemon**. Leave
-   notifications off (Discord alerting goes through Prometheus).
-3. Check `/etc/crontab` has `*/1 * * * * root /usr/local/pkg/servicewatchdog_cron.php`.
-4. Test: `kill -9 $(cat /var/run/syslog.pid)`, wait up to a minute, then
-   `pgrep -lf /usr/sbin/syslogd` shows a new process and
-   `logger -t test hello` reaches Loki (`{host="core.home.arpa"} |= "hello"`).
-   Measured 2026-12-14: restarted 56 s after the kill.
-
-The setting lives in config.xml (`installedpackages/servicewatchdog`), so a
-config.xml restore brings it back once the package is installed.
-
-### pfsense-syslog-heal (this repo)
-
-`roles/cmd_center/tasks/pfsense_syslog_heal.yml`, enabled on command-center1
-only. Every 5 minutes it asks Alertmanager (192.168.1.233:9093) for an
-active, unsilenced `LogSourceSilent{log_source="pfsense"}`. If one is firing,
-it restarts syslogd through the pfSense REST API (`status/service`, action
-`restart`), then waits a 30 minute cooldown before it will restart again. The
-API key comes from the secret cache (`pfsense_api_key`) without a 1Password
-token, so it costs no quota; TLS is checked against the pinned
-webConfigurator certificate.
-
-- Deploy: `scripts/run-cmd-center.sh --tags pfsense_syslog_heal` (the
-  cmd_center role is operator-run, so a merge deploys nothing).
-- Logs: `journalctl -t pfsense-syslog-heal`, and
-  `systemctl status pfsense-syslog-heal.service` for the last run.
-- Off switch: silence the pfSense `LogSourceSilent` alert; the script only
-  acts on unsilenced alerts. To remove it, set
-  `cmd_center_pfsense_syslog_heal_enabled: false` and disable the timer.
-- The pinned certificate (`roles/monitoring/node_exporter/files/pfsense-webconfigurator.pem`)
-  **expires 2027-01-17**. When pfSense renews it, replace that file; until
-  then both this check and the pfSense version reader fail TLS.
-- Retire both guards with the OPNsense migration
-  (`docs/upgrades/opnsense-migration.md`): OPNsense sends over TCP with
-  syslog-ng, which reconnects by itself.
-
-### Restarting by hand
-
-Status > Services, restart **syslogd**, or REST API `POST /api/v2/status/service`
-with `{"id":<syslogd id from GET status/services>,"action":"restart"}`. Saving
-Status > System Logs > Settings also restarts it.
+The pfSense workarounds (Service Watchdog and `pfsense-syslog-heal`) are retired. The
+role removes the old timer where `cmd_center_pfsense_syslog_heal_enabled` is false,
+which is everywhere.

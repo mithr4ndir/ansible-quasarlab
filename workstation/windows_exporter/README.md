@@ -15,8 +15,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - Prometheus connects through the WireGuard tunnel, so it works away from home
   too. No VPN or a sleeping laptop leaves a gap, and nothing alerts on it.
 - The router must send traffic from the cluster nodes to the tunnel, not to a
-  WAN gateway. On pfSense that takes a LAN rule without a gateway above the
-  default one. OPNsense needs none, its LAN rule has no gateway.
+  WAN gateway. The OPNsense LAN rule has no gateway, so nothing is needed there.
 - The service runs as a virtual account, not as LocalSystem. The firewall rule
   admits the cluster nodes on the tunnel address and nobody else.
 - To update, change `$version` and `$sha256` in `install.ps1`. The checksum is

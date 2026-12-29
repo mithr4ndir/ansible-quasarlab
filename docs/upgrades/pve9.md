@@ -1,5 +1,7 @@
 # Proxmox VE 8.4 to 9.3 upgrade plan (pve, then pve2)
 
+**Done.** pve and pve2 run 9.3.1 (read 2026-12-29). Section 0.0 still applies to every move between them.
+
 Prepared 2026-12-14, replacing the 2026-12-13 version. Every fact below was read
 live on 2026-12-14 with read-only commands, unless it says otherwise. Re-run the
 preflight in section 2 before each window; this file goes stale.

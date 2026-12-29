@@ -1,5 +1,7 @@
 # pfSense to OPNsense configuration parity (2026-12-15)
 
+**Done 2026-12-28**, kept as a record of the move.
+
 Gating item for the physical cut-over to the spare FW4B
 ([opnsense-spare-cutover.md](opnsense-spare-cutover.md)). It answers one
 question: does the OPNsense configuration we flash, plus what the role adds in
