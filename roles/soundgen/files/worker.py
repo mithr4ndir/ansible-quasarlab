@@ -5,6 +5,7 @@ Everything this process writes is treated as untrusted by make-sound.
 """
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -52,6 +53,22 @@ def self_test(out: Path) -> None:
     (out / "selftest.json").write_text(json.dumps(result))
 
 
+PEAK = 0.9
+SILENCE = 1e-4
+
+
+def level(audio):
+    """Bring the loudest point to PEAK while the samples are still floats.
+
+    The model's level varies a lot. Cutting off samples above 1.0 turned loud
+    sounds into noise, and quiet ones lost detail when stored as 16 bits.
+    """
+    peak = float(abs(audio).max())
+    if not math.isfinite(peak):
+        raise ValueError("the model returned samples that are not numbers")
+    return (audio * (PEAK / peak) if peak > SILENCE else audio), peak
+
+
 def make(job: dict, out: Path) -> None:
     sys.path.insert(0, os.environ["SOUNDGEN_SOURCE"])
     import soundfile
@@ -65,12 +82,19 @@ def make(job: dict, out: Path) -> None:
     print(f"model loaded in {time.monotonic() - start:.1f}s", flush=True)
     for sound in job["sounds"]:
         start = time.monotonic()
-        audio = model.generate(prompt=sound["prompt"], duration=sound["seconds"], seed=sound["seed"])
+        # generate() cuts off everything above 1.0 when it decodes, so decode here.
+        latents = model.generate(
+            prompt=sound["prompt"], duration=sound["seconds"], seed=sound["seed"], return_latents=True
+        )
+        decoder = model.model.pretransform
+        with torch.no_grad():
+            audio = decoder.decode(latents.to(next(decoder.parameters()).dtype), chunked=None)
         audio = audio.detach().float().cpu()
         audio = audio[0] if audio.dim() == 3 else audio
         rate = int(model.model.sample_rate)
-        soundfile.write(str(out / f"{sound['name']}.wav"), audio.clamp(-1, 1).numpy().T, rate, subtype="PCM_16")
-        print(f"{sound['name']}: {sound['seconds']}s of sound in {time.monotonic() - start:.1f}s", flush=True)
+        audio, peak = level(audio[:, : int(sound["seconds"] * rate)])
+        soundfile.write(str(out / f"{sound['name']}.wav"), audio.numpy().T, rate, subtype="PCM_16")
+        print(f"{sound['name']}: {sound['seconds']}s of sound in {time.monotonic() - start:.1f}s, model peak {peak:.3f}", flush=True)
 
 
 if __name__ == "__main__":
