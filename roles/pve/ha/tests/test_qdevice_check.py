@@ -100,5 +100,13 @@ def test_setup_still_runs_once_from_one_node_only() -> None:
     assert "qdevice_status.stdout == 'not_configured'" in setup["when"]
 
 
+def test_retired_qdevice_is_not_set_up_again() -> None:
+    """Without this gate the hourly run re-adds it to the three-node cluster."""
+    defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    assert defaults["ha_qdevice_enabled"] is False
+    for name in ("Install corosync-qdevice package on PVE", "Setup QDevice (one-time)"):
+        assert "ha_qdevice_enabled | bool" in task(name)["when"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

@@ -895,7 +895,7 @@ this check still matters.
 # 0. Check every guest for pending cloud-init changes (section above).
 
 # 1. Confirm quorum is healthy BEFORE touching anything.
-#    Expect "Quorate: Yes" and total votes 3 (2 nodes + QDevice).
+#    Expect "Quorate: Yes" and total votes 3 (pve, pve2, pve3).
 pvecm status
 
 # 2. Move the HA master off the node being rebooted.
@@ -937,7 +937,7 @@ ha-manager status
 
 Per the decommissioning and maintenance rules, confirm after any node reboot:
 
-- `pvecm status` shows Quorate with the QDevice contributing its vote
+- `pvecm status` shows Quorate with all three nodes contributing a vote
 - all 3 etcd members are healthy, not just all 3 nodes `Ready`
 - Prometheus targets for the node and its VMs are `up`
 - no `NodeDown` or `ServiceInactive` alerts left firing in AlertManager

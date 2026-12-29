@@ -2,6 +2,14 @@
 # Cluster-wide corosync config (pmxcfs). A variable so tests can point it at a fixture.
 ha_corosync_conf: /etc/pve/corosync.conf
 
+# Whether this role installs and sets up the QDevice. Off since 2026-12-28: the
+# third node, pve3, is a VM on the NAS, and so is the QDevice, so with both the
+# NAS would hold two of four votes and a NAS outage would cost the cluster its
+# quorum. Proxmox also advises against a QDevice with an odd number of nodes.
+# Turn it back on once a fourth node has joined, never before the join: pvecm
+# refuses to add a node while a QDevice is configured.
+ha_qdevice_enabled: false
+
 # PVE 9 node-affinity rule for the GPU guest. The CRM generated it from HA
 # group gpu-vms (nodes pve2,pve, no priorities) when both nodes reached PVE 9
 # on 2026-12-16; this role owns it from then on. Non-strict: if neither node
