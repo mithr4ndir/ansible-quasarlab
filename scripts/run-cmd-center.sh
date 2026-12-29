@@ -100,6 +100,8 @@ fi
 source "${REPO_DIR}/scripts/lib/op-killswitch.sh"
 # shellcheck source=lib/op-secret-cache.sh
 source "${REPO_DIR}/scripts/lib/op-secret-cache.sh"
+# shellcheck source=lib/playbook-lock.sh
+source "${REPO_DIR}/scripts/lib/playbook-lock.sh"
 # shellcheck source=lib/proxmox-vault.sh
 source "${REPO_DIR}/scripts/lib/proxmox-vault.sh"
 
@@ -153,7 +155,7 @@ read -r -a inventory_args <<< "${INVENTORY_ARGS:-}"
 echo "=== Running ${PLAYBOOK} --limit ${limit} ${passthrough[*]} ===" | tee -a "$LOGFILE"
 tmpfile=$(mktemp)
 # tee rather than the timers' plain redirect: a human is watching this run.
-ansible-playbook "playbooks/${PLAYBOOK}" "${inventory_args[@]}" --limit "$limit" --diff \
+with_playbook_lock ansible-playbook "playbooks/${PLAYBOOK}" "${inventory_args[@]}" --limit "$limit" --diff \
     "${passthrough[@]}" 2>&1 | tee "$tmpfile"
 rc=${PIPESTATUS[0]}
 cat "$tmpfile" >> "$LOGFILE"

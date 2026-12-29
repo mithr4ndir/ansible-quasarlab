@@ -1,0 +1,39 @@
+name: deploy-ready
+
+# Says "this commit on main is ready", nothing more. command-center1 polls for
+# the record and deploys it (roles/deploy_on_merge). This job has no lab access
+# and no secret: GITHUB_TOKEN only creates the deployment record.
+#
+# "Run workflow" on main deploys again: playbooks that failed get a new try.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  # A newer commit contains the older one, so only the newest has to be marked.
+  group: deploy-ready
+  cancel-in-progress: true
+
+jobs:
+  mark:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mark the commit once its checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_ENVIRONMENT: lab
+        run: python3 scripts/deploy-ready.py

@@ -624,9 +624,9 @@ def test_no_lock_file_means_no_window(tmp_path):
 @pytest.mark.parametrize("runner", ["run-proxmox.sh", "run-security.sh"])
 def test_the_timer_runners_pass_the_limit_to_every_playbook(runner):
     text = (REPO / "scripts" / runner).read_text()
-    calls = re.findall(r"^\s*ansible-playbook .*$", text, re.M)
+    calls = re.findall(r"^\s*(?:with_playbook_lock )?ansible-playbook .*$", text, re.M)
     assert calls and all('${MAINTENANCE_LIMIT:+"$MAINTENANCE_LIMIT"}' in c for c in calls)
-    first_call = re.search(r"^\s*ansible-playbook ", text, re.M).start()
+    first_call = re.search(r"^\s*(?:with_playbook_lock )?ansible-playbook ", text, re.M).start()
     assert text.index("maintenance_limit_args)") < first_call
 
 

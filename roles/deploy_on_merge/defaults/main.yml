@@ -1,0 +1,41 @@
+---
+# report: say what a merge would run, and run nothing.
+# live:   run it.
+deploy_on_merge_mode: report
+
+deploy_on_merge_repository: mithr4ndir/ansible-quasarlab
+deploy_on_merge_remote: "https://github.com/{{ deploy_on_merge_repository }}.git"
+# Must match DEPLOY_ENVIRONMENT in .github/workflows/deploy-ready.yml.
+deploy_on_merge_environment: lab
+
+# Playbooks that a merge may run by itself, in run order, with their wrapper.
+# SECURITY: an allowlist. A playbook that is not here never runs by itself; a
+# merge that affects it is reported as waiting for a manual run. Never add one
+# that can reboot, reformat or cut the network.
+deploy_on_merge_automatic:
+  proxmox.yml: run-proxmox.sh
+  deploy-ha.yml: run-proxmox.sh
+  lb_setup.yml: run-proxmox.sh
+  authentik.yml: run-proxmox.sh
+  jellyfin.yml: run-proxmox.sh
+  scanner.yml: run-proxmox.sh
+  crowdsec.yml: run-security.sh
+  soundgen.yml: run-proxmox.sh
+  uptime-kuma.yml: run-uptime-kuma.sh
+  wazuh.yml: run-security.sh
+  vm_baseline.yml: run-proxmox.sh
+  monitoring.yml: run-proxmox.sh
+  ara.yml: run-proxmox.sh
+  # Last: it can install a new version of this service.
+  cmd_center.yml: run-cmd-center.sh
+
+deploy_on_merge_state_root: /var/lib/ansible-quasarlab
+deploy_on_merge_root: "{{ deploy_on_merge_state_root }}/deploy-on-merge"
+deploy_on_merge_timer_checkout: "{{ deploy_on_merge_state_root }}/repo"
+deploy_on_merge_prom_file: /var/lib/node_exporter/textfiles/deploy_on_merge.prom
+
+# Optional, to show results on GitHub: the 1Password reference of a fine-grained
+# token for this repository only, with "Deployments: read and write" and nothing
+# else. Without it the service still deploys, and polls less often.
+deploy_on_merge_token_op_reference: ""
+deploy_on_merge_token_slug: github_deploy_status_token

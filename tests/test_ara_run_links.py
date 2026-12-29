@@ -61,6 +61,7 @@ COPIED = [
     "scripts/lib/sync-repo.sh",
     "scripts/lib/op-killswitch.sh",
     "scripts/lib/op-secret-cache.sh",
+    "scripts/lib/playbook-lock.sh",
     "scripts/lib/proxmox-vault.sh",
     "scripts/lib/maintenance-window.sh",
     "scripts/lib/ara-run-links.sh",
@@ -262,6 +263,7 @@ class Sandbox(unittest.TestCase):
             "OP_KILLSWITCH_STATE_DIR": str(self.tmp / "state"),
             "OP_KILLSWITCH_METRIC_FILE": str(self.textfiles / "killswitch.prom"),
             "OP_SECRET_CACHE_DIR": str(self.cache),
+            "ANSIBLE_PLAYBOOK_LOCK": str(self.tmp / "playbook.lock"),
             "MAINTENANCE_STATE_DIR": str(self.tmp / "maintenance"),
         }
 

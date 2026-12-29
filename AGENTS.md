@@ -15,6 +15,9 @@ command-center1 itself. Changes here reach real machines on a timer, so treat a 
   `ansible-proxmox.timer` fires hourly (`proxmox`, `vm_baseline`, `monitoring`,
   `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner`); `ansible-security.timer` every 30
   minutes (`wazuh`, `crowdsec`). A push to `main` deploys within the hour.
+- `deploy-on-merge.service` deploys a merge within minutes, only the playbooks it affects and
+  only those on its allowlist, once `deploy_on_merge_mode` is `live`. In `report` mode it only
+  logs. See `docs/deploy-on-merge.md`.
 - One `ansible-maintenance-<window>.timer` per maintenance window patches and reboots
   hosts, from the same checkout. See `docs/maintenance-windows.md`.
 - Both directions of that matter: edits in `~/code` do not deploy until pushed, and

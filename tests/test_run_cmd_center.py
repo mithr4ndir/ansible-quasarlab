@@ -51,6 +51,7 @@ COPIED = [
     "scripts/lib/sync-repo.sh",
     "scripts/lib/op-killswitch.sh",
     "scripts/lib/op-secret-cache.sh",
+    "scripts/lib/playbook-lock.sh",
     "scripts/lib/proxmox-vault.sh",
     "playbooks/cmd_center.yml",
 ]
@@ -176,6 +177,7 @@ class WrapperSandbox(unittest.TestCase):
             "OP_KILLSWITCH_STATE_DIR": str(self.state),
             "OP_KILLSWITCH_METRIC_FILE": str(self.tmp / "textfiles" / "killswitch.prom"),
             "OP_SECRET_CACHE_DIR": str(self.cache),
+            "ANSIBLE_PLAYBOOK_LOCK": str(self.tmp / "playbook.lock"),
             "FAKE_LOG": str(self.fake_log),
         }
 

@@ -1,0 +1,26 @@
+[Unit]
+Description=Deploy merged code ({{ deploy_on_merge_mode }})
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User={{ ansible_user }}
+Group={{ ansible_user }}
+# Its own SSH socket directory, for the reason given in ansible-proxmox.service.
+RuntimeDirectory=ansible-cp-deploy
+Environment=ANSIBLE_SSH_CONTROL_PATH_DIR=/run/ansible-cp-deploy
+Environment=HOME=/home/{{ ansible_user }}
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+{% if deploy_on_merge_token_op_reference %}
+ExecStartPre=-/usr/local/lib/deploy-on-merge/fetch-token.sh {{ deploy_on_merge_timer_checkout }}/scripts/lib {{ deploy_on_merge_token_slug }} "{{ deploy_on_merge_token_op_reference }}"
+{% endif %}
+ExecStart=/usr/local/lib/deploy-on-merge/deploy_on_merge.py run
+Restart=always
+RestartSec=5
+# A stop reaches only the service, which finishes the running playbook first.
+KillMode=mixed
+TimeoutStopSec=600
+
+[Install]
+WantedBy=multi-user.target
