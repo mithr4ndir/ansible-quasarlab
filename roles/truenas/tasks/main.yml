@@ -115,7 +115,16 @@
   ansible.builtin.shell:
     cmd: |
       set -o pipefail
-      ls -1 /dev/sd? 2>/dev/null || true
+      for dev in /dev/sd?; do
+        [ -e "$dev" ] || continue
+        sys="/sys/class/block/${dev##*/}"
+        # An IP KVM's empty virtual USB stick is not a disk, and smartctl
+        # fails on it. Same rule as files/zfs-smart-textfile.sh.
+        if [[ "$(readlink -f "$sys")" == */usb[0-9]* && "$(cat "$sys/size")" == 0 ]]; then
+          continue
+        fi
+        echo "$dev"
+      done
     executable: /bin/bash
   register: truenas_sata_disks
   changed_when: false
