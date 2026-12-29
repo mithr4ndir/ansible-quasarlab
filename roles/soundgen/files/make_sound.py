@@ -26,6 +26,8 @@ import uuid
 import wave
 from pathlib import Path
 
+# The same names as in vars/main.yml.
+USER = "soundgen"
 JOBS = Path("/var/lib/soundgen/jobs")
 LOCK = "/run/soundgen.lock"
 MAX_INPUT = 64 * 1024
@@ -121,7 +123,7 @@ def run_job(job, collect):
         os.chmod(folder / "job.json", 0o640)
         out = folder / "out"
         out.mkdir(mode=0o700)
-        shutil.chown(out, "soundgen", "soundgen")
+        shutil.chown(out, USER, USER)
         done = subprocess.run(["systemctl", "start", unit], capture_output=True, text=True)
         log = subprocess.run(["journalctl", "-u", unit, "-o", "cat", "--no-pager", "_SYSTEMD_UNIT=" + unit], capture_output=True, text=True, errors="replace").stdout
         if log.strip():

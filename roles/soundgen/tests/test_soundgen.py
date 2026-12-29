@@ -15,6 +15,7 @@ import wave
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROLE = Path(__file__).resolve().parents[1]
 
@@ -185,3 +186,12 @@ def test_bad_prompts_are_refused(sound, line):
 )
 def test_the_unit_keeps_its_locks(line):
     assert line in (ROLE / "templates/soundgen@.service.j2").read_text().splitlines()
+
+
+def test_launcher_agrees_with_the_role(sound):
+    """make-sound has the names written into it, so they must not be settings."""
+    fixed = yaml.safe_load((ROLE / "vars" / "main.yml").read_text())
+    settings = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    assert str(sound.JOBS) == f"{fixed['soundgen_state_dir']}/jobs"
+    assert sound.USER == fixed["soundgen_user"]
+    assert not fixed.keys() & settings.keys()

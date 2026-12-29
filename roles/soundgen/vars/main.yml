@@ -1,0 +1,10 @@
+---
+# Fixed, not settings: files/make_sound.py runs as root and has the same account
+# and directory written into it, so it never takes them from outside.
+soundgen_user: soundgen
+# Downloads only. Has network, never runs the model.
+soundgen_fetch_user: soundgen-fetch
+
+soundgen_app_dir: /opt/soundgen
+soundgen_state_dir: /var/lib/soundgen
+soundgen_model_dir: /var/lib/soundgen-model
