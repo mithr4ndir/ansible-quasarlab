@@ -52,10 +52,19 @@ map $uri $ql_acme_challenge {
     "~^/\.well-known/acme-challenge/" 1;
 }
 
-# Deny only a LAN-only host (1), from outside (0), not an ACME check (0).
-map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge" $ql_lan_only_deny {
+# $uri has no query string and is decoded and normalized.
+map "$host$uri" $ql_lan_only_public {
     default 0;
-    "100" 1;
+{% for path in npm_access_log_lan_only_public_paths %}
+    "{{ path }}" 1;
+{% endfor %}
+}
+
+# Deny only a LAN-only host (1), from outside (0), not an ACME check (0) and not
+# a public path (0).
+map "$ql_lan_only_host$ql_from_lan$ql_acme_challenge$ql_lan_only_public" $ql_lan_only_deny {
+    default 0;
+    "1000" 1;
 }
 
 # Hosts whose own passwords work only from the LAN and VPN

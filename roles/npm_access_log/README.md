@@ -16,6 +16,8 @@ answer 403 to any client outside `npm_access_log_lan_only_sources` (LAN, OpenVPN
 WireGuard), except on `/.well-known/acme-challenge/` so certificates still
 renew. This is the code equivalent of an NPM access list, which would otherwise
 live only in NPM's database. `wazuh.herro.me` is the first (issue #243).
+`npm_access_log_lan_only_public_paths` lists exact paths of such a host that stay
+open to everyone, for example the counting endpoint of GoatCounter.
 
 `npm_access_log_no_metrics_hosts` answer 403 on `/metrics` to everyone, and
 `npm_access_log_https_only_hosts` redirect HTTP to HTTPS and send HSTS. Do not
