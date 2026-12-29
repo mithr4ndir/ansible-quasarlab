@@ -120,23 +120,57 @@ echo "y" > "$T/live/memory/a.md"
 run
 check "unpushed local commit kept on live main" '[ "$(git -C "$T/live" rev-parse HEAD)" = "$head" ]'
 
-# --- 9. upstream NON-memory changes: live HEAD stays put, no phantom reverts --
-setup
-git clone -q "$T/remote.git" "$T/other" 2>/dev/null
-git -C "$T/other" config user.name o; git -C "$T/other" config user.email o@o
-echo "script v2 merged elsewhere" > "$T/other/bin/tool.sh"
-echo "new unit" > "$T/other/bin/new-unit.service"
-git -C "$T/other" add -A; git -C "$T/other" commit -qm upstream; git -C "$T/other" push -q origin main
-head="$(git -C "$T/live" rev-parse HEAD)"
-echo "z" > "$T/live/memory/a.md"
+# Another machine merges non-memory changes: one edit, one new file, one removal.
+upstream_change() {
+    git clone -q "$T/remote.git" "$T/other" 2>/dev/null
+    git -C "$T/other" config user.name o; git -C "$T/other" config user.email o@o
+    echo "script v2 merged elsewhere" > "$T/other/bin/tool.sh"
+    echo "new unit" > "$T/other/bin/new unit.service"
+    git -C "$T/other" rm -q bin/old.sh
+    git -C "$T/other" add -A; git -C "$T/other" commit -qm upstream; git -C "$T/other" push -q origin main
+}
+setup_with_old() {
+    setup
+    echo "going away" > "$T/live/bin/old.sh"; echo "v1" > "$T/live/bin/mine.sh"
+    git -C "$T/live" add -A; git -C "$T/live" commit -qm old; git -C "$T/live" push -q origin main
+}
+at_main() { [ "$(git -C "$T/live" rev-parse HEAD)" = "$(git --git-dir="$T/remote.git" rev-parse main)" ]; }
+
+# --- 9. upstream NON-memory changes are pulled, other local edits kept ---------
+setup_with_old; upstream_change
+echo "my edit" > "$T/live/bin/mine.sh"; echo "z" > "$T/live/memory/a.md"
 run; rc=$?
-check "sync still succeeds with unpulled upstream changes" '[ $rc -eq 0 ] && [ "$(remote_file memory/a.md)" = "z" ]'
-check "live HEAD not moved past non-memory upstream changes" '[ "$(git -C "$T/live" rev-parse HEAD)" = "$head" ]'
-check "no phantom revert or deletion in live status" '! git -C "$T/live" status --porcelain | grep -qE "bin/(tool.sh|new-unit)"'
-check "upstream non-memory change kept on origin/main" '[ "$(remote_file bin/tool.sh)" = "script v2 merged elsewhere" ]'
+check "sync succeeds and pushes memory alongside upstream changes" '[ $rc -eq 0 ] && [ "$(remote_file memory/a.md)" = "z" ]'
+check "live HEAD reached origin/main" 'at_main'
+check "upstream edit pulled" '[ "$(cat "$T/live/bin/tool.sh")" = "script v2 merged elsewhere" ]'
+check "upstream new file pulled" '[ "$(cat "$T/live/bin/new unit.service")" = "new unit" ]'
+check "upstream removal applied" '[ ! -e "$T/live/bin/old.sh" ]'
+check "unrelated local edit is the only change left" '[ "$(cat "$T/live/bin/mine.sh")" = "my edit" ] && [ "$(git -C "$T/live" status --porcelain)" = " M bin/mine.sh" ]'
 : > "$T/gh.log"
 run
 check "next run does not re-push the same memory change" '[ ! -s "$T/gh.log" ]'
+
+# --- 10. the same file edited here and upstream: nothing moves -----------------
+setup_with_old; upstream_change
+echo "my own version" > "$T/live/bin/tool.sh"; echo "z" > "$T/live/memory/a.md"
+head="$(git -C "$T/live" rev-parse HEAD)"
+run; rc=$?
+check "memory still syncs when a file clashes" '[ $rc -eq 0 ] && [ "$(remote_file memory/a.md)" = "z" ]'
+check "clashing local edit kept" '[ "$(cat "$T/live/bin/tool.sh")" = "my own version" ]'
+check "HEAD not moved and nothing half pulled" '[ "$(git -C "$T/live" rev-parse HEAD)" = "$head" ] && [ -e "$T/live/bin/old.sh" ] && [ ! -e "$T/live/bin/new unit.service" ]'
+check "the clash is named in the log" 'grep -q "bin/tool.sh was changed both here and on origin/main" "$T/out.log"'
+
+# --- 11. an untracked file where upstream added one is a clash too -------------
+setup_with_old; upstream_change
+echo "mine, never committed" > "$T/live/bin/new unit.service"
+run
+check "untracked file not overwritten" '[ "$(cat "$T/live/bin/new unit.service")" = "mine, never committed" ] && ! at_main'
+
+# --- 12. a local edit that was merged upstream stops counting as an edit -------
+setup_with_old; upstream_change
+echo "script v2 merged elsewhere" > "$T/live/bin/tool.sh"
+run
+check "merged local edit lets HEAD move and leaves the checkout clean" 'at_main && [ -z "$(git -C "$T/live" status --porcelain)" ]'
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]
