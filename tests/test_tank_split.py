@@ -197,7 +197,7 @@ def test_datasets_keep_todays_tank_properties():
 
 def test_snapshot_tasks_match_tanks_and_exports_match_todays():
     snaps = {s["dataset"]: (s["lifetime_value"], s["lifetime_unit"], s["schedule"]["hour"]) for s in D["truenas_tank_split_snapshot_tasks"]}
-    assert snaps == {"flash/proxmox_plugin": (1, "WEEK", "*"), "flash/k8s": (1, "MONTH", "0")}
+    assert snaps == {"flash/proxmox_plugin": (2, "DAY", "*"), "flash/k8s": (1, "MONTH", "0")}
     shares = {s["path"]: s for s in D["truenas_tank_split_nfs_shares"]}
     assert shares["/mnt/flash/k8s"]["networks"] == ["192.168.1.0/24"]
     assert (shares["/mnt/flash/k8s"]["maproot_user"], shares["/mnt/flash/k8s"]["maproot_group"]) == ("media", "media")
@@ -448,8 +448,8 @@ def test_seed_is_a_known_step_between_objects_and_remove_log():
 # (seen 2026-12-17: 38 of 45 zvols on tank/replica, 4 of the 7 missing were these).
 
 LIVE_TASKS = (
-    '[{"id": 4, "dataset": "flash/proxmox_plugin", "allow_empty": false},'
-    ' {"id": 5, "dataset": "flash/k8s", "allow_empty": true}]'
+    '[{"id": 4, "dataset": "flash/proxmox_plugin", "allow_empty": false, "lifetime_value": 2, "lifetime_unit": "DAY"},'
+    ' {"id": 5, "dataset": "flash/k8s", "allow_empty": true, "lifetime_value": 1, "lifetime_unit": "MONTH"}]'
 )
 
 
@@ -460,21 +460,22 @@ def test_vm_snapshot_task_takes_empty_snapshots():
 
 
 def updates(stdout: str) -> list:
-    t = task("objects.yml", "Work out which existing snapshot tasks need allow_empty changed")
+    t = task("objects.yml", "Work out which existing snapshot tasks need changing")
     return templar(base_vars(ts_snaptasks={"stdout": stdout})).template(t["ansible.builtin.set_fact"]["ts_snaptask_updates"])
 
 
 def test_existing_task_with_the_wrong_allow_empty_is_updated():
-    t = task("objects.yml", "Set allow_empty on the existing snapshot tasks that differ")
+    t = task("objects.yml", "Update the existing snapshot tasks that differ")
     assert t["loop"] == "{{ ts_snaptask_updates }}"
     v = base_vars()
     items = updates(LIVE_TASKS)
     # only task 4 differs today; task 5 already matches and is left alone
-    assert [(i["id"], i["allow_empty"]) for i in items] == [(4, True)]
+    assert [(i["id"], i["payload"]["allow_empty"]) for i in items] == [(4, True)]
     argv = t["ansible.builtin.command"]["argv"]
     assert argv[2] == "pool.snapshottask.update"
     assert templar({**v, "item": items[0]}).template(argv[3]) == "4"
-    assert __import__("json").loads(templar({**v, "item": items[0]}).template(argv[4])) == {"allow_empty": True}
+    assert __import__("json").loads(templar({**v, "item": items[0]}).template(argv[4])) == {
+        "allow_empty": True, "lifetime_value": 2, "lifetime_unit": "DAY"}
     assert "not ansible_check_mode" in t["when"]
 
 
@@ -486,7 +487,14 @@ def test_matching_tasks_are_not_updated():
     assert updates('[{"id": 3, "dataset": "tank/proxmox_plugin", "allow_empty": false}]') == []
 
 
-# --- replica retention matches the source (space review 2026-12-17) ----------
+def test_existing_task_with_the_old_week_is_shortened():
+    live = LIVE_TASKS.replace('"allow_empty": false', '"allow_empty": true').replace(
+        '"lifetime_value": 2, "lifetime_unit": "DAY"', '"lifetime_value": 1, "lifetime_unit": "WEEK"')
+    assert [(i["id"], i["payload"]["lifetime_value"], i["payload"]["lifetime_unit"]) for i in updates(live)] == [
+        (4, 2, "DAY")]
+
+
+# --- replica retention outlasts the source (space review 2026-12-17) ----------
 
 LIVE_REPL = '[{"id": 1, "retention_policy": "CUSTOM", "lifetime_value": 2, "lifetime_unit": "WEEK"}]'
 
@@ -500,13 +508,14 @@ def repl_update(stdout: str):
 def test_replica_keeps_the_same_week_as_the_source():
     r = D["truenas_tank_split_replication"]
     src = {s["dataset"]: s for s in D["truenas_tank_split_snapshot_tasks"]}[r["source"]]
-    assert (r["lifetime_value"], r["lifetime_unit"]) == (1, "WEEK")
-    assert (r["lifetime_value"], r["lifetime_unit"]) == (src["lifetime_value"], src["lifetime_unit"])
+    assert (r["lifetime_value"], r["lifetime_unit"]) == (3, "DAY")
+    # Longer than the source, so a missed night still leaves a common snapshot.
+    assert src["lifetime_unit"] == "DAY" and r["lifetime_value"] > src["lifetime_value"]
 
 
 def test_live_two_week_replication_is_updated_to_one_week():
     u = repl_update(LIVE_REPL)
-    assert u == {"id": 1, "payload": {"retention_policy": "CUSTOM", "lifetime_value": 1, "lifetime_unit": "WEEK"}}
+    assert u == {"id": 1, "payload": {"retention_policy": "CUSTOM", "lifetime_value": 3, "lifetime_unit": "DAY"}}
     t = task("objects.yml", "Set the retention on the existing replication")
     argv = t["ansible.builtin.command"]["argv"]
     v = base_vars(ts_repl_update=u)
@@ -518,7 +527,8 @@ def test_live_two_week_replication_is_updated_to_one_week():
 
 
 def test_matching_or_absent_replication_is_left_alone():
-    assert repl_update(LIVE_REPL.replace('"lifetime_value": 2', '"lifetime_value": 1')) == {}
+    assert repl_update(LIVE_REPL.replace('"lifetime_value": 2, "lifetime_unit": "WEEK"',
+                                         '"lifetime_value": 3, "lifetime_unit": "DAY"')) == {}
     assert repl_update("[]") == {}
     t = task("objects.yml", "Set the retention on the existing replication")
     assert evaluate(t["when"], base_vars(ts_repl_update={}, ansible_check_mode=False)) is False
@@ -527,7 +537,8 @@ def test_matching_or_absent_replication_is_left_alone():
 def test_a_unit_or_policy_difference_is_also_reconciled():
     assert repl_update(LIVE_REPL.replace('"lifetime_value": 2, "lifetime_unit": "WEEK"',
                                          '"lifetime_value": 1, "lifetime_unit": "MONTH"'))["id"] == 1
-    assert repl_update(LIVE_REPL.replace('"CUSTOM"', '"SOURCE"').replace('"lifetime_value": 2', '"lifetime_value": 1'))["id"] == 1
+    assert repl_update(LIVE_REPL.replace('"CUSTOM"', '"SOURCE"').replace('"lifetime_value": 2, "lifetime_unit": "WEEK"',
+                                         '"lifetime_value": 3, "lifetime_unit": "DAY"'))["id"] == 1
 
 
 # --- retire_tank_k8s: destroys tank/k8s and nothing else ----------------------
