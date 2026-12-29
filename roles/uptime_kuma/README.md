@@ -219,6 +219,10 @@ man's switch. Start the timer again to clear it.
 `gpu-job-ephemeral` whose `expires-<epoch>` tag has passed. It uses the same
 `linode_gpu_job.py` as the cmd center, from a different machine on purpose.
 
+If Linode's API answers with a server error, the run ends with exit code 75 and
+the unit does not count as failed: `LinodeApiDown` reports that. Everything else
+(bad token, no network, a VM that could not be deleted) still fails the unit.
+
 The token (1Password, Infrastructure vault, `Linode GPU Job Token`, scope
 `linodes:read_write` only) is encrypted on vm117 with `systemd-creds`. Store or
 rotate it from a machine with `op`, so it never touches a disk in the clear:
