@@ -196,6 +196,13 @@ emit_vdev_latency() {
     # without it a test silently iterates the real disks of whatever host it
     # runs on, which passes or fails depending on the hardware present.
     for dev in ${SMART_DEV_GLOB:-/dev/sd?}; do
+        # An IP KVM presents an empty virtual USB stick, which has no SMART and
+        # is not a drive. Both conditions are needed: a SATA disk that is
+        # failing can also report no size, and that one must still alert.
+        if [[ "$(readlink -f "$SYS_CLASS_BLOCK/$(basename "$dev")" 2>/dev/null)" == */usb[0-9]* ]] &&
+           [ "$(cat "$SYS_CLASS_BLOCK/$(basename "$dev")/size" 2>/dev/null)" = 0 ]; then
+            continue
+        fi
         [ -e "$dev" ] || continue
         d="${dev##*/}"
         bay="$(disk_bay "$d")"
