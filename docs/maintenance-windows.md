@@ -88,11 +88,7 @@ runs `playbooks/maintenance-window.yml -e maintenance_window=<window>`:
    | k8s | `k8s_reboot_gates.yml`: nodes Ready with this boot ID, etcd and API pods ready and newer than the reboot, `/readyz` on the node, all etcd members voting and healthy, HAProxy reports the backend UP |
    | lb | haproxy and keepalived active on both, the VIP held exactly once, `/readyz` through the VIP. Before touching one, the same on the other. |
    | pbs | `/mnt/datastore/lab` mounted, PBS lists datastore `lab` |
-   | proxmox | Quorate, the nodes online are exactly the hosts in the `proxmox` group, no node in HA maintenance mode |
-
-   **Open:** pve3 and pve4 joined the cluster but are in the group `pve_monitored`. The
-   proxmox gate compares with `proxmox` only (`playbooks/tasks/maintenance_gates_proxmox.yml`),
-   so it cannot pass until that check changes.
+   | proxmox | Quorate, every host in the `proxmox` and `pve_monitored` groups is online, no node in HA maintenance mode |
 
 5. **Expire** the silences.
 

@@ -17,6 +17,7 @@ Run from the repo root:
 from __future__ import annotations
 
 import itertools
+import json
 import re
 import shutil
 import subprocess
@@ -627,3 +628,24 @@ def test_the_timer_runners_pass_the_limit_to_every_playbook(runner):
     assert calls and all('${MAINTENANCE_LIMIT:+"$MAINTENANCE_LIMIT"}' in c for c in calls)
     first_call = re.search(r"^\s*ansible-playbook ", text, re.M).start()
     assert text.index("maintenance_limit_args)") < first_call
+
+
+def test_proxmox_gate_counts_every_cluster_node():
+    """pve3 and pve4 joined the cluster but sit in pve_monitored, so comparing the
+    online nodes with `proxmox` alone could never be true and no window could start."""
+    from jinja2.nativetypes import NativeEnvironment
+
+    tasks = yaml.safe_load((Path(__file__).resolve().parents[1] / "playbooks/tasks/maintenance_gates_proxmox.yml").read_text())
+    gate = next(t for t in tasks if t["name"] == "Gate on every Proxmox node online")
+    env = NativeEnvironment()
+    env.filters["from_json"] = json.loads
+    check = env.compile_expression(gate["until"])
+    groups = {"proxmox": ["pve", "pve2"], "pve_monitored": ["pve3", "pve4"]}
+
+    def passes(down=()):
+        nodes = [{"node": n, "status": "offline" if n in down else "online"} for n in ("pve4", "pve", "pve3", "pve2")]
+        return check(mw_pve_nodes={"rc": 0, "stdout": json.dumps(nodes)}, groups=groups)
+
+    assert passes()
+    assert not passes(down=("pve4",))
+    assert not passes(down=("pve2",))
