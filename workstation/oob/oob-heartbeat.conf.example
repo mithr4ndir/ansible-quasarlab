@@ -1,0 +1,7 @@
+# Copy to /etc/oob-heartbeat.conf on the router, then: chmod 600
+# The ping URL is a secret. Keep the real one in 1Password, never in git.
+PING_URL='https://hc-ping.com/REPLACE-WITH-THE-CHECK-ID'
+# Address of the KVM on the cellular router's own network.
+KVM_URL='https://REPLACE-WITH-THE-KVM-ADDRESS/'
+# Logical network of the modem. To list the names: ubus list 'network.interface.*'
+CELL_NETWORK='REPLACE-WITH-THE-MODEM-NETWORK'

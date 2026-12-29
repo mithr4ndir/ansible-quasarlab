@@ -1,0 +1,3 @@
+# Copied to the router as they are: with CRLF the shell there cannot run them.
+oob-heartbeat.sh text eol=lf
+oob-heartbeat.conf.example text eol=lf
