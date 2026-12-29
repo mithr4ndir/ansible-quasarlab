@@ -1,0 +1,13 @@
+---
+# Sound effects model on llm1, in a sandbox. Operator-run, not on a timer.
+#
+#   ansible-playbook playbooks/soundgen.yml
+#
+# The model files are a separate step, because they need a Hugging Face token
+# from an account that has accepted the licence:
+#   op read op://VAULT/ITEM/credential | ssh llm1 sudo soundgen-fetch
+- name: Sandboxed sound effects model
+  hosts: llm
+  become: true
+  roles:
+    - soundgen

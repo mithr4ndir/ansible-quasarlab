@@ -1,0 +1,18 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Downloads the pinned model files. The token comes in on stdin, is held in
+# memory only, and goes to huggingface.co and nowhere else:
+#   op read op://VAULT/ITEM/credential | ssh HOST sudo soundgen-fetch
+# May reach the internet but not the lab. 127.0.0.0/8 is the local DNS resolver.
+set -eu
+exec systemd-run --quiet --pipe --wait --collect --unit=soundgen-fetch \
+  -p User={{ soundgen_fetch_user }} -p Group={{ soundgen_user }} \
+  -p ProtectSystem=strict -p ProtectHome=true -p PrivateTmp=true -p PrivateDevices=true \
+  -p ReadWritePaths={{ soundgen_model_dir }} -p InaccessiblePaths=-/srv/models \
+  -p NoNewPrivileges=true -p CapabilityBoundingSet= -p RestrictSUIDSGID=true \
+  -p RestrictNamespaces=true -p LockPersonality=true -p UMask=0027 -p LimitCORE=0 \
+  -p IPAddressAllow=127.0.0.0/8 \
+  -p "IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10" \
+  -p MemoryMax=1G -p TasksMax=32 -p RuntimeMaxSec=7200 \
+  /usr/bin/python3 -I -B {{ soundgen_app_dir }}/fetch_model.py \
+  {{ soundgen_app_dir }}/manifest.json {{ soundgen_model_dir }}

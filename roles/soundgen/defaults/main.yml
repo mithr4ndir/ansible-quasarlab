@@ -1,0 +1,28 @@
+---
+# Sound effects model on llm1, run as untrusted software.
+#
+# The model weights and about fifty Python packages come from the internet, so
+# the process that runs them gets its own account, no network at all, and one
+# writable directory per job. See templates/soundgen@.service.j2.
+soundgen_user: soundgen
+# Downloads only. Has network, never runs the model.
+soundgen_fetch_user: soundgen-fetch
+
+soundgen_app_dir: /opt/soundgen
+soundgen_state_dir: /var/lib/soundgen
+soundgen_model_dir: /var/lib/soundgen-model
+
+# Every download is pinned by commit or checksum. Python packages are pinned by
+# hash in files/uv.lock. Nothing in there was younger than two weeks when it was
+# locked (exclude-newer in files/pyproject.toml), because most hijacked releases
+# are caught within days.
+soundgen_uv_version: 0.14.0
+soundgen_uv_sha256: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+soundgen_uv: "{{ soundgen_app_dir }}/uv/{{ soundgen_uv_version }}/uv"
+soundgen_source_repo: https://github.com/Stability-AI/stable-audio-3.git
+soundgen_source_commit: 4007b6f2987bcb760626c2b4ae3e3541753984e9
+
+# Half the guest, so llama-server stays usable next to it.
+soundgen_threads: 12
+soundgen_memory_max: 16G
+soundgen_timeout_secs: 1800

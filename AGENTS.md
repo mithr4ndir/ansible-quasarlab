@@ -63,6 +63,7 @@ pytest roles/op_ratelimit_collector/tests
 pytest roles/pbs/tests                      # backup freshness collector, pull replication
 pytest roles/pve/gpu_passthrough/tests
 pytest roles/pve/ha/tests                   # QDevice config check, keep qdevice running
+pytest roles/soundgen/tests                 # model downloads refused on mismatch, sandbox output not trusted
 pytest roles/truenas/tests                  # UGREEN IT8613 watchdog disable, SSD autotrim
 pytest roles/unattended_upgrades/tests
 pytest roles/uptime_kuma/tests

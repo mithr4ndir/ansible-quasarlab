@@ -1,0 +1,64 @@
+# {{ ansible_managed }}
+# One job: %i is a directory under {{ soundgen_state_dir }}/jobs. Started by make-sound.
+[Unit]
+Description=Sound effects model, sandboxed (job %i)
+
+[Service]
+Type=oneshot
+User={{ soundgen_user }}
+Group={{ soundgen_user }}
+WorkingDirectory={{ soundgen_state_dir }}/jobs/%i/out
+ExecStart={{ soundgen_app_dir }}/env/.venv/bin/python -I -B {{ soundgen_app_dir }}/worker.py {{ soundgen_state_dir }}/jobs/%i
+TimeoutStartSec={{ soundgen_timeout_secs }}
+Environment=HOME={{ soundgen_state_dir }}/jobs/%i/out
+Environment=HF_HUB_CACHE={{ soundgen_model_dir }}/hub HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1
+Environment=SOUNDGEN_THREADS={{ soundgen_threads }} SOUNDGEN_SOURCE={{ soundgen_app_dir }}/src
+
+# No network: an empty network namespace, and no way to open an internet
+# socket in the first place.
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+# Files: the whole system read-only, home directories and other services'
+# data hidden, one writable directory.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths={{ soundgen_state_dir }}/jobs/%i/out
+# The leading dash skips a path that does not exist.
+InaccessiblePaths=-/srv/models -/etc/ssh -/run/dbus -/run/systemd/private -/var/log -/var/backups
+UMask=0077
+
+# No way to gain rights.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+PrivateIPC=true
+KeyringMode=private
+# MemoryDenyWriteExecute is left off on purpose: PyTorch compiles its fast CPU
+# kernels at run time and needs memory that is writable and then executable.
+
+# Cannot starve llama-server.
+CPUQuota={{ (soundgen_threads | int) * 100 }}%
+CPUWeight=20
+IOWeight=20
+MemoryMax={{ soundgen_memory_max }}
+MemorySwapMax=0
+TasksMax=256
