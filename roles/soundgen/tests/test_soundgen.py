@@ -193,3 +193,38 @@ def test_launcher_agrees_with_the_role(sound):
     assert str(sound.JOBS) == f"{fixed['soundgen_state_dir']}/jobs"
     assert sound.USER == fixed["soundgen_user"]
     assert not fixed.keys() & settings.keys()
+
+
+# The level of a finished sound
+
+
+class Samples(list):
+    """Just enough of a tensor for worker.level, so the tests need no torch."""
+
+    def __abs__(self):
+        return Samples(abs(x) for x in self)
+
+    def __mul__(self, factor):
+        return Samples(x * factor for x in self)
+
+    def max(self):
+        return max(self)
+
+
+@pytest.mark.parametrize("loudest", [0.002, 0.5, 1.0, 7.0])
+def test_loud_and_quiet_sounds_are_scaled_not_cut_off(loudest):
+    before = Samples([0.0, loudest / 2, -loudest, loudest / 4])
+    after, peak = load("worker").level(before)
+    assert peak == loudest
+    assert after == pytest.approx([0.0, 0.45, -0.9, 0.225])
+
+
+def test_near_silence_is_not_blown_up_into_noise():
+    quiet = Samples([0.0, 0.00005, -0.00005])
+    assert load("worker").level(quiet)[0] == quiet
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_broken_samples_are_refused(bad):
+    with pytest.raises(ValueError):
+        load("worker").level(Samples([bad, bad]))
