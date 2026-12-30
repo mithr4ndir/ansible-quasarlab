@@ -5,6 +5,7 @@
   'environment': deploy_on_merge_environment,
   'root': deploy_on_merge_root,
   'automatic': deploy_on_merge_automatic,
+  'manual_parts': deploy_on_merge_manual_parts,
   'inventories': [deploy_on_merge_timer_checkout ~ '/inventory-cache.ini'],
   'vault_pass': deploy_on_merge_timer_checkout ~ '/.vault_pass',
   'maintenance_lock': deploy_on_merge_state_root ~ '/maintenance/window.lock',

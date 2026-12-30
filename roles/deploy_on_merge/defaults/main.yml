@@ -29,6 +29,15 @@ deploy_on_merge_automatic:
   # Last: it can install a new version of this service.
   cmd_center.yml: run-cmd-center.sh
 
+# Parts of those playbooks that never run by themselves. These two replace every
+# object of the cluster network and of Argo CD on each run, changed or not. A
+# change to these roles waits for a manual run under the given name.
+deploy_on_merge_manual_parts:
+  cmd_center.yml:
+    name: cmd_center-cluster
+    roles: [k8s/cni, k8s/argocd]
+    args: [--skip-tags, "calico,argocd"]
+
 deploy_on_merge_state_root: /var/lib/ansible-quasarlab
 deploy_on_merge_root: "{{ deploy_on_merge_state_root }}/deploy-on-merge"
 deploy_on_merge_timer_checkout: "{{ deploy_on_merge_state_root }}/repo"

@@ -24,6 +24,11 @@ Only the playbooks in `deploy_on_merge_automatic` (`roles/deploy_on_merge/defaul
 A merge that affects any other playbook is reported as waiting for a manual run. Do not add a
 playbook that can reboot, reformat or cut the network.
 
+`cmd_center` runs without its Calico and Argo CD parts, which replace every object of the cluster
+network and of Argo CD on each run. A change to those roles is reported as `cmd_center-cluster`.
+Run the changed part yourself, `scripts/run-cmd-center.sh --tags calico` or `--tags argocd`, then
+`deploy-on-merge ack cmd_center-cluster`.
+
 A change that can only be guessed at, such as an encrypted vault file or a new inventory host,
 runs the automatic playbooks it might affect. It does not flag manual ones: check those yourself.
 
