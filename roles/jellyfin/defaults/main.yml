@@ -3,7 +3,7 @@ jellyfin_config_dir: /etc/jellyfin
 jellyfin_data_dir: /var/lib/jellyfin
 jellyfin_cache_dir: /var/cache/jellyfin
 jellyfin_nfs_server: "192.168.1.15"
-jellyfin_media_nfs_path: "/mnt/tank/media"
+jellyfin_media_nfs_path: "/mnt/media/data"
 jellyfin_media_mount: "/mnt/media"
 jellyfin_http_port: 8096
 
