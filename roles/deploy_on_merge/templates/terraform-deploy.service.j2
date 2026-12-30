@@ -1,0 +1,24 @@
+[Unit]
+Description=Plan merged Terraform changes ({{ deploy_on_merge_terraform_mode }})
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User={{ ansible_user }}
+Group={{ ansible_user }}
+UMask=0077
+# In memory and private: plan files contain credentials.
+RuntimeDirectory=terraform-deploy
+RuntimeDirectoryMode=0700
+Environment=HOME=/home/{{ ansible_user }}
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/local/lib/deploy-on-merge/terraform_deploy.py run
+Restart=always
+RestartSec=5
+# A stop reaches only the service, which finishes a running apply first.
+KillMode=mixed
+TimeoutStopSec=3700
+
+[Install]
+WantedBy=multi-user.target

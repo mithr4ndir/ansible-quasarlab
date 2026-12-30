@@ -48,3 +48,27 @@ deploy_on_merge_prom_file: /var/lib/node_exporter/textfiles/deploy_on_merge.prom
 # else. Without it the service still deploys, and polls less often.
 deploy_on_merge_token_op_reference: ""
 deploy_on_merge_token_slug: github_deploy_status_token
+
+# --- terraform-deploy.service: the same for terraform-quasarlab ---------------
+# plan:  plan the stacks a merge touches, and report. Nothing is applied.
+# apply: also apply a plan after a person approved it (terraform-deploy approve).
+deploy_on_merge_terraform_mode: plan
+deploy_on_merge_terraform_repository: mithr4ndir/terraform-quasarlab
+deploy_on_merge_terraform_remote: "https://github.com/{{ deploy_on_merge_terraform_repository }}.git"
+# approve: can be applied from here once approved. plan: only ever planned.
+# A new stack has to be added here, and an alert says so until it is.
+deploy_on_merge_terraform_stacks:
+  nginx: approve
+  kubernetes: approve
+  jellyfin: approve
+  wazuh: approve
+  authentik: approve
+  scanner: approve
+  llm: approve
+  pbs: approve
+  # This service runs on that VM.
+  command-center: plan
+# Not deployed.
+deploy_on_merge_terraform_ignored: [fleetdm]
+deploy_on_merge_terraform_root: "{{ deploy_on_merge_state_root }}/terraform-deploy"
+deploy_on_merge_terraform_prom_file: /var/lib/node_exporter/textfiles/terraform_deploy.prom

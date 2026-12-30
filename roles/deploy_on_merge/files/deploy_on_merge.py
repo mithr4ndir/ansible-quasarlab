@@ -135,6 +135,8 @@ def new_state() -> dict[str, Any]:
 
 
 class Deployer:
+    command = "deploy-on-merge"
+
     def __init__(self, cfg: Config, github: GitHub):
         self.cfg = cfg
         self.github = github
@@ -206,7 +208,7 @@ class Deployer:
         target = self.state["target"]
         if target and not self.is_ancestor(target, "origin/main"):
             self.state["halted"] = "main was rewritten: the deployed commit is no longer on it"
-            log.error("%s. Run 'deploy-on-merge resume' to go on.", self.state["halted"])
+            log.error("%s. Run '%s resume' to go on.", self.state["halted"], self.command)
             self.save()
             return
         previous = self.state["deployment"]
@@ -422,10 +424,10 @@ class Deployer:
         return ran and self.next_playbook() is not None
 
 
-def watched_files(config: Path) -> dict[str, float]:
+def watched_files(config: Path, unit: str = "deploy-on-merge.service") -> dict[str, float]:
     """This program, its settings and its unit. A change means: start again."""
     here = Path(__file__).resolve().parent
-    files = [*here.glob("*.py"), config, Path("/etc/systemd/system/deploy-on-merge.service")]
+    files = [*here.glob("*.py"), config, Path("/etc/systemd/system") / unit]
     return {str(p): p.stat().st_mtime for p in files if p.exists()}
 
 

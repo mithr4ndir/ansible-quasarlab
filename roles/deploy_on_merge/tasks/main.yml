@@ -27,7 +27,7 @@
   tags:
     - deploy_on_merge
 
-# No handler restarts the service. This role can be running because the service
+# No handler restarts a service. This role can be running because the service
 # started it, and a restart would cut that deploy in half. The service notices
 # the changed files and restarts itself between two playbooks.
 - name: Install the program
@@ -40,6 +40,7 @@
   loop:
     - impact.py
     - deploy_on_merge.py
+    - terraform_deploy.py
     - fetch-token.sh
   tags:
     - deploy_on_merge
@@ -82,5 +83,64 @@
     daemon_reload: true
   # The systemd module fails in check mode on a unit that does not exist yet.
   when: not (ansible_check_mode and deploy_on_merge_unit is changed)
+  tags:
+    - deploy_on_merge
+
+- name: Check the terraform mode
+  ansible.builtin.assert:
+    that: deploy_on_merge_terraform_mode in ['plan', 'apply']
+    fail_msg: deploy_on_merge_terraform_mode must be plan or apply.
+    quiet: true
+  tags:
+    - deploy_on_merge
+
+- name: Create the terraform working directory
+  ansible.builtin.file:
+    path: "{{ deploy_on_merge_terraform_root }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0700'
+  tags:
+    - deploy_on_merge
+
+- name: Link the terraform command
+  ansible.builtin.file:
+    src: /usr/local/lib/deploy-on-merge/terraform_deploy.py
+    dest: /usr/local/bin/terraform-deploy
+    state: link
+  when: not ansible_check_mode
+  tags:
+    - deploy_on_merge
+
+- name: Write the terraform settings
+  ansible.builtin.template:
+    src: terraform-deploy.json.j2
+    dest: /etc/terraform-deploy.json
+    owner: root
+    group: root
+    mode: '0644'
+  tags:
+    - deploy_on_merge
+
+- name: Install the terraform service unit
+  ansible.builtin.template:
+    src: terraform-deploy.service.j2
+    dest: /etc/systemd/system/terraform-deploy.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: deploy_on_merge_terraform_unit
+  tags:
+    - deploy_on_merge
+
+- name: Start the terraform service
+  ansible.builtin.systemd:
+    name: terraform-deploy.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  # The systemd module fails in check mode on a unit that does not exist yet.
+  when: not (ansible_check_mode and deploy_on_merge_terraform_unit is changed)
   tags:
     - deploy_on_merge

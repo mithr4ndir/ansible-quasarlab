@@ -1,0 +1,12 @@
+{{ {
+  'mode': deploy_on_merge_terraform_mode,
+  'repository': deploy_on_merge_terraform_repository,
+  'remote': deploy_on_merge_terraform_remote,
+  'environment': deploy_on_merge_environment,
+  'root': deploy_on_merge_terraform_root,
+  'runtime': '/run/terraform-deploy',
+  'stacks': deploy_on_merge_terraform_stacks,
+  'ignored': deploy_on_merge_terraform_ignored,
+  'maintenance_lock': deploy_on_merge_state_root ~ '/maintenance/window.lock',
+  'prom_file': deploy_on_merge_terraform_prom_file,
+} | to_json(indent=2, sort_keys=False) }}
