@@ -238,6 +238,38 @@ def test_iscsi_luns_are_never_opened(tmp_path):
     assert not any(d == "sdb" for (_n, d) in s)
 
 
+def sysfs_disk(tmp_path: Path, name: str, bus: str, removable: str | None, size: str) -> None:
+    disk = tmp_path / "devices/pci0000:00" / bus / "block" / name
+    disk.mkdir(parents=True)
+    (disk / "size").write_text(size + "\n")
+    if removable is not None:
+        (disk / "removable").write_text(removable + "\n")
+    (tmp_path / "sys").mkdir(exist_ok=True)
+    (tmp_path / "sys" / name).symlink_to(disk)
+
+
+@pytest.mark.parametrize("size", ["0", "2097152"])
+def test_removable_usb_sticks_are_skipped(tmp_path, size):
+    """A remote KVM's virtual stick, without and with an image loaded. smartctl
+    does not know its USB bridge, so it raised DriveWearScrapeFailed on pve."""
+    sysfs_disk(tmp_path, "sda", "ata1/host0/target0:0:0/0:0:0:0", "0", "1953525168")
+    sysfs_disk(tmp_path, "sdb", "0000:00:14.0/usb3/3-13/host9/target9:0:0/9:0:0:0", "1", size)
+    _, s = run(tmp_path, "pve", ["sda", "sdb"], overrides={"sda": (0, json.dumps(SAMSUNG)), "sdb": (1, "")})
+    assert s[("drive_wear_scrape_ok", "sda")][1] == 1
+    assert not any(d == "sdb" for (_n, d) in s)
+
+
+@pytest.mark.parametrize(("bus", "removable"), [
+    ("0000:00:14.0/usb3/3-1/host9/target9:0:0/9:0:0:0", "0"),   # USB hard drive
+    ("0000:00:14.0/usb3/3-1/host9/target9:0:0/9:0:0:0", None),  # flag cannot be read
+    ("ata5/host4/target4:0:0/4:0:0:0", "1"),                    # hot-swap SATA bay
+])
+def test_other_unreadable_drives_are_still_reported(tmp_path, bus, removable):
+    sysfs_disk(tmp_path, "sdb", bus, removable, "1953525168")
+    _, s = run(tmp_path, "pve", ["sdb"], overrides={"sdb": (2, "")})
+    assert s[("drive_wear_scrape_ok", "sdb")][1] == 0
+
+
 def test_default_devices_include_local_sata_everywhere():
     defaults = (REPO / "roles" / "monitoring" / "drive_wear" / "defaults" / "main.yml").read_text()
     assert "monitoring_drive_wear_devices: /dev/nvme?n1 /dev/sd?\n" in defaults
