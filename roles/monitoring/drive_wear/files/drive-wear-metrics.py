@@ -33,8 +33,9 @@ temperature, hours, reallocated sectors, cable errors), which mean the same on
 all of them. The NAS has most of these as smart_* too, from zfs-smart-textfile.sh.
 
 Only local ATA and NVMe devices are read. On a PVE host most /dev/sd? are iSCSI
-LUNs from the NAS: those are recognised in sysfs and not opened at all. Any other
-protocol is skipped rather than reported as unreadable.
+LUNs from the NAS: those are recognised in sysfs and not opened at all. The same
+goes for removable USB sticks, which have no wear to report. Any other protocol
+is skipped rather than reported as unreadable.
 
 Metric names deliberately differ from zfs-smart-textfile.sh's, which writes the
 same directory: node_exporter rejects a metric family whose HELP differs
@@ -149,6 +150,20 @@ def is_iscsi(name: str) -> bool:
     return "/session" in os.path.realpath(SYS_BLOCK / name)
 
 
+def is_usb_stick(name: str) -> bool:
+    """Removable media on USB, such as the virtual stick of a remote KVM.
+
+    USB hard drives are not flagged removable, so they are still read. If the
+    flag cannot be read, the device is kept: a false alert beats a missed drive.
+    """
+    if "/usb" not in os.path.realpath(SYS_BLOCK / name):
+        return False
+    try:
+        return (SYS_BLOCK / name / "removable").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
 def common(data: dict, attrs: dict) -> dict[str, int]:
     """What every ATA and NVMe drive reports the same way."""
     def raw(attr_id: int):
@@ -172,7 +187,7 @@ def collect() -> list[str]:
         devices.extend(sorted(glob.glob(pattern)))
     for dev in devices:
         name = os.path.basename(dev)
-        if is_iscsi(name):
+        if is_iscsi(name) or is_usb_stick(name):
             continue
         data = read(dev)
         if data is None:
