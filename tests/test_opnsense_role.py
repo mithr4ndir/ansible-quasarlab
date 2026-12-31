@@ -123,7 +123,8 @@ def test_port_forwards_target_live_lan_hosts_only():
     assert all(ipaddress.ip_address(t) in LAN for t in targets)
     # 192.168.1.167 was the ELK VM, decommissioned 2026-03-15.
     assert "192.168.1.167" not in targets
-    assert {"192.168.1.150", "192.168.1.141", "192.168.1.144"} == targets
+    # .141 and .144 were game servers, retired by 2026-12-30.
+    assert targets == {"192.168.1.150"}
     npm = {f["destination_port"] for f in DEFAULTS["opnsense_port_forwards"] if f["target"] == "192.168.1.150"}
     assert npm == {"80", "443"}
 
@@ -296,8 +297,8 @@ def test_port_forwards_add_update_or_skip():
     http = next(r["uuid"] for r in rows if r.get("descr") == "NPM HTTP")
     assert plan["NPM HTTPS"] == (False, f"firewall/d_nat/set_rule/{https}")
     assert plan["NPM HTTP"] == (True, f"firewall/d_nat/set_rule/{http}")
-    for name in ("Enshrouded", "Enshrouded Steam advertisement", "Palworld query", "Palworld game"):
-        assert plan[name] == (True, "firewall/d_nat/add_rule")
+    missing = [r for r in rows if r.get("descr") != "NPM HTTP"]
+    assert _port_forward_plan(missing)["NPM HTTP"] == (True, "firewall/d_nat/add_rule")
 
 
 def test_port_forwards_turn_on_nat_reflection():

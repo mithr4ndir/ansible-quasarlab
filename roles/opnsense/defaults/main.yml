@@ -169,9 +169,10 @@ opnsense_filter_rules:
     log: false
 
 # --- Port forwards (destination NAT) -------------------------------------
-# WAN address to LAN host. Each one gets its linked pass rule. Game servers
-# .141 (Palworld) and .144 (Enshrouded) were not answering ping on 2026-12-13
-# but the forwards are live on pfSense, so they are carried over.
+# WAN address to LAN host. Each one passes its own traffic (pass: pass). A
+# target must be a host with a fixed address. The Palworld and Enshrouded
+# forwards were dropped on 2026-12-30, those game servers are retired. The role
+# does not delete forwards, remove a dropped one on core1 (see the README).
 opnsense_port_forwards:
   - description: NPM HTTPS
     protocol: tcp
@@ -183,26 +184,6 @@ opnsense_port_forwards:
     destination_port: "80"
     target: 192.168.1.150
     local_port: "80"
-  - description: Enshrouded Steam advertisement
-    protocol: tcp/udp
-    destination_port: 27015-27036
-    target: 192.168.1.144
-    local_port: "27015"
-  - description: Enshrouded
-    protocol: tcp/udp
-    destination_port: 15636-15637
-    target: 192.168.1.144
-    local_port: "15636"
-  - description: Palworld query
-    protocol: udp
-    destination_port: 27015-27016
-    target: 192.168.1.141
-    local_port: "27015"
-  - description: Palworld game
-    protocol: udp
-    destination_port: "8211"
-    target: 192.168.1.141
-    local_port: "8211"
 
 # --- WireGuard -----------------------------------------------------------
 # Same tunnel address, port and keys as pfSense, so the laptop reconnects
