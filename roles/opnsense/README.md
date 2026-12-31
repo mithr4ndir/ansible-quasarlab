@@ -24,6 +24,8 @@ warnings in `AGENTS.md`, the root `README.md`, `docs/runbooks.md` and
 - WAN and DHCP run only on the router in charge.
 - Open connections are copied to the other router (pfsync), so they survive a takeover.
 - **Change settings on core1 only.** `pair-sync` copies them to core2 every hour.
+- The role never deletes a port forward. After dropping one from `defaults/main.yml`,
+  delete it on core1 too (Firewall, NAT, Destination NAT) and press Apply.
 - Measured by pulling the power: takeover 18 s, return 14 s.
 
 core2 is the box that ran pfSense until 2026-12-28, so there is no way back to
