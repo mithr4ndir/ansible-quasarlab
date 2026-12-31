@@ -3,9 +3,8 @@
 **Done.** OPNsense replaced pfSense on 2026-12-28, with the plan in
 [opnsense-spare-cutover.md](opnsense-spare-cutover.md). Since 2026-12-29 the router is a
 pair, and the former pfSense box is its second half, so **the rollbacks below no longer
-exist**. **Do not run `scripts/run-opnsense.sh`** until `roles/opnsense` knows about the
-pair: it would turn DHCP on at the standby. See `roles/opnsense/README.md`. The rest of
-this file is the plan as written.
+exist**. How to change the pair: `roles/opnsense/README.md`. The rest of this file is the
+plan as written.
 
 Status: prepared 2026-12-13, not executed. The operator starts the window
 (reports/upgrades.md, READY FOR OPERATOR GO). Nothing in this document has been

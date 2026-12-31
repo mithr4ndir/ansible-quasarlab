@@ -223,8 +223,9 @@ Rules, each one earned:
   quota that has been exhausted four times.
 - Do not run any `op` command that reads a secret. `op service-account ratelimit` is free
   and safe. `docs/op-call-inventory.md` audits every call site in the repo.
-- Do not run `scripts/run-opnsense.sh`. The router is a pair since 2026-12-29 and
-  `roles/opnsense` would turn DHCP on at the standby. See `roles/opnsense/README.md`.
+- Do not run `scripts/run-opnsense.sh` without `--check` unless you were told to change
+  the live router. It deletes port forwards that are not in the code. See
+  `roles/opnsense/README.md`.
 - Never print resolved secret variables.
 - Do not modify `/var/lib/ansible-quasarlab/repo` directly, and do not run applying
   playbooks without explicit authority for that task.

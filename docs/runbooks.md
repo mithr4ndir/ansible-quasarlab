@@ -898,8 +898,8 @@ code: `roles/opnsense/README.md`.
 
 - Change settings on core1 only. `pair-sync` copies them to core2 every hour, and
   `RouterSettingsSyncStale` or `RouterSettingsDrift` fires when that stops working.
-- Do not run `scripts/run-opnsense.sh` until the role knows about the pair. It would
-  turn DHCP on at the standby.
+- Run `scripts/run-opnsense.sh --check` before `scripts/run-opnsense.sh`. It refuses to
+  run unless core1 is in charge, and it deletes port forwards that are not in the code.
 - Reboot one router at a time. Pulling the power of the one in charge cost 18 s, and
   going back 14 s (2026-12-29).
 - There is no pfSense left to go back to: core2 is the box it ran on.

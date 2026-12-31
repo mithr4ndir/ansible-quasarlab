@@ -294,7 +294,8 @@ def test_phase_b_reruns_every_task_that_uses_the_lan_address():
     phase_b = RUNBOOK[RUNBOOK.index("## 5. Phase B"):]
     run = next(ln for ln in phase_b.splitlines() if "run-opnsense.sh" in ln and "--tags" in ln)
     tags = set(re.search(r"--tags ([a-z_,]+)", run).group(1).split(","))
-    users = [f.name for f in ROLE_TASKS.glob("*.yml") if "opnsense_lan_address" in f.read_text()]
+    # main.yml only compares the address with the router's, it stores nothing.
+    users = [f.name for f in ROLE_TASKS.glob("*.yml") if f.name != "main.yml" and "opnsense_lan_address" in f.read_text()]
     assert users, "no task uses opnsense_lan_address any more: revisit this test"
     for name in users:
         m = re.search(rf"import_tasks: {re.escape(name)}\n\s+(?:when: .*\n\s+)?tags: \[(\w+)\]", main)
