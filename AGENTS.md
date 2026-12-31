@@ -15,9 +15,9 @@ command-center1 itself. Changes here reach real machines on a timer, so treat a 
   `ansible-proxmox.timer` fires hourly (`proxmox`, `vm_baseline`, `monitoring`,
   `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner`); `ansible-security.timer` every 30
   minutes (`wazuh`, `crowdsec`). A push to `main` deploys within the hour.
-- `deploy-on-merge.service` deploys a merge within minutes, only the playbooks it affects and
-  only those on its allowlist, once `deploy_on_merge_mode` is `live`. In `report` mode it only
-  logs. See `docs/deploy-on-merge.md`.
+- `deploy-on-merge.service` deploys a merge within minutes, without asking: only the playbooks it
+  affects, and only those on its allowlist. So merging here changes the lab. Setting
+  `deploy_on_merge_mode` to `report` makes it only log. See `docs/deploy-on-merge.md`.
 - `terraform-deploy.service` plans merges to terraform-quasarlab. It applies a plan only after a
   person approved it, never by itself. Do not approve one for them. See `docs/terraform-deploy.md`.
 - One `ansible-maintenance-<window>.timer` per maintenance window patches and reboots

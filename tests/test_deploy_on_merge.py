@@ -170,8 +170,8 @@ def test_the_timer_playbooks_are_all_automatic():
         assert listed and all(AUTOMATIC.get(name) == wrapper for name in listed)
 
 
-def test_the_role_starts_in_report_mode():
-    assert DEFAULTS["deploy_on_merge_mode"] == "report"
+def test_merges_deploy_by_themselves():
+    assert DEFAULTS["deploy_on_merge_mode"] == "live"
 
 
 # --- the service, against a real repository ---------------------------------------------
@@ -521,9 +521,11 @@ def render(name: str, **extra) -> str:
 
 def test_the_rendered_settings_load(tmp_path):
     path = tmp_path / "c.json"
+    path.write_text(render("deploy-on-merge.json.j2", deploy_on_merge_mode="report"))
+    assert not dom.Config(path).live
     path.write_text(render("deploy-on-merge.json.j2"))
     cfg = dom.Config(path)
-    assert not cfg.live and list(cfg.automatic) == list(AUTOMATIC)
+    assert cfg.live and list(cfg.automatic) == list(AUTOMATIC)
     assert str(cfg.root).startswith("/var/lib/ansible-quasarlab/")
 
 
