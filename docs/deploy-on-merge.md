@@ -58,7 +58,9 @@ for the running playbook.
 
 ## Settings
 
-- `deploy_on_merge_mode`: `report` only logs what would run. `live` runs it.
+- `deploy_on_merge_mode`: `live` runs what a merge affects. `report` only logs what would run.
+  Going back to `report` takes a merge too. To stop sooner, run
+  `sudo systemctl stop deploy-on-merge` on command-center1. It lets a running playbook finish.
 - `deploy_on_merge_token_op_reference`: optional, to show results on GitHub. A fine-grained
   token for this repository only, with "Deployments: read and write" and nothing else. It is
   read at service start through the shared secret cache, so at most once per 48 hours.

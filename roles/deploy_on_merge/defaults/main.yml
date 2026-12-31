@@ -1,7 +1,7 @@
 ---
 # report: say what a merge would run, and run nothing.
 # live:   run it.
-deploy_on_merge_mode: report
+deploy_on_merge_mode: live
 
 deploy_on_merge_repository: mithr4ndir/ansible-quasarlab
 deploy_on_merge_remote: "https://github.com/{{ deploy_on_merge_repository }}.git"
