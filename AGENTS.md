@@ -18,6 +18,8 @@ command-center1 itself. Changes here reach real machines on a timer, so treat a 
 - `deploy-on-merge.service` deploys a merge within minutes, only the playbooks it affects and
   only those on its allowlist, once `deploy_on_merge_mode` is `live`. In `report` mode it only
   logs. See `docs/deploy-on-merge.md`.
+- `terraform-deploy.service` plans merges to terraform-quasarlab. It applies a plan only after a
+  person approved it, never by itself. Do not approve one for them. See `docs/terraform-deploy.md`.
 - One `ansible-maintenance-<window>.timer` per maintenance window patches and reboots
   hosts, from the same checkout. See `docs/maintenance-windows.md`.
 - Both directions of that matter: edits in `~/code` do not deploy until pushed, and
