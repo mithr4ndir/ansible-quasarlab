@@ -5,13 +5,25 @@ WireGuard, OpenVPN, firewall rules, port forwards, remote syslog, Monit and
 node_exporter. Applied by `playbooks/opnsense.yml` through
 `scripts/run-opnsense.sh`. No timer runs it.
 
-## Do not run it for now
+## How to run it
 
-The router is a pair since 2026-12-29 and this role does not know that yet. A
-run would turn DHCP on at the standby, so two DHCP servers would answer on the
-LAN. Teach the role about the pair first, then remove this section and the
-warnings in `AGENTS.md`, the root `README.md`, `docs/runbooks.md` and
-`docs/upgrades/opnsense-migration.md`.
+Merging changes nothing on the router. A person runs it, dry run first:
+
+```bash
+scripts/run-opnsense.sh --check   # read what would change
+scripts/run-opnsense.sh           # change core1
+ssh root@192.168.1.3 pair-sync    # copy it to core2 now, not within the hour
+deploy-on-merge ack opnsense.yml  # clears MergeNeedsManualRun
+```
+
+- It talks to the shared address and stops before any change unless core1 holds
+  it. On the standby a run would turn DHCP on, and two DHCP servers would answer.
+- **`opnsense_port_forwards` is the complete list.** Any other forward on the
+  router is deleted, also one made in the web GUI. An empty list is refused.
+- Everything else is only added or updated. A rule, lease or host override
+  dropped from `defaults/main.yml` must still be deleted on core1 by hand.
+- "OpenVPN tls-crypt key" can report a change when only the comment lines around
+  the key differ.
 
 ## The pair
 
@@ -24,8 +36,6 @@ warnings in `AGENTS.md`, the root `README.md`, `docs/runbooks.md` and
 - WAN and DHCP run only on the router in charge.
 - Open connections are copied to the other router (pfsync), so they survive a takeover.
 - **Change settings on core1 only.** `pair-sync` copies them to core2 every hour.
-- The role never deletes a port forward. After dropping one from `defaults/main.yml`,
-  delete it on core1 too (Firewall, NAT, Destination NAT) and press Apply.
 - Measured by pulling the power: takeover 18 s, return 14 s.
 
 core2 is the box that ran pfSense until 2026-12-28, so there is no way back to

@@ -77,8 +77,8 @@ pve2 is a standing single point of failure.
 | shared | 192.168.1.1 | Gateway and DNS address, held by the router in charge |
 
 OPNsense replaced pfSense on 2026-12-28 and became a pair on 2026-12-29.
-**Do not run `scripts/run-opnsense.sh` for now**: `roles/opnsense` does not know
-about the pair yet. See `roles/opnsense/README.md`.
+A person runs `scripts/run-opnsense.sh`, with `--check` first. It changes core1 only.
+See `roles/opnsense/README.md`.
 
 ### Baseline and monitoring (all Linux VMs)
 

@@ -2,11 +2,11 @@
 # Destination NAT (port forwards). oxlorg.opnsense 26.1.11 has no module for
 # the firewall/d_nat API, so this uses the generic raw module, made idempotent
 # by hand: read the rules, add the missing ones, update the ones that differ,
-# apply only when something changed. The payload shape was checked against
+# delete the ones not in opnsense_port_forwards, apply only when something
+# changed. The payload shape was checked against
 # OPNsense 26.7.11 on 2026-12-13 (add_rule, search_rule, del_rule).
 # Matching is by description, like the filter rules. Automatic rows
-# (anti-lockout) are skipped. Rules not in opnsense_port_forwards are left
-# alone: this role does not delete what it did not create.
+# (anti-lockout) are skipped.
 
 - name: Read destination NAT rules
   oxlorg.opnsense.raw:
@@ -81,9 +81,39 @@
   loop_control:
     label: "{{ item.item.description }}"
 
+# By uuid, so a second rule with a wanted name goes too. After the additions,
+# so a renamed forward is never missing: both changes go live in one apply.
+- name: Delete port forward {{ item.descr | default('without a name', true) }}
+  vars:
+    opnsense_dnat_kept: >-
+      {{ opnsense_port_forwards | map(attribute='description')
+         | map('extract', opnsense_dnat_by_descr) | select('defined')
+         | map(attribute='uuid') | list }}
+  oxlorg.opnsense.raw:
+    url: firewall/d_nat/del_rule/{{ item.uuid }}
+    action: post
+  loop: >-
+    {{ opnsense_dnat_current.response.rows
+       | rejectattr('is_automatic', 'defined')
+       | rejectattr('uuid', 'in', opnsense_dnat_kept) | list }}
+  loop_control:
+    label: "{{ item.descr }}: {{ item['destination.port'] }} to {{ item.target }}"
+  changed_when: true
+  register: opnsense_dnat_deleted
+
+- name: Fail on a port forward that was not deleted
+  ansible.builtin.assert:
+    that: item.response.result | default('') == 'deleted'
+    fail_msg: "{{ item.item.descr }}: {{ item.response }}"
+    quiet: true
+  loop: "{{ opnsense_dnat_deleted.results }}"
+  loop_control:
+    label: "{{ item.item.descr }}"
+  when: not ansible_check_mode
+
 - name: Apply destination NAT
   oxlorg.opnsense.raw:
     url: firewall/d_nat/apply
     action: post
-  when: opnsense_reload and opnsense_dnat_changes is changed
+  when: opnsense_reload and (opnsense_dnat_changes is changed or opnsense_dnat_deleted is changed)
   changed_when: true

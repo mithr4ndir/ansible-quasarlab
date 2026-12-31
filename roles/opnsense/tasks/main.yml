@@ -23,6 +23,21 @@
       the production router.
     quiet: true
 
+# SECURITY: the list decides what is deleted, so an empty one is a mistake (it
+# would take every public site down), not a wish. Checked before any change.
+- name: Assert the wanted port forwards are listed once each
+  ansible.builtin.assert:
+    that:
+      - opnsense_port_forwards | length > 0
+      - >-
+        opnsense_port_forwards | map(attribute='description') | unique | length
+        == opnsense_port_forwards | length
+    fail_msg: >-
+      opnsense_port_forwards is empty or names a forward twice. Forwards that
+      are not in it get deleted, so nothing was changed.
+    quiet: true
+  tags: [always]
+
 - name: Configure the router
   module_defaults:
     group/oxlorg.opnsense.all:
@@ -55,6 +70,34 @@
           is older than {{ opnsense_min_version }}. Update it first (System,
           Firmware, Updates), then run again.
         quiet: true
+      tags: [always]
+
+    # Settings go one way, from the primary router (advskew 0) to the standby.
+    # A change made on the standby is lost at the next sync, and it must not
+    # get DHCP or its WAN turned on. "always", so no --tags can skip this.
+    - name: Read which router holds the shared address
+      oxlorg.opnsense.raw:
+        url: diagnostics/interface/get_vip_status
+        action: get
+      register: opnsense_vip
+      when: opnsense_pair
+      tags: [always]
+
+    - name: Assert this is the primary router and it is in charge
+      ansible.builtin.assert:
+        that:
+          - >-
+            opnsense_vip.response.rows | default([])
+            | selectattr('mode', 'equalto', 'carp')
+            | selectattr('subnet', 'equalto', opnsense_lan_address)
+            | selectattr('status', 'equalto', 'MASTER')
+            | selectattr('advskew', 'equalto', '0') | list | length == 1
+        fail_msg: >-
+          {{ opnsense_api_host }} is not the primary router holding
+          {{ opnsense_lan_address }}. Bring core1 back in charge first, then run
+          again. Nothing was changed.
+        quiet: true
+      when: opnsense_pair
       tags: [always]
 
     - name: Gateways

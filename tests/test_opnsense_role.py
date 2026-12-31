@@ -95,6 +95,7 @@ def test_split_dns_overrides_match_pfsense():
         ("argocd", "herro.me", "192.168.1.150"),
         ("auth", "herro.me", "192.168.1.150"),
         ("chair", "herro.me", "192.168.1.236"),
+        ("gc", "herro.me", "192.168.1.150"),
         ("graphy", "herro.me", "192.168.1.150"),
         ("jelly", "herro.me", "192.168.1.150"),
         ("jellysee", "herro.me", "192.168.1.150"),
@@ -258,9 +259,8 @@ def _port_forward_plan(rows: list[dict]) -> dict[str, tuple[bool, str]]:
     from ansible.template import Templar
 
     init_plugin_loader()
-    tasks = yaml.safe_load((ROLE / "tasks" / "port_forwards.yml").read_text())
-    index_expr = tasks[1]["ansible.builtin.set_fact"]["opnsense_dnat_by_descr"]
-    forward = tasks[2]
+    index_expr = _task("port_forwards.yml", "Index existing rules by description")["ansible.builtin.set_fact"]["opnsense_dnat_by_descr"]
+    forward = _task("port_forwards.yml", "Port forward {{ item.description }}")
     index = Templar(
         loader=DataLoader(), variables={"opnsense_dnat_current": {"response": {"rows": rows}}}
     ).template(index_expr)
@@ -310,7 +310,7 @@ def test_port_forwards_turn_on_nat_reflection():
             r["natreflection"] = ""
     https = next(r["uuid"] for r in rows if r.get("descr") == "NPM HTTPS")
     assert _port_forward_plan(rows)["NPM HTTPS"] == (True, f"firewall/d_nat/set_rule/{https}")
-    wanted = yaml.safe_load((ROLE / "tasks" / "port_forwards.yml").read_text())[2]["vars"]["opnsense_dnat_wanted"]
+    wanted = _task("port_forwards.yml", "Port forward {{ item.description }}")["vars"]["opnsense_dnat_wanted"]
     assert "purenat" in wanted["natreflection"]
 
 
@@ -319,6 +319,84 @@ def test_port_forwards_ignore_automatic_rules():
     assert len(rows) == 2
     plan = _port_forward_plan(rows)
     assert all(v == (True, "firewall/d_nat/add_rule") for v in plan.values())
+
+
+def _deleted(rows: list[dict]) -> list[str]:
+    index = _task("port_forwards.yml", "Index existing rules by description")["ansible.builtin.set_fact"]
+    task = next(t for n, t in role_tasks() if n == "port_forwards.yml" and "Delete port forward" in t.get("name", ""))
+    variables = {"opnsense_dnat_current": {"response": {"rows": rows}},
+                 "opnsense_port_forwards": DEFAULTS["opnsense_port_forwards"]}
+    variables["opnsense_dnat_by_descr"] = _render(index["opnsense_dnat_by_descr"], variables)
+    variables["opnsense_dnat_kept"] = _render(task["vars"]["opnsense_dnat_kept"], variables)
+    return [r["uuid"] for r in _render(task["loop"], variables)]
+
+
+def test_port_forwards_not_in_the_list_are_deleted():
+    # Until 2026-12-31 a forward dropped from the list stayed open on the router.
+    rows = _converged_rows()
+    assert _deleted(rows) == []
+    stale = [{"uuid": "stale-1", "descr": "Old game server"}, {"uuid": "stale-2", "descr": ""}]
+    assert _deleted(rows + stale) == ["stale-1", "stale-2"]
+
+
+def test_a_second_port_forward_with_a_wanted_name_is_deleted():
+    rows = _converged_rows()
+    https = next(r for r in rows if r.get("descr") == "NPM HTTPS")
+    deleted = _deleted([*rows, dict(https, uuid="copy")])
+    # One of the two stays, whichever the update task works on.
+    assert deleted == [https["uuid"]]
+
+
+def test_automatic_rules_are_never_deleted():
+    rows = [r for r in json.loads(DNAT_FIXTURE.read_text())["rows"] if r.get("is_automatic")]
+    assert len(rows) == 2 and _deleted(rows) == []
+
+
+@pytest.mark.parametrize("names,ok", [(["a", "b"], True), ([], False), (["a", "a"], False)])
+def test_an_empty_or_ambiguous_forward_list_is_refused(names, ok):
+    task = _task("main.yml", "Assert the wanted port forwards are listed once each")
+    # Before the block that talks to the router, whatever --tags says.
+    order = [t["name"] for t in yaml.safe_load((ROLE / "tasks" / "main.yml").read_text())]
+    assert order.index(task["name"]) < order.index("Configure the router") and task["tags"] == ["always"]
+    variables = {"opnsense_port_forwards": [{"description": n} for n in names]}
+    assert all(_truthy(_render(e, variables)) for e in task["ansible.builtin.assert"]["that"]) is ok
+
+
+def test_forward_deletion_comes_after_the_additions_and_is_applied():
+    names = [t.get("name", "") for n, t in role_tasks() if n == "port_forwards.yml"]
+    delete = next(i for i, n in enumerate(names) if n.startswith("Delete port forward"))
+    assert names.index("Fail on a rejected port forward") < delete < names.index("Apply destination NAT")
+    assert "opnsense_dnat_deleted is changed" in _task("port_forwards.yml", "Apply destination NAT")["when"]
+
+
+# --- The router pair ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("change,ok", [
+    ({}, True),
+    ({"status": "BACKUP"}, False),
+    ({"advskew": "100"}, False),  # the standby, while it stands in
+    ({"subnet": "192.168.9.1"}, False),
+    (None, False),
+], ids=["primary", "not-in-charge", "standby-in-charge", "other-address", "no-carp"])
+def test_the_role_only_runs_on_the_primary_router_in_charge(change, ok):
+    row = {"interface": "LAN", "vhid": "1", "advbase": "1", "advskew": "0", "subnet": "192.168.1.1",
+           "status": "MASTER", "mode": "carp"}
+    rows = [] if change is None else [dict(row, **change)]
+    task = _task("main.yml", "Assert this is the primary router and it is in charge")
+    variables = {"opnsense_vip": {"response": {"rows": rows}}, "opnsense_lan_address": DEFAULTS["opnsense_lan_address"]}
+    assert _truthy(_render(task["ansible.builtin.assert"]["that"][0], variables)) is ok
+
+
+def test_the_pair_check_cannot_be_skipped_and_comes_before_every_change():
+    assert DEFAULTS["opnsense_pair"] is True
+    assert DEFAULTS["opnsense_api_host"] == DEFAULTS["opnsense_lan_address"]
+    block = next(t for n, t in role_tasks() if n == "main.yml" and "block" in t)["block"]
+    names = [t["name"] for t in block]
+    guard = names.index("Assert this is the primary router and it is in charge")
+    assert guard < min(i for i, t in enumerate(block) if "ansible.builtin.import_tasks" in t)
+    for name in ("Read which router holds the shared address", names[guard]):
+        assert block[names.index(name)]["tags"] == ["always"]
 
 
 # --- Guards rendered against real OPNsense 26.7.11p1 responses -------------

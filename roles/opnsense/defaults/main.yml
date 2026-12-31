@@ -12,9 +12,10 @@
 # assignment, WAN MAC, LAN address, users, the API key this role uses, the web
 # GUI certificate. docs/upgrades/opnsense-parity.md maps every pfSense object.
 
-# API endpoint. The name must be in the web GUI certificate's SAN, because
-# certificate validation stays on (ssl_ca_file below).
-opnsense_api_host: core.home.arpa
+# API endpoint. It must be in the web GUI certificate's SAN, because
+# certificate validation stays on (ssl_ca_file below). The shared address, not
+# core.home.arpa: that name also resolves to the WAN and pfsync addresses.
+opnsense_api_host: 192.168.1.1
 opnsense_api_port: 443
 opnsense_ssl_verify: true
 opnsense_ssl_ca_file: /var/lib/ansible-quasarlab/opnsense/web-ca.pem
@@ -49,6 +50,9 @@ opnsense_if_wan: wan
 opnsense_if_opt1: opt1
 opnsense_lan_network: 192.168.1.0/24
 opnsense_lan_address: 192.168.1.1
+# Two routers share opnsense_lan_address (CARP). The role then runs only while
+# the primary one holds it. False for a single router, such as the staging VM.
+opnsense_pair: true
 
 # --- Gateways -----------------------------------------------------------
 # pfSense's default gateway is group "Internets", whose only member is XFINITY
@@ -89,6 +93,7 @@ opnsense_unbound_host_overrides:
   # proxy refuses LAN and VPN clients as well.
   - {hostname: wazuh, domain: herro.me, value: 192.168.1.150, description: Wazuh dashboard}
   - {hostname: argocd, domain: herro.me, value: 192.168.1.150, description: Argo CD}
+  - {hostname: gc, domain: herro.me, value: 192.168.1.150, description: GoatCounter}
 # pfSense allows the WireGuard subnet explicitly; the OpenVPN subnet is allowed
 # there implicitly through the auto ACL for the ovpns1 interface. Both explicit.
 opnsense_unbound_acls:
@@ -171,8 +176,9 @@ opnsense_filter_rules:
 # --- Port forwards (destination NAT) -------------------------------------
 # WAN address to LAN host. Each one passes its own traffic (pass: pass). A
 # target must be a host with a fixed address. The Palworld and Enshrouded
-# forwards were dropped on 2026-12-30, those game servers are retired. The role
-# does not delete forwards, remove a dropped one on core1 (see the README).
+# forwards were dropped on 2026-12-30, those game servers are retired.
+# SECURITY: this list is complete. The role deletes every forward on the router
+# that is not in it, also one made by hand in the web GUI.
 opnsense_port_forwards:
   - description: NPM HTTPS
     protocol: tcp
