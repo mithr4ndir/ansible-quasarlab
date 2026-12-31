@@ -1,0 +1,6 @@
+---
+- name: Configure the decoy
+  hosts: decoy
+  become: true
+  roles:
+    - decoy

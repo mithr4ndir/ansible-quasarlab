@@ -1,0 +1,11 @@
+---
+- name: Reload the decoy firewall
+  ansible.builtin.systemd:
+    name: nftables.service
+    state: reloaded
+
+- name: Restart the decoy
+  ansible.builtin.systemd:
+    name: decoy.service
+    daemon_reload: true
+    state: restarted

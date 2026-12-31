@@ -1,0 +1,20 @@
+---
+# Everything that would tell somebody which machine this is lives in
+# group_vars/decoy/vault.yml, because this repository is public.
+decoy_user: decoy
+decoy_install_dir: /opt/decoy
+
+# Which fake services run, with their OpenCanary settings, for example
+# {ftp: {port: 21, banner: "..."}}. Only the modules decoy.tac knows.
+decoy_services: {}
+
+# The name in the log lines and alerts.
+decoy_node_id: ""
+
+# May reach the real SSH port, and the node_exporter port.
+decoy_admin_sources: []
+decoy_monitoring_sources: []
+
+# May touch the decoy without raising an alert, such as the lab's own scanner.
+# SECURITY: whoever controls one of these goes unnoticed. Keep it short.
+decoy_ignored_sources: []
