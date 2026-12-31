@@ -1,0 +1,12 @@
+---
+# The values are encrypted, because this repository is public. When they cannot
+# be read the run fails, it does not fall back to the empty defaults.
+decoy_node_id: "{{ vault_decoy_node_id }}"
+decoy_services: "{{ vault_decoy_services }}"
+decoy_admin_sources: "{{ vault_decoy_admin_sources }}"
+decoy_monitoring_sources: "{{ vault_decoy_monitoring_sources }}"
+decoy_ignored_sources: "{{ vault_decoy_ignored_sources }}"
+
+# Alerts when the decoy itself stops.
+node_exporter_systemd_enabled: true
+node_exporter_systemd_units: [decoy.service]

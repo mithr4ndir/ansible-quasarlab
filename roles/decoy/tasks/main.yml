@@ -1,0 +1,116 @@
+---
+- name: Refuse to run with settings that are missing or not supported
+  ansible.builtin.assert:
+    that:
+      - decoy_node_id | length > 0
+      - decoy_services | length > 0
+      - decoy_services.keys() | difference(['ftp', 'http']) | length == 0
+      - decoy_services.values() | map(attribute='port') | map('int') | min > 0
+      - "22 not in (decoy_services.values() | map(attribute='port') | map('int'))"
+      - decoy_admin_sources | length > 0
+    quiet: true
+
+# sudo drops SSH_CLIENT, so ask as the login user.
+- name: Look up where Ansible logs in from
+  ansible.builtin.command: printenv SSH_CLIENT
+  become: false
+  register: decoy_ssh_client
+  changed_when: false
+  check_mode: false
+
+- name: Refuse to lock Ansible out with the firewall
+  ansible.builtin.assert:
+    that: decoy_ssh_client.stdout.split() | first in decoy_admin_sources
+    quiet: true
+
+- name: Install the firewall and Python environments
+  ansible.builtin.apt:
+    name: [nftables, python3-venv]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the decoy account
+  ansible.builtin.user:
+    name: "{{ decoy_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: /nonexistent
+    create_home: false
+
+- name: Install the firewall rules
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0600"
+    validate: nft -c -f %s
+  notify: Reload the decoy firewall
+
+- name: Start the firewall at boot
+  ansible.builtin.systemd:
+    name: nftables.service
+    enabled: true
+    state: started
+
+# Before the fake services listen.
+- name: Load the firewall rules now
+  ansible.builtin.meta: flush_handlers
+
+- name: Create the directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ decoy_install_dir }}"
+    - /etc/opencanaryd
+
+- name: Install the launcher and the package list
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ decoy_install_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [decoy.tac, decoy_log.py, requirements.txt]
+  notify: Restart the decoy
+
+# SECURITY: only what requirements.txt has a hash for, and never source code.
+- name: Install OpenCanary
+  ansible.builtin.pip:
+    requirements: "{{ decoy_install_dir }}/requirements.txt"
+    virtualenv: "{{ decoy_install_dir }}/venv"
+    virtualenv_command: /usr/bin/python3 -m venv
+    extra_args: "--require-hashes --no-deps --only-binary :all:"
+  notify: Restart the decoy
+  when: not ansible_check_mode
+
+- name: Install the settings
+  ansible.builtin.template:
+    src: opencanary.conf.j2
+    dest: /etc/opencanaryd/opencanary.conf
+    owner: root
+    group: "{{ decoy_user }}"
+    mode: "0640"
+  notify: Restart the decoy
+
+- name: Install the service
+  ansible.builtin.template:
+    src: decoy.service.j2
+    dest: /etc/systemd/system/decoy.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the decoy
+
+- name: Start the decoy
+  ansible.builtin.systemd:
+    name: decoy.service
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: not ansible_check_mode

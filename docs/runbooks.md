@@ -20,7 +20,7 @@ Expected windows: security `:00-:05` and `:30-:35`, proxmox `:15-:24`.
 |---|---|---|
 | Cadence | `OnCalendar=*:15` | `OnCalendar=*:00,30` |
 | Script | `scripts/run-proxmox.sh` | `scripts/run-security.sh` |
-| Playbooks | `proxmox`, `vm_baseline`, `monitoring`, `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner` | `wazuh`, `crowdsec` |
+| Playbooks | `proxmox`, `vm_baseline`, `monitoring`, `jellyfin`, `authentik`, `lb_setup`, `deploy-ha`, `scanner`, `decoy` | `wazuh`, `crowdsec` |
 | Logs | `/var/log/ansible-quasarlab/ansible-*.log` (last 50) | `.../security-*.log` |
 
 !!! note "Grafana is not managed here"

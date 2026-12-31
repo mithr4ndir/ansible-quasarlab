@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible (roles/decoy)
+flush ruleset
+
+table inet decoy {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif lo accept
+    meta l4proto { icmp, ipv6-icmp } accept
+    ip saddr { {{ decoy_admin_sources | join(', ') }} } tcp dport 22 accept
+{% if decoy_monitoring_sources %}
+    ip saddr { {{ decoy_monitoring_sources | join(', ') }} } tcp dport 9100 accept
+{% endif %}
+    tcp dport { {{ decoy_services.values() | map(attribute='port') | map('int') | sort | join(', ') }} } accept
+{% if decoy_ignored_sources %}
+    ip saddr { {{ decoy_ignored_sources | join(', ') }} } drop
+{% endif %}
+    # Nobody has a reason to try any other port. Broadcasts do not count.
+    fib daddr type local tcp flags syn limit rate 30/minute burst 30 packets log prefix "decoy-probe "
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+    # SECURITY: a taken over fake service must not reach the rest of the lab.
+    meta skuid "{{ decoy_user }}" ct state new drop
+  }
+}

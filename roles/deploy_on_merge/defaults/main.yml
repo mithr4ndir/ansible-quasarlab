@@ -19,6 +19,7 @@ deploy_on_merge_automatic:
   authentik.yml: run-proxmox.sh
   jellyfin.yml: run-proxmox.sh
   scanner.yml: run-proxmox.sh
+  decoy.yml: run-proxmox.sh
   crowdsec.yml: run-security.sh
   soundgen.yml: run-proxmox.sh
   uptime-kuma.yml: run-uptime-kuma.sh
@@ -66,6 +67,7 @@ deploy_on_merge_terraform_stacks:
   scanner: approve
   llm: approve
   pbs: approve
+  decoy: approve
   # This service runs on that VM.
   command-center: plan
 # Not deployed.

@@ -1,0 +1,9 @@
+# opencanary pins versions that only exist as source code. Building them would
+# run their setup scripts on the decoy.
+simplejson>=3.19
+# Not used by the modules that decoy.tac loads.
+ntlmlib; python_version < "3"
+setuptools; python_version < "3"
+# The pinned versions have known vulnerabilities.
+pyasn1>=0.6.5
+urllib3>=2.8.0

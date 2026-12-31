@@ -127,7 +127,7 @@ declare -A playbook_total_changed
 # Run playbooks (don't exit on failure — we still need to rotate logs and write metrics)
 # ANSIBLE_RUN_PLAYBOOKS narrows the run to the playbooks a merge affects. Set by
 # roles/deploy_on_merge, never by the timers.
-for playbook in ${ANSIBLE_RUN_PLAYBOOKS:-proxmox.yml vm_baseline.yml monitoring.yml jellyfin.yml authentik.yml lb_setup.yml deploy-ha.yml scanner.yml}; do
+for playbook in ${ANSIBLE_RUN_PLAYBOOKS:-proxmox.yml vm_baseline.yml monitoring.yml jellyfin.yml authentik.yml lb_setup.yml deploy-ha.yml scanner.yml decoy.yml}; do
     echo "=== Running ${playbook} ===" >> "$LOGFILE"
     tmpfile=$(mktemp)
     # shellcheck disable=SC2086  # INVENTORY_ARGS is a word list by design
