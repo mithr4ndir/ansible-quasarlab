@@ -815,6 +815,31 @@ def test_every_declared_target_is_logged_in_by_name_at_boot():
         for name in ("proxmox-plugin", "proxmox-flash")]
 
 
+@pytest.mark.parametrize(
+    "stdout, expected",
+    [
+        (FLASH_RECORDS, ["proxmox-plugin", "proxmox-flash"]),
+        # A target without a record yet: the module would fail on it.
+        ("10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-plugin\n", ["proxmox-plugin"]),
+        # Whole names only.
+        ("10.10.12.2:3260,1 iqn.2005-10.org.freenas.ctl:proxmox-flash2\n", []),
+        ("", []),
+    ],
+)
+def test_the_plugins_own_records_are_set_manual_after_the_drop_in(stdout, expected):
+    # pve4, 2026-12-31: proxmox-flash was still automatic, --loginall=automatic
+    # exited 19, and systemd skipped the ExecStartPost logins of the drop-in.
+    names = [t["name"] for t in task(BOOT, "Log in to the plugin's own targets at boot")["block"]]
+    own = "Make the plugin's own node records manual, the drop-in logs them in"
+    assert names.index("Deploy the open-iscsi login drop-in") < names.index(own)
+    t = task(BOOT, "Log in to the plugin's own targets at boot")["block"][names.index(own)]
+    args = t["community.general.open_iscsi"]
+    assert args == {"target": "{{ item }}", "auto_node_startup": False}
+    got = template(t["loop"], {**PVE, "pve_truenas_plugin_storages": BOTH,
+                               "pve_truenas_plugin_iscsi_nodes": {"stdout": stdout}})
+    assert got == [f"iqn.2005-10.org.freenas.ctl:{name}" for name in expected]
+
+
 def test_the_login_drop_in_is_installed_without_restarting_open_iscsi():
     block = task(BOOT, "Log in to the plugin's own targets at boot")
     assert "pve_truenas_plugin_enabled | bool" in block["when"]

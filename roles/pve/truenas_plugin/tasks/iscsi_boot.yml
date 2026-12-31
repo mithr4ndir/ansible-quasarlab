@@ -79,3 +79,19 @@
         group: root
         mode: '0644'
       notify: Reload systemd for open-iscsi
+
+    # Their records must be manual as well. With leading_login = Yes, one
+    # automatic record made --loginall=automatic exit 19 ("Could not login all
+    # leading-login portals"), so the unit failed and never reached the logins
+    # in the drop-in. pve4 came up without any session that way on 2026-12-31:
+    # its proxmox-flash record was still automatic. After the drop-in, so a
+    # target is never manual without a login by name. split() compares whole
+    # names, and the module fails on a target that has no record yet.
+    - name: Make the plugin's own node records manual, the drop-in logs them in
+      community.general.open_iscsi:
+        target: "{{ item }}"
+        auto_node_startup: false
+      loop: >-
+        {{ pve_truenas_plugin_storages | map(attribute='target_iqn')
+           | select('in', (pve_truenas_plugin_iscsi_nodes.stdout | default('')).split())
+           | list }}
