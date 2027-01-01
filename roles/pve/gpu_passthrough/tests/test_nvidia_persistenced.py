@@ -180,9 +180,13 @@ def test_role_only_runs_on_hosts_with_passthrough_enabled() -> None:
     assert entry["when"] == "pve_gpu_passthrough | default(false)"
 
 
-def test_pve2_is_the_only_passthrough_host() -> None:
-    assert load_yaml(PVE2_VARS)["pve_gpu_passthrough"] is True
-    assert load_yaml(PVE_VARS)["pve_gpu_passthrough"] is False
+def test_no_host_hands_its_card_to_vms() -> None:
+    # pve2's card shows the host console. With True here the role loads vfio-pci
+    # with the card's ids, which takes the screen away within the hour.
+    for host_vars in (REPO / "host_vars").glob("*/vars.yml"):
+        # Text, not YAML: some host_vars hold !vault values.
+        assert "\npve_gpu_passthrough: true" not in host_vars.read_text(), host_vars
+    assert load_yaml(PVE2_VARS)["pve_gpu_passthrough"] is False
 
 
 def test_pve2_still_blacklists_the_nvidia_modules() -> None:
