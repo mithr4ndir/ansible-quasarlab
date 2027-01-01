@@ -1,8 +1,11 @@
 ---
 # pve2 (192.168.1.11) - Proxmox node 2
-# RTX 2080 Ti GPU passthrough to VM 109 (k8cluster2)
+# RTX 2080 Ti: console display only, not for VMs
 
-pve_gpu_passthrough: true
+# false: the card shows the host's own console. It fails under load, so no VM
+# uses it. Turning this off only stops the role; vfio.conf, the vfio modules
+# and the vfio-pci.ids boot option are removed by hand, then a reboot.
+pve_gpu_passthrough: false
 pve_iommu_type: "amd"
 pve_vfio_pci_ids: "10de:1e07,10de:10f7,10de:1ad6,10de:1ad7"
 pve_vfio_modules:
