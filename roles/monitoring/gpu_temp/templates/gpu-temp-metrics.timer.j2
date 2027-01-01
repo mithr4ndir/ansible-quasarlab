@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the GPU temperature metrics collector
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec={{ monitoring_gpu_temp_interval }}
+AccuracySec=5s
+Unit=gpu-temp-metrics.service
+
+[Install]
+WantedBy=timers.target

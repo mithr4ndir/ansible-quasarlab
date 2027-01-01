@@ -1,0 +1,14 @@
+[Unit]
+Description=Write the GPU temperature for the node_exporter textfile collector
+
+[Service]
+Type=oneshot
+Environment=TEXTFILE_DIR={{ monitoring_gpu_temp_textfile_dir }}
+ExecStart=/usr/bin/python3 -I /usr/local/bin/gpu-temp-metrics.py
+TimeoutStartSec=30
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ monitoring_gpu_temp_textfile_dir }}
