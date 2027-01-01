@@ -69,12 +69,49 @@ def test_no_temperature_is_made_up(run, chip, reg):
     assert go() == ['gpu_temperature_readable{pci="0000:0a:00.0"} 0']
 
 
-def test_a_card_owned_by_a_driver_is_not_opened(run):
-    pci, go = run
-    device = make_card(pci)
+def owned(device: Path, temp1_input: str | None = None) -> Path:
+    """Give the card a driver, and optionally that driver's hwmon sensor."""
     (device / "driver").mkdir()
-    (device / "resource0").unlink()
+    (device / "resource0").unlink()  # opening it would raise: proves it is never read
+    if temp1_input is not None:
+        hwmon = device / "hwmon" / "hwmon5"
+        hwmon.mkdir(parents=True)
+        (hwmon / "temp1_input").write_text(temp1_input)
+    return device
+
+
+def test_a_driver_with_a_sensor_gives_the_temperature(run):
+    # pve, 2027-01-01: nouveau owned the Quadro K620 (GM107) and read 60 C, yet the
+    # card was exported as unreadable and GpuTemperatureUnknown fired.
+    pci, go = run
+    owned(make_card(pci, name="0000:03:00.0", chip=0x117000A2), temp1_input="60000\n")
+    assert go() == [
+        'gpu_temperature_celsius{pci="0000:03:00.0"} 60.0',
+        'gpu_temperature_readable{pci="0000:03:00.0"} 1',
+    ]
+
+
+def test_a_driver_without_a_sensor_leaves_the_card_out(run):
+    # vfio-pci (a VM has it) or the NVIDIA driver (nvidia-smi reports it).
+    pci, go = run
+    owned(make_card(pci))
+    assert go() == []
+
+
+def test_a_sensor_that_cannot_be_read_is_unreadable(run):
+    pci, go = run
+    owned(make_card(pci), temp1_input="garbage")
     assert go() == ['gpu_temperature_readable{pci="0000:0a:00.0"} 0']
+
+
+def test_a_driver_owned_card_does_not_hide_a_driverless_one(run):
+    pci, go = run
+    owned(make_card(pci, name="0000:03:00.0"))
+    make_card(pci)
+    assert go() == [
+        'gpu_temperature_celsius{pci="0000:0a:00.0"} 49.3',
+        'gpu_temperature_readable{pci="0000:0a:00.0"} 1',
+    ]
 
 
 def test_only_nvidia_display_devices_are_read(run):

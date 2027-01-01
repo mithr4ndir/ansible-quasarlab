@@ -10,9 +10,16 @@ bit 29 = reading valid, bits 3 to 16 = degrees C times 256.
 Only chips in CHIPSETS are read: the register means something else on others.
 Checked on a TU102 (chipset 0x162), which read 49 C idle.
 
-A card that a driver owns is left alone. nvidia-smi reports it there, and
-under vfio-pci it belongs to a VM. A sleeping card answers all ones, so it is
-reported as unreadable, never as a temperature.
+A card that a driver owns is never opened. When that driver has its own
+temperature sensor (nouveau on pve's Quadro K620 does, in hwmon), that reading
+is reported instead. When it has none (vfio-pci hands the card to a VM, the
+NVIDIA driver reports through nvidia-smi), the card is left out of the file,
+because "did not answer" would be false and would alert forever. On
+2027-01-01 it did: GpuTemperatureUnknown fired for pve's K620, which nouveau
+owned and read at 60 C.
+
+A sleeping card answers all ones, so it is reported as unreadable, never as a
+temperature.
 """
 
 from __future__ import annotations
@@ -43,9 +50,24 @@ def decode(chip_id: int, register: int) -> float | None:
     return (register & 0x1FFF8) / 256
 
 
+class NotOurs(Exception):
+    """A driver owns the card and gives no temperature, so it is not reported."""
+
+
+def read_hwmon(device: Path) -> float | None:
+    """The owning driver's temperature in degrees C, from its hwmon sensor."""
+    for sensor in sorted(device.glob("hwmon/hwmon*/temp1_input")):
+        try:
+            return int(sensor.read_text().strip()) / 1000
+        except (OSError, ValueError) as error:
+            print(f"{device.name}: {sensor}: {error}", file=sys.stderr)
+            return None
+    raise NotOurs(device.name)
+
+
 def read_card(device: Path) -> float | None:
     if (device / "driver").exists():
-        return None
+        return read_hwmon(device)
     try:
         fd = os.open(device / "resource0", os.O_RDONLY | os.O_SYNC)
         try:
@@ -72,7 +94,7 @@ def cards() -> list[Path]:
 
 def render(readings: dict[str, float | None]) -> str:
     lines = [
-        "# HELP gpu_temperature_celsius GPU core temperature, read from the card without a driver.",
+        "# HELP gpu_temperature_celsius GPU core temperature, from the card's registers or its driver's hwmon sensor.",
         "# TYPE gpu_temperature_celsius gauge",
         *(f'gpu_temperature_celsius{{pci="{p}"}} {t:.1f}' for p, t in readings.items() if t is not None),
         "# HELP gpu_temperature_readable 1 when the card gave a temperature, 0 when it did not answer.",
@@ -82,8 +104,18 @@ def render(readings: dict[str, float | None]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def readings() -> dict[str, float | None]:
+    found = {}
+    for device in cards():
+        try:
+            found[device.name] = read_card(device)
+        except NotOurs:
+            continue
+    return found
+
+
 def main() -> None:
-    text = render({device.name: read_card(device) for device in cards()})
+    text = render(readings())
     target = TEXTFILE_DIR / "gpu_temp.prom"
     partial = target.with_suffix(".prom.tmp")
     partial.write_text(text)
