@@ -29,6 +29,10 @@
     # errors; SATA writes and erase counts), which no other collector reports.
     - role: monitoring/drive_wear
       when: "'nas' in group_names or 'proxmox' in group_names"
+    # PVE hosts only: temperature of an NVIDIA card that no driver owns. A host
+    # without one reports nothing.
+    - role: monitoring/gpu_temp
+      when: "'proxmox' in group_names"
 
 # Same agents as the proxmox group, without unattended_upgrades: nothing here
 # may patch or reboot these nodes. pve_exporter is not needed either, the ones

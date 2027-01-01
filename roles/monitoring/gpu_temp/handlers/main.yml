@@ -1,0 +1,4 @@
+---
+- name: Reload systemd for GPU temperature metrics
+  ansible.builtin.systemd:
+    daemon_reload: true
